@@ -1,0 +1,154 @@
+[hidden] { display: none !important; }
+
+.c2t-page { max-width: 1320px; margin: 0 auto; }
+.c2t-title { font-size: 1.35rem; margin: 0; }
+.c2t-small { font-size: 12.5px; }
+.c2t-tight { gap: 8px; }
+
+.c2t-split {
+  display: grid;
+  grid-template-columns: minmax(320px, 46%) minmax(360px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.c2t-img-pane {
+  position: sticky;
+  top: 12px;
+  max-height: calc(100vh - 90px);
+  overflow: auto;
+  background: var(--bg-sunken);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+  text-align: center;
+}
+.c2t-img-pane img {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  margin: 0 auto;
+  border-radius: 4px;
+}
+.c2t-panel-card {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--bg-elev);
+}
+.c2t-item-row {
+  border-top: 1px dashed var(--line);
+  padding-top: 8px;
+  margin-top: 8px;
+}
+.c2t-export-pre {
+  width: 100%;
+  min-height: 60vh;
+  font-family: var(--mono, monospace);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+@media (max-width: 960px) {
+  .c2t-split { grid-template-columns: 1fr; }
+  .c2t-img-pane { position: static; max-height: none; }
+}
+
+/* ── 嵌字改圖頁 ── */
+.c2t-ts-stage {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  user-select: none;
+  line-height: 0;
+}
+.c2t-ts-stage img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+}
+.c2t-ts-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+.c2t-ts-box {
+  fill: rgba(180, 70, 50, 0.08);
+  stroke: rgba(180, 70, 50, 0.72);
+  stroke-width: 2.5;
+  stroke-dasharray: 7 4;
+  cursor: move;
+  vector-effect: non-scaling-stroke;
+}
+.c2t-ts-box.is-sel {
+  fill: rgba(34, 114, 195, 0.14);
+  stroke: #1f6feb;
+  stroke-width: 2.5;
+  stroke-dasharray: none;
+}
+.c2t-ts-box.is-skip {
+  fill: rgba(120, 120, 120, 0.06);
+  stroke: rgba(120, 120, 120, 0.55);
+  stroke-dasharray: 4 4;
+}
+.c2t-ts-handle {
+  fill: #1f6feb;
+  stroke: #fff;
+  stroke-width: 2;
+  cursor: nwse-resize;
+  vector-effect: non-scaling-stroke;
+}
+.c2t-ts-tag {
+  font-size: 20px;
+  font-weight: 700;
+  fill: #fff;
+  pointer-events: none;
+}
+.c2t-ts-card-sel {
+  border-color: var(--accent, #9a3b26);
+  box-shadow: 0 0 0 1px var(--accent, #9a3b26);
+}
+
+/* ── 步驟強調按鈕與作品分頁總覽表 ── */
+.c2t-btn-step {
+  border-color: var(--accent, #9a3b26);
+  color: var(--accent, #9a3b26);
+  background: color-mix(in srgb, var(--accent, #9a3b26) 9%, transparent);
+  font-weight: 600;
+}
+.c2t-btn-step:hover {
+  background: color-mix(in srgb, var(--accent, #9a3b26) 17%, transparent);
+}
+.c2t-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+.c2t-table th, .c2t-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: middle;
+}
+.c2t-table th {
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--bg-sunken);
+  font-size: 12.5px;
+}
+.c2t-table tr:last-child td { border-bottom: none; }
+.c2t-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--bg-sunken);
+  color: var(--muted);
+}
+.c2t-badge-ok {
+  background: color-mix(in srgb, #2e7d32 14%, transparent);
+  color: #2e7d32;
+  font-weight: 600;
+}

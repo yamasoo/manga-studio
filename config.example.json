@@ -1,0 +1,54 @@
+{
+  "_說明": "複製成 config.json 再改（config.json 不進版控）。金鑰先讀環境變數，沒有再讀 .env 或系統金鑰庫（服務 novel-studio，與 text2comics / t2vn 共用）。",
+  "providers": [
+    {
+      "id": "local_ocr_llamacpp",
+      "type": "local_ocr",
+      "name": "本機 CTD＋manga-ocr ＋ llama.cpp 翻譯（全離線推薦）",
+      "base_url": "http://127.0.0.1:8080/v1",
+      "model": "default",
+      "key_env": "",
+      "max_output": 4096,
+      "temperature": 0.2,
+      "json_mode": true
+    },
+    {
+      "id": "openai_api",
+      "type": "local_ocr",
+      "name": "外部 OpenAI 相容 API 翻譯（備用：OpenAI / OpenRouter / DeepSeek 等）",
+      "base_url": "https://api.openai.com/v1",
+      "model": "gpt-4o-mini",
+      "key_env": "OPENAI_API_KEY",
+      "max_output": 4096,
+      "temperature": 0.2,
+      "json_mode": true
+    },
+    {
+      "id": "local_vl",
+      "type": "openai",
+      "name": "多模態視覺模型（OpenAI 相容：llama.cpp / Ollama / 外部 VLM）",
+      "base_url": "http://127.0.0.1:8080/v1",
+      "model": "Qwen2.5-VL-7B-Instruct",
+      "key_env": "",
+      "max_output": 4096,
+      "temperature": 0.2,
+      "json_mode": true
+    }
+  ],
+  "default_provider": "local_ocr_llamacpp",
+  "ocr": {
+    "max_edge": 1600,
+    "jpeg_quality": 88,
+    "default_source_lang": "日文",
+    "default_target_lang": "繁體中文（台灣用語）",
+    "default_reading": "rtl"
+  },
+  "llama": {
+    "server_bin": "",
+    "model_path": "",
+    "host": "127.0.0.1",
+    "port": 8080,
+    "args": "-ngl 99 -c 8192 -fa on -np 1",
+    "auto_start": true
+  }
+}

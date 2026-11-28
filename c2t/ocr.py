@@ -1,0 +1,333 @@
+"""漫畫單頁 OCR ＋ 翻譯 ＋ 劇本結構抽取（支援本機 CTD+manga-ocr+llama.cpp 與 VLM）。"""
+from pathlib import Path
+
+from . import vision_local, vlm
+
+ITEM_KINDS = ("speech", "thought", "narration", "sfx", "sign", "mask")
+BG_MODES = ("auto", "ellipse", "rect", "white_ellipse", "white_rect", "bubble", "box", "outline", "none")
+FG_MODES = ("auto", "black", "white")
+
+_OPENCC_CACHE = {}
+CHINESE_MODES = {
+    "tw": "s2twp",   # 簡體 → 繁體中文（台灣用語）
+    "hk": "s2t",     # 簡體 → 通用繁體
+    "sc": "t2s",     # 繁體 → 簡體中文
+    "none": "",      # 不轉換
+}
+
+
+def _wants_traditional(target_lang):
+    t = str(target_lang or "").lower()
+    return any(k in t for k in ("繁", "台灣", "臺灣", "traditional", "zh-tw", "zh-hant"))
+
+
+def convert_chinese(text, mode="tw"):
+    """依 mode（tw / hk / sc / none）執行 OpenCC 繁簡轉換；未安裝 OpenCC 時原樣回傳。"""
+    s = str(text or "")
+    cfg_name = CHINESE_MODES.get(str(mode or "").strip().lower(), "")
+    if not s or not cfg_name:
+        return s
+    try:
+        conv = _OPENCC_CACHE.get(cfg_name)
+        if conv is None:
+            from opencc import OpenCC
+            conv = OpenCC(cfg_name)
+            _OPENCC_CACHE[cfg_name] = conv
+        return conv.convert(s)
+    except Exception:
+        return s
+
+
+def to_traditional_tw(text):
+    return convert_chinese(text, "tw")
+
+
+def convert_page_chinese(doc, mode="tw"):
+    if not isinstance(doc, dict) or not CHINESE_MODES.get(str(mode or "").strip().lower()):
+        return doc
+    if doc.get("scene"):
+        doc["scene"] = convert_chinese(doc["scene"], mode)
+    for p in doc.get("panels") or []:
+        if not isinstance(p, dict):
+            continue
+        if p.get("scene"):
+            p["scene"] = convert_chinese(p["scene"], mode)
+        for it in p.get("items") or []:
+            if not isinstance(it, dict):
+                continue
+            if it.get("translation"):
+                it["translation"] = convert_chinese(it["translation"], mode)
+            if it.get("speaker"):
+                it["speaker"] = convert_chinese(it["speaker"], mode)
+    return doc
+
+SYSTEM_PROMPT = """你是專業的漫畫編輯、日漫／美漫閱讀順序專家與繁體中文譯者。
+請仔細閱讀使用者提供的單頁漫畫圖片，嚴格遵守指定的閱讀順序（日式右翻：由右上到左下；左翻：由左上到右下），抽取所有格子的畫面簡述與所有文字（包含對話框、內心獨白、旁白方框、手寫狀聲詞與招牌／告示），並標出每段文字在整頁中的座標框。
+
+請只輸出合法 JSON 物件，格式如下（不要加 Markdown 圍欄或任何多餘說明）：
+{
+  "scene": "這一頁整體場景的一句簡述（繁體中文）",
+  "panels": [
+    {
+      "slot": 1,
+      "scene": "這一格的畫面、角色動作與表情簡述（繁體中文）",
+      "items": [
+        {
+          "kind": "speech | thought | narration | sfx | sign",
+          "speaker": "說話者名稱或代稱（旁白／狀聲詞／告示留空字串）",
+          "original": "畫面上的原文文字（保留換行或以空格分隔）",
+          "translation": "自然流暢的目標語言翻譯（符合漫畫口語節奏）",
+          "bbox": [120, 450, 260, 560]
+        }
+      ]
+    }
+  ]
+}
+規則：
+1. 每個對話框、旁白框、狀聲詞各自成為 items 的一項，依該格內閱讀順序排列。
+2. bbox 為該段文字在整頁圖片中的位置 [ymin, xmin, ymax, xmax]，座標為 0 到 1000 的整數（0,0 在左上角，1000,1000 在右下角）；請緊貼對話框內文字範圍（不要包到對話框外的黑線或人物）。
+3. 若該頁是純彩頁／跨頁／無字格，仍保留 panels 與 scene，items 放空陣列 []。
+4. 不可臆測未出現在圖上的台詞；看不清的字可用「？」標記。"""
+
+
+def build_user_prompt(page_no, *, source_lang="日文", target_lang="繁體中文（台灣用語）", reading="rtl", context=""):
+    order_desc = "日式右翻（由右到左、由上到下）" if reading != "ltr" else "左翻（由左到右、由上到下）"
+    lines = [
+        "這是第 %d 頁漫畫。" % int(page_no),
+        "閱讀方向：%s" % order_desc,
+        "來源語言：%s" % (source_lang or "日文"),
+        "翻譯目標語言：%s" % (target_lang or "繁體中文（台灣用語）"),
+    ]
+    if context:
+        lines.append("前頁脈絡提示（僅供人名與語境參考）：%s" % str(context).strip()[:400])
+    lines.append("請依規定 JSON 格式輸出本頁辨識與翻譯結果。")
+    return "\n".join(lines)
+
+
+def _norm_bbox(raw):
+    """正規化 [ymin, xmin, ymax, xmax]（0–1000 整數）；無效回傳 None。"""
+    if not isinstance(raw, (list, tuple)) or len(raw) != 4:
+        return None
+    try:
+        vals = [int(round(float(v))) for v in raw]
+    except (TypeError, ValueError):
+        return None
+    y0, x0, y1, x1 = (max(0, min(1000, v)) for v in vals)
+    if y1 <= y0 or x1 <= x0:
+        return None
+    return [y0, x0, y1, x1]
+
+
+def _norm_layout(raw):
+    """正規化嵌字微調設定（只保留合法欄位，維持向後相容）。"""
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    if isinstance(raw.get("vertical"), bool):
+        out["vertical"] = raw["vertical"]
+    if "scale" in raw and raw["scale"] is not None:
+        try:
+            sc = float(raw["scale"])
+            out["scale"] = round(max(0.4, min(3.0, sc)), 2)
+        except (TypeError, ValueError):
+            pass
+    if "angle" in raw and raw["angle"] is not None:
+        try:
+            ang = float(raw["angle"])
+            ang = max(-180.0, min(180.0, ang))
+            if abs(ang) >= 0.1:
+                out["angle"] = round(ang, 1)
+        except (TypeError, ValueError):
+            pass
+    bg = str(raw.get("bg") or "").strip().lower()
+    if bg in BG_MODES and bg != "auto":
+        out["bg"] = bg
+    fg = str(raw.get("fg") or "").strip().lower()
+    if fg in FG_MODES and fg != "auto":
+        out["fg"] = fg
+    font = str(raw.get("font") or "").strip()
+    if font and font.lower() != "auto":
+        out["font"] = font[:80]
+    if isinstance(raw.get("skip"), bool):
+        out["skip"] = raw["skip"]
+    return out
+
+
+def normalize_page_result(raw, page_no):
+    """將 VLM 回傳或使用者編輯的單頁 JSON 正規化為一致結構。"""
+    if not isinstance(raw, dict):
+        raw = {}
+    panels_in = raw.get("panels")
+    if not isinstance(panels_in, list):
+        panels_in = []
+    panels_out = []
+    for idx, p in enumerate(panels_in, 1):
+        if not isinstance(p, dict):
+            continue
+        try:
+            slot = int(p.get("slot") or idx)
+        except (TypeError, ValueError):
+            slot = idx
+        items_out = []
+        for it in (p.get("items") or []):
+            if not isinstance(it, dict):
+                continue
+            kind = str(it.get("kind") or "speech").strip().lower()
+            if kind not in ITEM_KINDS:
+                kind = "speech"
+            entry = {
+                "kind": kind,
+                "speaker": str(it.get("speaker") or "").strip(),
+                "original": str(it.get("original") or "").strip(),
+                "translation": str(it.get("translation") or "").strip(),
+            }
+            bbox = _norm_bbox(it.get("bbox"))
+            if bbox is not None:
+                entry["bbox"] = bbox
+            layout = _norm_layout(it.get("layout"))
+            if layout:
+                entry["layout"] = layout
+            items_out.append(entry)
+        panels_out.append({
+            "slot": slot,
+            "scene": str(p.get("scene") or "").strip(),
+            "items": items_out,
+        })
+    return {
+        "page": int(page_no),
+        "scene": str(raw.get("scene") or "").strip(),
+        "panels": panels_out,
+    }
+
+
+LOCAL_TRANSLATE_SYSTEM = """你是專業的漫畫編輯、日漫／美漫閱讀順序專家與繁體中文譯者。
+你會收到由 OCR 引擎從單頁漫畫抽取出的原文文字區塊與座標（bbox 格式為 [ymin, xmin, ymax, xmax]，座標 0–1000）。
+請根據各區塊的位置與指定的閱讀方向排序，將相鄰的對白整理成漫畫分格劇本並翻譯為自然流暢的目標語言。
+
+請只輸出合法 JSON 物件，格式如下（不要加 Markdown 圍欄或任何多餘說明）：
+{
+  "scene": "依據台詞脈絡簡述本頁情境（繁體中文）",
+  "panels": [
+    {
+      "slot": 1,
+      "scene": "該格情境簡述（繁體中文）",
+      "items": [
+        {
+          "kind": "speech | thought | narration | sfx | sign",
+          "speaker": "說話者名稱或代稱（旁白／狀聲詞／告示留空字串）",
+          "original": "保留 OCR 原文",
+          "translation": "自然流暢的目標語言翻譯（符合漫畫口語節奏）",
+          "bbox": [120, 450, 260, 560]
+        }
+      ]
+    }
+  ]
+}
+規則：
+1. 請盡量保留並沿用輸入區塊對應的 bbox 座標（若合併相鄰碎片可取其聯集外框）。
+2. 嚴格遵守閱讀方向（日式右翻：由右上到左下；左翻：由左上到右下）排列各格與台詞。
+3. 不要遺漏有效台詞，也不要編造輸入中沒有的句子。"""
+
+
+SAKURA_SYSTEM = "你是一个轻小说翻译模型，可以流畅通顺地以日本轻小说的风格将日文翻译成繁体中文，并联系上下文正确使用人称代词，不擅自添加原文中没有的代词。只输出译文，不要加任何解释。"
+
+
+def _translate_blocks_line_by_line(prov, blocks, page_no, *, target_lang="繁體中文（台灣用語）", root=None, should_stop=None):
+    """SakuraLLM 等輕量翻譯模型專用逐框翻譯：保留 100% 原始 bbox，不依賴複雜 JSON 輸出。"""
+    items = []
+    for blk in blocks:
+        if should_stop and should_stop():
+            raise vlm.VLMError("已取消")
+        orig = str(blk.get("text") or "").strip()
+        if not orig:
+            continue
+        prompt = "将下面的日文文本翻译成%s：\n%s" % (target_lang or "繁體中文", orig)
+        tr = vlm.chat_text(prov, SAKURA_SYSTEM, prompt, root=root, should_stop=should_stop, force_json=False)
+        items.append({
+            "kind": "speech",
+            "speaker": "",
+            "original": orig,
+            "translation": tr.strip(),
+            "bbox": blk.get("bbox"),
+        })
+    return normalize_page_result({
+        "scene": "",
+        "panels": [{"slot": 1, "scene": "", "items": items}] if items else [],
+    }, page_no)
+
+
+def _is_sakura_hint(prov, llama_model_path=""):
+    hint = ("%s %s" % (prov.get("model") or "", llama_model_path or "")).lower()
+    return "sakura" in hint or str(prov.get("translate_mode") or "").lower() == "line_by_line"
+
+
+def _ocr_page_local(prov, image_path, page_no, *, source_lang="日文", target_lang="繁體中文（台灣用語）",
+                    reading="rtl", context="", root=None, models_dir=None, llama_model_path="", should_stop=None):
+    mdir = Path(models_dir) if models_dir else (Path(root) / "models" if root else Path("models"))
+    try:
+        det = vision_local.detect_comic_text(image_path, mdir, reading=reading)
+        blocks = vision_local.ocr_manga_page_boxes(image_path, det["boxes"], mdir, should_stop=should_stop)
+    except vision_local.VisionLocalError as err:
+        raise vlm.VLMError(str(err))
+
+    if not blocks:
+        return normalize_page_result({"scene": "無文字頁", "panels": []}, page_no)
+
+    if _is_sakura_hint(prov, llama_model_path):
+        return _translate_blocks_line_by_line(
+            prov, blocks, page_no, target_lang=target_lang, root=root, should_stop=should_stop
+        )
+
+    order_desc = "日式右翻（由右到左、由上到下）" if reading != "ltr" else "左翻（由左到右、由上到下）"
+    lines = [
+        "這是第 %d 頁漫畫的本機 CTD ＋ manga-ocr 抽取結果。" % int(page_no),
+        "閱讀方向：%s" % order_desc,
+        "來源語言：%s" % (source_lang or "日文"),
+        "翻譯目標語言：%s" % (target_lang or "繁體中文（台灣用語）"),
+    ]
+    if context:
+        lines.append("前頁脈絡提示（僅供人名與語境參考）：%s" % str(context).strip()[:400])
+    lines.append("OCR 區塊清單（JSON）：")
+    lines.append(vlm.json.dumps(blocks, ensure_ascii=False))
+    lines.append("請將上述每一條日文翻譯為自然流暢的目標語言，並依規定 JSON 格式輸出（務必保留原始 bbox 座標）。")
+
+    try:
+        raw = vlm.chat_json(
+            prov, LOCAL_TRANSLATE_SYSTEM, "\n".join(lines),
+            root=root, should_stop=should_stop,
+        )
+        return normalize_page_result(raw, page_no)
+    except vlm.VLMError as err:
+        # 若小模型回傳的不是合法 JSON，自動降級為逐框翻譯，避免整頁失敗
+        if "不是有效 JSON" in str(err):
+            return _translate_blocks_line_by_line(
+                prov, blocks, page_no, target_lang=target_lang, root=root, should_stop=should_stop
+            )
+        raise
+
+
+def ocr_page(prov, image_path, page_no, *, source_lang="日文", target_lang="繁體中文（台灣用語）",
+             reading="rtl", context="", root=None, models_dir=None, llama_model_path="",
+             chinese_mode="", max_edge=1600, jpeg_quality=88, should_stop=None):
+    if vlm.is_local_ocr(prov):
+        res = _ocr_page_local(
+            prov, image_path, page_no,
+            source_lang=source_lang, target_lang=target_lang, reading=reading,
+            context=context, root=root, models_dir=models_dir, llama_model_path=llama_model_path,
+            should_stop=should_stop,
+        )
+    else:
+        user_prompt = build_user_prompt(
+            page_no, source_lang=source_lang, target_lang=target_lang, reading=reading, context=context
+        )
+        raw = vlm.vision_json(
+            prov, image_path, SYSTEM_PROMPT, user_prompt,
+            root=root, max_edge=max_edge, jpeg_quality=jpeg_quality, should_stop=should_stop,
+        )
+        res = normalize_page_result(raw, page_no)
+    mode = str(chinese_mode or "").strip().lower()
+    if not mode:
+        mode = "tw" if _wants_traditional(target_lang) else "none"
+    if mode != "none":
+        res = convert_page_chinese(res, mode)
+    return res

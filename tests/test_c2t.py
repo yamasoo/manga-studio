@@ -1,0 +1,460 @@
+"""comics2text 單元測試：匯入（CBZ/ZIP/資料夾）、Gemini Vision OCR、劇本匯出與 FastAPI 端點。"""
+import json
+import re
+import threading
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+import app as app_mod
+from c2t import export, ingest, ocr, workspace
+
+
+def _png_bytes(color=(240, 240, 240), size=(64, 96)):
+    buf = BytesIO()
+    Image.new("RGB", size, color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _make_cbz(path):
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("ComicInfo.xml", "<ComicInfo/>")
+        zf.writestr("__MACOSX/._p1.png", b"junk")
+        zf.writestr("p10.png", _png_bytes((200, 200, 200)))
+        zf.writestr("p2.png", _png_bytes((220, 220, 220)))
+        zf.writestr("p1.png", _png_bytes((240, 240, 240)))
+    return path
+
+
+def test_ingest_cbz_natural_sort_and_ignores_metadata(tmp_path):
+    cbz = _make_cbz(tmp_path / "demo.cbz")
+    pages = ingest.ingest_source(cbz, tmp_path / "out_pages")
+    assert [p["source"] for p in pages] == ["p1.png", "p2.png", "p10.png"]
+    assert [p["file"] for p in pages] == ["p001.png", "p002.png", "p003.png"]
+
+
+def test_openai_vision_ocr_mock_server(tmp_path, monkeypatch):
+    img_path = tmp_path / "p001.png"
+    img_path.write_bytes(_png_bytes())
+    captured = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            captured["path"] = self.path
+            captured["auth"] = self.headers.get("Authorization")
+            captured["body"] = json.loads(self.rfile.read(length).decode("utf-8"))
+            reply_json = {
+                "scene": "黃昏的屋頂",
+                "panels": [
+                    {
+                        "slot": 1,
+                        "scene": "少女靠著欄杆望向遠方",
+                        "items": [
+                            {"kind": "speech", "speaker": "曉雨", "original": "遅いよ！", "translation": "太慢了啦！"},
+                            {"kind": "sfx", "speaker": "", "original": "ザワ…", "translation": "沙沙……"},
+                        ],
+                    }
+                ],
+            }
+            resp = {"choices": [{"message": {"content": json.dumps(reply_json, ensure_ascii=False)}}]}
+            raw = json.dumps(resp, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("TEST_C2T_OPENAI_KEY", "sk-secret-key")
+        prov = {
+            "id": "local_vl",
+            "type": "openai",
+            "base_url": f"http://127.0.0.1:{port}/v1",
+            "model": "gpt-4o-mini",
+            "key_env": "TEST_C2T_OPENAI_KEY",
+            "json_mode": True,
+        }
+        res = ocr.ocr_page(prov, img_path, 1, source_lang="日文", target_lang="繁體中文（台灣用語）", reading="rtl")
+        assert res["page"] == 1
+        assert res["scene"] == "黃昏的屋頂"
+        assert res["panels"][0]["items"][0]["translation"] == "太慢了啦！"
+        assert captured["auth"] == "Bearer sk-secret-key"
+        parts = captured["body"]["messages"][-1]["content"]
+        assert any(p.get("type") == "image_url" for p in parts)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_export_formats_and_api_end_to_end(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_mod, "WORKS", tmp_path / "works")
+    cbz = _make_cbz(tmp_path / "vol1.cbz")
+
+    client = TestClient(app_mod.app, base_url="http://127.0.0.1")
+    headers = {"X-FE-Token": app_mod.fe.token}
+
+    r_imp = client.post("/api/works/import", headers=headers, json={
+        "source_path": str(cbz),
+        "title": "測試漫畫第一話",
+        "source_lang": "日文",
+        "target_lang": "繁體中文（台灣用語）",
+        "reading": "rtl",
+    })
+    assert r_imp.status_code == 200
+    wid = r_imp.json()["work"]["id"]
+    assert len(r_imp.json()["work"]["pages"]) == 3
+
+    r_img = client.get(f"/api/works/{wid}/page/1/image", headers=headers)
+    assert r_img.status_code == 200 and r_img.headers["content-type"] == "image/png"
+
+    r_save = client.post(f"/api/works/{wid}/page/1/ocr", headers=headers, json={
+        "scene": "教室走廊",
+        "panels": [{
+            "slot": 1,
+            "scene": "主角推開門",
+            "items": [
+                {"kind": "speech", "speaker": "明", "original": "おはよう", "translation": "早安！"},
+                {"kind": "narration", "speaker": "", "original": "朝だった", "translation": "那是個晴朗的早晨。"},
+            ],
+        }],
+    })
+    assert r_save.status_code == 200
+
+    for fmt, needle in [
+        ("script_md", "- 明：早安！"),
+        ("bilingual_md", "早安！　｜　おはよう"),
+        ("novel_txt", "明：「早安！」"),
+        ("json", '"translation": "早安！"'),
+    ]:
+        r_exp = client.get(f"/api/works/{wid}/export", params={"format": fmt}, headers=headers)
+        assert r_exp.status_code == 200 and needle in r_exp.text
+
+
+def test_index_injects_fe_token_and_key_falls_back_to_dotenv(tmp_path, monkeypatch):
+    # 使用暫存專案根目錄，避免動到真實 config.json / .env
+    (tmp_path / "config.example.json").write_text(
+        (Path(app_mod.ROOT) / "config.example.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(app_mod, "ROOT", tmp_path)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(app_mod.settings, "keyring_available", lambda: False)
+    monkeypatch.setattr(app_mod.settings, "keyring_get", lambda _acc: "")
+
+    client = TestClient(app_mod.app, base_url="http://127.0.0.1")
+
+    # 1. 首頁 HTML 必須注入 fe-token 與 no-store
+    r_idx = client.get("/")
+    assert r_idx.status_code == 200
+    assert "no-store" in (r_idx.headers.get("cache-control") or "")
+    m = re.search(r'<meta name="fe-token" content="([^"]+)"', r_idx.text)
+    assert m, "index.html 缺少 fe-token meta"
+    headers = {"X-FE-Token": m.group(1)}
+
+    # 2. 用頁面注入的權杖儲存設定
+    r_get = client.get("/api/settings")
+    assert r_get.status_code == 200
+    cfg = r_get.json()["settings"]
+    cfg["ocr"]["max_edge"] = 1800
+    r_save = client.post("/api/settings", headers=headers, json={"settings": cfg})
+    assert r_save.status_code == 200
+    assert r_save.json()["settings"]["ocr"]["max_edge"] == 1800
+
+    # 3. 沒裝 keyring 時，儲存 API Key 會自動寫入 .env 並能被解析
+    r_key = client.post("/api/llm/key", headers=headers, json={"provider": "openai_api", "secret": "sk-test-123"})
+    assert r_key.status_code == 200
+    body = r_key.json()
+    assert body["storage"] == "dotenv"
+    oa = next(k for k in body["keys"] if k["id"] == "openai_api")
+    assert oa["env_set"] is True and oa["source"] == "dotenv"
+    assert (tmp_path / ".env").is_file()
+    assert app_mod.settings.resolve_api_key({"id": "openai_api", "key_env": "OPENAI_API_KEY"}, root=tmp_path) == "sk-test-123"
+
+
+def test_typeset_render_preview_and_cbz_export(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_mod, "WORKS", tmp_path / "works")
+    cbz = _make_cbz(tmp_path / "typeset_demo.cbz")
+
+    client = TestClient(app_mod.app, base_url="http://127.0.0.1")
+    headers = {"X-FE-Token": app_mod.fe.token}
+
+    r_imp = client.post("/api/works/import", headers=headers, json={
+        "source_path": str(cbz),
+        "title": "嵌字測試",
+        "reading": "rtl",
+    })
+    assert r_imp.status_code == 200
+    wid = r_imp.json()["work"]["id"]
+
+    # 儲存帶 bbox 與 layout 的 OCR 資料
+    payload = {
+        "scene": "走廊",
+        "panels": [{
+            "slot": 1,
+            "scene": "角色對話",
+            "items": [
+                {
+                    "kind": "mask",
+                    "speaker": "",
+                    "original": "",
+                    "translation": "",
+                    "bbox": [50, 50, 200, 200],
+                    "layout": {"bg": "white_rect", "angle": 15},
+                },
+                {
+                    "kind": "speech",
+                    "speaker": "曉雨",
+                    "original": "遅いよ！",
+                    "translation": "太慢了啦！",
+                    "bbox": [100, 100, 500, 500],
+                    "layout": {"vertical": True, "scale": 1.1, "bg": "bubble", "angle": -12.5},
+                },
+                {
+                    "kind": "sfx",
+                    "speaker": "",
+                    "original": "ザワ",
+                    "translation": "沙沙",
+                    "bbox": [600, 600, 850, 900],
+                    "layout": {"bg": "outline"},
+                },
+            ],
+        }],
+    }
+    r_save = client.post(f"/api/works/{wid}/page/1/ocr", headers=headers, json=payload)
+    assert r_save.status_code == 200
+    saved_items = r_save.json()["panels"][0]["items"]
+    assert saved_items[0]["kind"] == "mask" and saved_items[0]["layout"]["angle"] == 15.0
+    assert saved_items[1]["bbox"] == [100, 100, 500, 500]
+    assert saved_items[1]["layout"]["scale"] == 1.1 and saved_items[1]["layout"]["angle"] == -12.5
+
+    # 純白遮罩不應出現在文字劇本匯出中
+    r_md = client.get(f"/api/works/{wid}/export", params={"format": "script_md"})
+    assert r_md.status_code == 200 and "太慢了啦！" in r_md.text and "mask" not in r_md.text
+
+    # 1. GET /typeset 回傳有效 PNG
+    r_ts = client.get(f"/api/works/{wid}/page/1/typeset")
+    assert r_ts.status_code == 200 and r_ts.headers["content-type"] == "image/png"
+    with Image.open(BytesIO(r_ts.content)) as im:
+        assert im.size == (64, 96)
+
+    # 2. POST /typeset/preview 即時渲染草稿
+    r_prev = client.post(f"/api/works/{wid}/page/1/typeset/preview", headers=headers, json=payload)
+    assert r_prev.status_code == 200 and r_prev.headers["content-type"] == "image/png"
+
+    # 2b. POST /typeset/save 同時存檔 rendered/p001.png 並出現在 work.rendered_done_pages
+    r_ts_save = client.post(f"/api/works/{wid}/page/1/typeset/save", headers=headers, json=payload)
+    assert r_ts_save.status_code == 200
+    assert workspace.page_rendered_path(tmp_path / "works", wid, 1).is_file()
+    assert 1 in client.get(f"/api/works/{wid}").json()["work"]["rendered_done_pages"]
+
+    # 2c. POST /convert_chinese 支援繁簡互換
+    r_sc = client.post(f"/api/works/{wid}/convert_chinese", headers=headers, json={"mode": "sc", "page": 1})
+    assert r_sc.status_code == 200 and r_sc.json()["converted_pages"] == 1
+    assert client.get(f"/api/works/{wid}/page/1/ocr").json()["panels"][0]["items"][1]["translation"] == "太慢了啦！"
+    r_tw = client.post(f"/api/works/{wid}/convert_chinese", headers=headers, json={"mode": "tw"})
+    assert r_tw.status_code == 200 and r_tw.json()["converted_pages"] == 1
+
+    # 3. GET /export/cbz 打包整本翻譯 CBZ（共 3 頁）
+    r_cbz = client.get(f"/api/works/{wid}/export/cbz")
+    assert r_cbz.status_code == 200
+    with zipfile.ZipFile(BytesIO(r_cbz.content), "r") as zf:
+        assert sorted(zf.namelist()) == ["p001.png", "p002.png", "p003.png"]
+
+    # 4. 特殊字元（⋯、♡、☆）與超長重複符號／貼邊文字不觸發 DecompressionBombError
+    toks = app_mod.typeset.tokenize("不⋯沒那樣的♡☆" + "…" * 200, vertical=True)
+    assert any("…" in u[1] for u in toks)
+    fnt = app_mod.typeset.pick_font_for_text("dialogue", 20, "♡")
+    assert fnt is not None
+    edge_payload = {
+        "scene": "",
+        "panels": [{"slot": 1, "scene": "", "items": [{
+            "kind": "speech", "speaker": "", "original": "",
+            "translation": "…" * 200 + "AAAAAAAAAABBBBBBBBBBCCCCCCCCCC",
+            "bbox": [0, 0, 150, 150],
+        }]}],
+    }
+    r_edge = client.post(f"/api/works/{wid}/page/1/typeset/preview", headers=headers, json=edge_payload)
+    assert r_edge.status_code == 200
+
+
+def test_vision_local_status_and_clean_base_pipeline(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_mod, "WORKS", tmp_path / "works")
+    monkeypatch.setattr(app_mod, "MODELS", tmp_path / "models")
+    cbz = _make_cbz(tmp_path / "clean_demo.cbz")
+
+    client = TestClient(app_mod.app, base_url="http://127.0.0.1")
+    headers = {"X-FE-Token": app_mod.fe.token}
+
+    # 1. 模型狀態 API
+    r_m = client.get("/api/vision/models")
+    assert r_m.status_code == 200
+    st = r_m.json()
+    assert st["runtime"] is True
+    assert st["ready"] is False
+    assert {"ctd", "lama", "manga_ocr_enc", "manga_ocr_dec", "manga_ocr_vocab"}.issubset(set(st["models"].keys()))
+
+    # 2. 匯入作品並放入一張假無字底圖（clean/p001.png），確認優先使用無字底圖
+    r_imp = client.post("/api/works/import", headers=headers, json={"source_path": str(cbz), "title": "無痕測試"})
+    wid = r_imp.json()["work"]["id"]
+    clean_p = workspace.page_clean_path(tmp_path / "works", wid, 1)
+    clean_p.parent.mkdir(parents=True, exist_ok=True)
+    clean_p.write_bytes(_png_bytes((250, 250, 250)))
+
+    r_work = client.get(f"/api/works/{wid}")
+    assert r_work.status_code == 200 and 1 in r_work.json()["work"]["clean_done_pages"]
+    r_clean = client.get(f"/api/works/{wid}/page/1/clean")
+    assert r_clean.status_code == 200 and r_clean.headers["content-type"] == "image/png"
+
+    # 3. align_boxes_to_ocr 對齊既有台詞並切為透明無底
+    ocr_doc = {
+        "page": 1,
+        "scene": "",
+        "panels": [{"slot": 1, "scene": "", "items": [
+            {"kind": "speech", "speaker": "A", "original": "hi", "translation": "嗨", "bbox": [110, 120, 310, 320]}
+        ]}],
+    }
+    aligned = app_mod.vision_local.align_boxes_to_ocr(ocr_doc, [[100, 110, 300, 310]])
+    it = aligned["panels"][0]["items"][0]
+    assert it["bbox"] == [100, 110, 300, 310]
+    assert it["layout"]["bg"] == "none"
+
+    # 4. manga-ocr WordPiece 解碼測試
+    vocab = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]", "お", "##はよう", "！"]
+    assert app_mod.vision_local.decode_manga_tokens([2, 5, 6, 7, 3], vocab) == "おはよう！"
+
+
+def test_local_ocr_llamacpp_pipeline(tmp_path, monkeypatch):
+    img_path = tmp_path / "p001.png"
+    img_path.write_bytes(_png_bytes())
+
+    monkeypatch.setattr(
+        app_mod.vision_local, "detect_comic_text",
+        lambda *_a, **_kw: {"boxes": [[100, 150, 320, 420]], "mask": Image.new("L", (64, 96), 0)},
+    )
+    monkeypatch.setattr(
+        app_mod.vision_local, "ocr_manga_page_boxes",
+        lambda *_a, **_kw: [{"bbox": [100, 150, 320, 420], "text": "ありがとう！"}],
+    )
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            req_json = json.loads(self.rfile.read(length).decode("utf-8"))
+            assert "ありがとう！" in req_json["messages"][-1]["content"]
+            reply = {
+                "scene": "道謝",
+                "panels": [{
+                    "slot": 1,
+                    "scene": "角色微笑",
+                    "items": [{
+                        "kind": "speech",
+                        "speaker": "小春",
+                        "original": "ありがとう！",
+                        "translation": "謝謝你！",
+                        "bbox": [100, 150, 320, 420],
+                    }],
+                }],
+            }
+            raw = json.dumps({"choices": [{"message": {"content": json.dumps(reply, ensure_ascii=False)}}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        prov = {
+            "id": "local_ocr_llamacpp",
+            "type": "local_ocr",
+            "base_url": f"http://127.0.0.1:{port}/v1",
+            "model": "default",
+            "key_env": "",
+            "json_mode": True,
+        }
+        res = ocr.ocr_page(prov, img_path, 1, models_dir=tmp_path / "models")
+        assert res["panels"][0]["items"][0]["translation"] == "謝謝你！"
+        assert res["panels"][0]["items"][0]["bbox"] == [100, 150, 320, 420]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_llama_mgr_defaults_to_sakura_and_line_by_line_mode(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_mod, "MODELS", tmp_path / "models")
+    info = app_mod.llama_mgr.resolve_config({"llama": {"server_bin": ""}}, tmp_path / "models")
+    assert info["using_default_model"] is True
+    assert info["model_path"].endswith("sakura-1.5b-qwen2.5-v1.0-Q5KS.gguf")
+
+    # 測試 Sakura 逐框翻譯模式（不需模型吐 JSON）
+    img_path = tmp_path / "p001.png"
+    img_path.write_bytes(_png_bytes())
+    monkeypatch.setattr(
+        app_mod.vision_local, "detect_comic_text",
+        lambda *_a, **_kw: {"boxes": [[100, 200, 300, 400]], "mask": Image.new("L", (64, 96), 0)},
+    )
+    monkeypatch.setattr(
+        app_mod.vision_local, "ocr_manga_page_boxes",
+        lambda *_a, **_kw: [{"bbox": [100, 200, 300, 400], "text": "おはよう"}],
+    )
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            req = json.loads(self.rfile.read(length).decode("utf-8"))
+            assert "response_format" not in req
+            raw = json.dumps({"choices": [{"message": {"content": "每一件都既优秀又可靠呢♪"}}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        prov = {
+            "id": "local_ocr_llamacpp",
+            "type": "local_ocr",
+            "base_url": f"http://127.0.0.1:{port}/v1",
+            "model": "default",
+            "key_env": "",
+        }
+        res = ocr.ocr_page(
+            prov, img_path, 1,
+            target_lang="繁體中文（台灣用語）",
+            models_dir=tmp_path / "models",
+            llama_model_path=str(tmp_path / "models" / "sakura-1.5b-qwen2.5-v1.0-Q5KS.gguf"),
+        )
+        assert res["panels"][0]["items"][0]["original"] == "おはよう"
+        assert res["panels"][0]["items"][0]["translation"] == "每一件都既優秀又可靠呢♪"
+        assert res["panels"][0]["items"][0]["bbox"] == [100, 200, 300, 400]
+
+        client = TestClient(app_mod.app, base_url="http://127.0.0.1")
+        r_fonts = client.get("/api/fonts")
+        assert r_fonts.status_code == 200
+        assert any(f["id"] == "auto" for f in r_fonts.json()["fonts"])
+    finally:
+        srv.shutdown()
+        srv.server_close()
