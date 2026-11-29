@@ -49,7 +49,7 @@ LaMa (ONNX) 局部高解析無痕擦原字 → 產生無字底圖 (clean/pNNN.pn
 
 ### 1. 下載專案並啟動（Windows）
 ```powershell
-git clone <your-repo-url> manga-studio
+git clone https://github.com/yamasoo/manga-studio manga-studio
 ```
 進入資料夾後**雙擊 `start.bat`**，它會自動完成以下步驟，再開啟瀏覽器（預設 http://127.0.0.1:8010/）：
 
