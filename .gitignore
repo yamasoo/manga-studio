@@ -10,3 +10,4 @@ works/
 models/
 *.tmp
 *.part
+.venv.broken/
