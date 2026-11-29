@@ -4,7 +4,7 @@ import os
 import re
 from pathlib import Path
 
-WRITABLE = ("providers", "default_provider", "ocr", "llama")
+WRITABLE = ("providers", "default_provider", "ocr", "llama", "magi")
 KEYRING_SERVICE = "novel-studio"
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -69,6 +69,19 @@ def _validate(cfg):
             raise ValueError("default_provider「%s」不在 providers 裡" % default)
     if "ocr" in cfg and not isinstance(cfg["ocr"], dict):
         raise ValueError("ocr 必須是物件")
+    if "magi" in cfg:
+        magi = cfg["magi"]
+        if not isinstance(magi, dict):
+            raise ValueError("magi 必須是物件")
+        try:
+            sim = float(magi.get("similarity", 0.72))
+            threads = int(magi.get("threads") or 0)
+        except (TypeError, ValueError):
+            raise ValueError("magi.similarity 必須是數字、magi.threads 必須是整數")
+        if not 0.3 <= sim <= 0.99:
+            raise ValueError("magi.similarity 要在 0.3～0.99 之間")
+        if threads < 0:
+            raise ValueError("magi.threads 不可為負數")
 
 
 def load_dotenv(root):

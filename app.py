@@ -5,6 +5,7 @@
 import os
 import sys
 import time
+from io import BytesIO
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -17,7 +18,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from fekit import ApiError, JobError, JobRunner, install  # noqa: E402
 
 from c2t import __version__ as C2T_VERSION  # noqa: E402
-from c2t import export, glossary, ingest, llama_mgr, ocr, settings, typeset, vision_local, vlm, workspace  # noqa: E402
+from c2t import export, glossary, ingest, llama_mgr, magi, ocr, settings, typeset, vision_local, vlm, workspace  # noqa: E402
 
 WEB = ROOT / "web"
 FEKIT = ROOT / "vendor" / "fekit"
@@ -834,6 +835,247 @@ def api_start_book_auto(body: dict = Body(...)):
         _book_auto_task, str(works_dir()), str(MODELS), work_id, force, provider_id, start, end, retypeset,
         kind="book_auto", title="⚡ %s一鍵完成：%s" % (scope, work_id),
     ).summary()
+
+
+# ---- Magi v2 說話者辨識（實驗，CPU，子程序） -----------------------------------------------
+
+def _magi_cfg(cfg):
+    m = cfg.get("magi") if isinstance(cfg.get("magi"), dict) else {}
+    return {
+        "similarity": float(m.get("similarity") or magi.DEFAULT_SIMILARITY),
+        "threads": int(m.get("threads") or 0),
+    }
+
+
+@app.get("/api/magi/status")
+def api_magi_status(refresh: bool = False):
+    return magi.status(_cfg(), MODELS, refresh=refresh)
+
+
+def _magi_download_task(job, mdir):
+    def _prog(name, done, total):
+        if total > 0:
+            job.set(note="下載 %s：%d%%（%.1f / %.1f MB）" % (name, int(done * 100 / total), done / 1048576, total / 1048576))
+
+    try:
+        d = magi.download_model(mdir, on_progress=_prog, should_stop=lambda: job.stopping, say=job.say)
+    except magi.MagiError as err:
+        job.checkpoint()
+        raise JobError(str(err))
+    return {"summary": "Magi v2 模型已就緒：%s" % d, "refresh": ["settings"]}
+
+
+@app.post("/api/task/magi/download")
+def api_start_magi_download():
+    return runner.start(_magi_download_task, str(MODELS), kind="magi_download", title="下載 Magi v2 說話者辨識模型（約 2 GB）").summary()
+
+
+def _magi_setup_task(job, mdir):
+    cmds = magi.setup_commands(mdir)
+    job.set(progress=(0, len(cmds)))
+    for idx, cmd in enumerate(cmds, 1):
+        job.checkpoint()
+        label = " ".join(Path(c).name if i == 0 else c for i, c in enumerate(cmd[:6]))
+        job.set(note="執行：%s" % label)
+        job.say(label)
+
+        def _line(text):
+            low = text.lower()
+            if text.startswith(("Successfully", "ERROR", "error:")) or "downloading" in low:
+                job.say(text[:300], "error" if text.lower().startswith("error") else "dim")
+
+        try:
+            magi.run_command(cmd, on_line=_line, should_stop=lambda: job.stopping)
+        except (magi.MagiError, OSError) as err:
+            job.checkpoint()
+            raise JobError(str(err))
+        job.set(progress=(idx, len(cmds)))
+    rt = magi.check_runtime(magi.venv_python(mdir), refresh=True)
+    if not rt.get("ok"):
+        raise JobError("環境建好了但仍%s" % (rt.get("message") or "無法使用"))
+    return {"summary": "Magi 執行環境已就緒：torch %s" % rt["versions"].get("torch"), "refresh": ["settings"]}
+
+
+@app.post("/api/task/magi/setup")
+def api_start_magi_setup():
+    return runner.start(_magi_setup_task, str(MODELS), kind="magi_setup", title="建立 Magi 執行環境（CPU 版 torch，約 1 GB）").summary()
+
+
+def _magi_speakers_task(job, wdir, mdir, work_id, start=None, end=None, force=False):
+    cfg = _cfg()
+    mc = _magi_cfg(cfg)
+    st = magi.status(cfg, mdir)
+    if not st["model_ready"]:
+        raise JobError("還沒有 Magi v2 模型：請先到「設定」頁下載")
+    rt = st["runtime"] or {}
+    if not rt.get("ok"):
+        raise JobError("Magi 執行環境未就緒（%s）：請到「設定」頁建立環境或填寫已裝 torch 的 Python" % (rt.get("message") or "缺少套件"))
+    try:
+        meta = workspace.read_work(wdir, work_id)
+    except workspace.WorkspaceError as err:
+        raise JobError(str(err))
+    root = workspace.work_dir(wdir, work_id)
+    pages = [int(p["page"]) for p in meta.get("pages") or []]
+    lo = start if start is not None else (pages[0] if pages else 1)
+    hi = end if end is not None else (pages[-1] if pages else 1)
+    targets = [p for p in pages if lo <= p <= hi]
+    if not targets:
+        raise JobError("頁碼範圍內沒有頁面")
+    todo = [p for p in targets if force or not magi.page_json_path(root, p).is_file()]
+    skipped = len(targets) - len(todo)
+    if skipped:
+        job.say("已有 Magi 結果的 %d 頁略過" % skipped, "dim")
+    job.set(progress=(skipped, len(targets)), note="載入 Magi v2（CPU）…")
+    state = {"done": skipped, "secs": 0.0}
+
+    def _ev(ev):
+        if ev.get("event") == "loaded":
+            job.say("模型已載入（%.1f 秒，torch %s，%s 執行緒）" % (ev.get("seconds", 0), ev.get("torch"), ev.get("threads")))
+        elif ev.get("event") == "page":
+            pno = int(ev["page"])
+            magi.save_page(root, pno, ev["result"], ev.get("seconds"))
+            state["done"] += 1
+            state["secs"] += float(ev.get("seconds") or 0)
+            r = ev["result"]
+            job.say("第 %d 頁：%d 個文字框、%d 個角色、%d 句對到說話者（%.1f 秒）"
+                    % (pno, len(r["texts"]), len(r["characters"]), len(r["text_character"]), ev.get("seconds", 0)), "dim")
+            job.set(progress=(state["done"], len(targets)), note="第 %d 頁完成" % pno)
+
+    if todo:
+        try:
+            magi.run_worker(
+                rt["python"], st["model_dir"],
+                [{"page": p, "image": workspace.page_image_path(wdir, work_id, p)} for p in todo],
+                threads=mc["threads"], log_path=magi.magi_dir(root) / "worker.log",
+                job_path=magi.magi_dir(root) / "worker_job.json",
+                on_event=_ev, should_stop=lambda: job.stopping,
+            )
+        except magi.MagiError as err:
+            job.checkpoint()
+            raise JobError(str(err))
+    job.set(note="全書角色分群…")
+    groups = magi.regroup(root, mc["similarity"])
+    summ = _magi_summary(work_id, root, groups)
+    avg = ("，平均每頁 %.1f 秒" % (state["secs"] / max(1, len(todo)))) if todo else ""
+    return {
+        "summary": "Magi 完成 %d 頁（略過 %d 頁%s）：分出 %d 個角色，%d 句台詞對到角色"
+                   % (len(todo), skipped, avg, len(summ["characters"]), summ["linked_lines"]),
+        "work_id": work_id, "refresh": ["work"],
+    }
+
+
+@app.post("/api/task/magi/speakers")
+def api_start_magi_speakers(body: dict = Body(...)):
+    work_id = str(body.get("work_id") or "").strip()
+    if not work_id:
+        raise ApiError(400, "缺少 work_id", "bad_request")
+    _work_root(work_id)
+    try:
+        start = int(body["start"]) if body.get("start") not in (None, "") else None
+        end = int(body["end"]) if body.get("end") not in (None, "") else None
+    except (TypeError, ValueError):
+        raise ApiError(400, "頁碼範圍必須是數字", "bad_request")
+    force = bool(body.get("force"))
+    scope = "全書" if start is None and end is None else "第 %s～%s 頁" % (start or "首", end or "末")
+    return runner.start(
+        _magi_speakers_task, str(works_dir()), str(MODELS), work_id, start, end, force,
+        kind="magi_speakers", title="Magi 說話者辨識（CPU）：%s %s" % (work_id, scope),
+    ).summary()
+
+
+def _magi_summary(work_id, root, groups=None):
+    if groups is None:
+        groups, _sim = magi.load_groups(root)
+    pages_data = {pno: data for pno, data, _emb in magi.load_all(root)}
+    docs = {pno: workspace.read_page_ocr(works_dir(), work_id, pno) for pno in pages_data}
+    out = magi.summarize(pages_data, docs, groups)
+    out["pages_done"] = sorted(pages_data)
+    return out
+
+
+@app.get("/api/works/{work_id}/magi")
+def api_magi_result(work_id: str):
+    root = _work_root(work_id)
+    groups, sim = magi.load_groups(root)
+    out = _magi_summary(work_id, root, groups)
+    out["similarity"] = sim if sim is not None else _magi_cfg(_cfg())["similarity"]
+    return out
+
+
+@app.post("/api/works/{work_id}/magi/regroup")
+def api_magi_regroup(work_id: str, body: dict = Body(default={})):
+    root = _work_root(work_id)
+    try:
+        sim = float(body.get("similarity") or _magi_cfg(_cfg())["similarity"])
+    except (TypeError, ValueError):
+        raise ApiError(400, "similarity 必須是數字", "bad_request")
+    if not 0.3 <= sim <= 0.99:
+        raise ApiError(400, "similarity 要在 0.3～0.99 之間", "bad_request")
+    groups = magi.regroup(root, sim)
+    out = _magi_summary(work_id, root, groups)
+    out["similarity"] = sim
+    return out
+
+
+@app.get("/api/works/{work_id}/magi/char/{gid}/thumb")
+def api_magi_thumb(work_id: str, gid: int):
+    from PIL import Image
+
+    root = _work_root(work_id)
+    groups, _sim = magi.load_groups(root)
+    best, best_area = None, -1
+    cache = {}
+    for (pno, ci), g in groups.items():
+        if g != gid:
+            continue
+        data = cache.get(pno) or magi.load_page(root, pno) or {}
+        cache[pno] = data
+        chars = data.get("characters") or []
+        if ci < len(chars):
+            b = chars[ci]
+            area = (b[2] - b[0]) * (b[3] - b[1])
+            if area > best_area:
+                best, best_area = (pno, b), area
+    if not best:
+        raise ApiError(404, "找不到這個角色", "not_found")
+    pno, (y0, x0, y1, x1) = best
+    with Image.open(workspace.page_image_path(works_dir(), work_id, pno)) as im:
+        w, h = im.size
+        crop = im.convert("RGB").crop((int(x0 * w / 1000), int(y0 * h / 1000), int(x1 * w / 1000), int(y1 * h / 1000)))
+    crop.thumbnail((180, 180))
+    buf = BytesIO()
+    crop.save(buf, format="PNG")
+    return Response(content=buf.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/works/{work_id}/magi/apply")
+def api_magi_apply(work_id: str, body: dict = Body(...)):
+    """把角色名字填進對到的台詞：{"names": {"群組編號": "名字"}, "overwrite": false}。預設只填空白的說話者。"""
+    root = _work_root(work_id)
+    raw = body.get("names") if isinstance(body, dict) else None
+    if not isinstance(raw, dict):
+        raise ApiError(400, "缺少 names", "bad_request")
+    try:
+        names = {int(k): str(v or "").strip() for k, v in raw.items()}
+    except (TypeError, ValueError):
+        raise ApiError(400, "names 的鍵必須是角色編號", "bad_request")
+    names = {k: v for k, v in names.items() if v}
+    if not names:
+        raise ApiError(400, "沒有要套用的名字", "bad_request")
+    overwrite = bool(body.get("overwrite"))
+    groups, _sim = magi.load_groups(root)
+    total, pages = 0, []
+    for pno, data, _emb in magi.load_all(root):
+        doc = workspace.read_page_ocr(works_dir(), work_id, pno)
+        if not doc.get("exists"):
+            continue
+        n = magi.apply_names(doc, data, groups, pno, names, overwrite=overwrite)
+        if n:
+            doc.pop("exists", None)
+            workspace.save_page_ocr(works_dir(), work_id, pno, doc)
+            total += n
+            pages.append({"page": pno, "count": n})
+    return {"total": total, "pages": pages}
 
 
 # ---- 設定與連線探測 --------------------------------------------------------------------
