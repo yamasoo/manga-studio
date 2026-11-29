@@ -152,3 +152,45 @@
   color: #2e7d32;
   font-weight: 600;
 }
+
+/* ── 嵌字頁精簡文字框卡片 ── */
+.c2t-ts-head { flex-wrap: nowrap; align-items: center; gap: 4px; }
+.c2t-ts-head > * { white-space: nowrap; flex-shrink: 0; }
+.c2t-ts-head > select.c2t-ts-kind { width: 5.2em; min-width: 0; padding: 4px 22px 4px 8px; }
+.c2t-ts-head > input.c2t-ts-speaker { width: 120px; flex: 1 1 120px; min-width: 64px; max-width: 160px; padding: 4px 8px; }
+.c2t-ts-head .btn { padding-left: 5px; padding-right: 5px; }
+.c2t-ts-head .btn.is-on { color: var(--accent, #9a3b26); }
+.c2t-panel-card textarea.c2t-ts-text { min-height: 2.6em; resize: vertical; overflow-y: auto; }
+.c2t-ts-marks { flex-wrap: wrap; cursor: pointer; }
+.c2t-chip {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--bg-sunken);
+  border: 1px solid var(--line);
+}
+.c2t-ts-adv { padding-top: 6px; border-top: 1px dashed var(--line); }
+.c2t-ts-adv select { width: auto; }
+.c2t-danger { color: #b3261e; }
+
+/* ── 可摺疊區塊（設定頁） ── */
+details.c2t-fold > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+details.c2t-fold > summary::-webkit-details-marker { display: none; }
+details.c2t-fold > summary::before {
+  content: "▸";
+  color: var(--muted);
+  transition: transform .15s;
+}
+details.c2t-fold[open] > summary::before { transform: rotate(90deg); }
+details.c2t-fold > summary .card-title { margin: 0; }
+details.c2t-fold[open] > summary { margin-bottom: 10px; }
+.c2t-warn { color: #b26a00; font-weight: 600; }
