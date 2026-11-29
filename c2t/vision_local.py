@@ -42,6 +42,14 @@ MODELS = {
         "size_mb": 500,
         "min_bytes": 1024 * 1024,
     },
+    "manga_ocr_dec_kv": {
+        "name": "manga-ocr 加速解碼器（KV cache，選配；用 tools/export_manga_ocr_kv.py 產生）",
+        "filename": "manga_ocr_decoder_merged.onnx",
+        "url": "",
+        "size_mb": 120,
+        "min_bytes": 1024 * 1024,
+        "optional": True,
+    },
     "manga_ocr_vocab": {
         "name": "manga-ocr 日文字典（vocab.txt）",
         "filename": "manga_ocr_vocab.txt",
@@ -107,6 +115,7 @@ def models_status(models_dir):
             "exists": size >= min_b,
             "size_mb": round(size / (1024 * 1024), 1) if size else 0,
             "expected_mb": info["size_mb"],
+            "optional": bool(info.get("optional")),
         }
     rt = runtime_available()
     clean_ready = rt and items["ctd"]["exists"] and items["lama"]["exists"]
@@ -507,63 +516,196 @@ def decode_manga_tokens(token_ids, vocab):
     return text
 
 
-def ocr_manga_crop(crop_pil, models_dir, *, max_len=128):
-    """對單一對話框裁切圖（PIL Image）執行本機 manga-ocr ONNX 辨識。"""
-    np, _, _ = _require_deps()
-    enc = _get_session(model_path(models_dir, "manga_ocr_enc"))
-    dec = _get_session(model_path(models_dir, "manga_ocr_dec"))
-    vocab = _load_manga_vocab(models_dir)
+OCR_BATCH = 16  # 一次送進編碼器／解碼器的對話框數量
 
+
+def _preprocess_crop(crop_pil, np):
     img = crop_pil.convert("L").convert("RGB").resize((224, 224), Image.Resampling.BILINEAR)
     arr = (np.array(img, dtype=np.float32) / 255.0 - 0.5) / 0.5
-    pixel_values = arr.transpose(2, 0, 1)[None, ...]
+    return arr.transpose(2, 0, 1)
 
+
+def _kv_decoder_session(models_dir):
+    """有 KV cache 解碼器檔就回傳它的 session，否則 None。"""
+    kv_path = model_path(models_dir, "manga_ocr_dec_kv")
+    if kv_path.is_file() and kv_path.stat().st_size >= MODELS["manga_ocr_dec_kv"]["min_bytes"]:
+        return _get_session(kv_path)
+    return None
+
+
+def ocr_manga_crops(crops, models_dir, *, max_len=128, use_kv=None, batch=OCR_BATCH):
+    """一次辨識多個對話框裁切圖：編碼器與解碼器都整批推論。
+
+    use_kv=None 表示自動：有 KV cache 解碼器檔就用，出錯就退回原本的解碼器；
+    True 強制使用（找不到或出錯就報錯）；False 一律用原本的解碼器。
+    """
+    np, _, _ = _require_deps()
+    if not crops:
+        return []
+    enc = _get_session(model_path(models_dir, "manga_ocr_enc"))
+    vocab = _load_manga_vocab(models_dir)
+    kv_dec = _kv_decoder_session(models_dir) if use_kv in (None, True) else None
+    if use_kv is True and kv_dec is None:
+        raise VisionLocalError("找不到 KV cache 解碼器（%s）" % MODELS["manga_ocr_dec_kv"]["filename"])
+    plain_dec = None
     enc_in = enc.get_inputs()[0].name
-    enc_hidden = enc.run(None, {enc_in: pixel_values})[0]
+    size = max(1, int(batch))
+    texts = []
+    for start in range(0, len(crops), size):
+        chunk = crops[start:start + size]
+        pixel_values = np.stack([_preprocess_crop(c, np) for c in chunk]).astype(np.float32)
+        enc_hidden = enc.run(None, {enc_in: pixel_values})[0]
+        seqs = None
+        if kv_dec is not None:
+            try:
+                seqs = _greedy_decode_kv(kv_dec, enc_hidden, max_len=max_len)
+            except Exception as err:  # noqa: BLE001  加速版出問題就退回原本的解碼器
+                if use_kv is True:
+                    raise
+                _KV_FAILED.append(str(err))
+                kv_dec = None
+        if seqs is None:
+            if plain_dec is None:
+                plain_dec = _get_session(model_path(models_dir, "manga_ocr_dec"))
+            seqs = _greedy_decode_nocache(plain_dec, enc_hidden, max_len=max_len)
+        texts.extend(decode_manga_tokens(ids, vocab) for ids in seqs)
+    return texts
 
-    dec_inputs = {i.name: i for i in dec.get_inputs()}
-    ids = [2]  # [CLS] / decoder_start_token_id
+
+def ocr_manga_crop(crop_pil, models_dir, *, max_len=128):
+    """對單一對話框裁切圖（PIL Image）執行本機 manga-ocr ONNX 辨識。"""
+    return ocr_manga_crops([crop_pil], models_dir, max_len=max_len)[0]
+
+
+BOS_ID, EOS_ID = 2, 3  # [CLS] = decoder_start_token_id, [SEP] = eos_token_id
+_KV_FAILED = []
+
+
+def _base_feed(dec_inputs, ids_arr, enc_hidden, np):
+    feed = {}
+    for name in dec_inputs:
+        if "input_ids" in name:
+            feed[name] = ids_arr
+        elif "encoder_hidden_states" in name:
+            feed[name] = enc_hidden
+        elif "encoder_attention_mask" in name:
+            feed[name] = np.ones(enc_hidden.shape[:2], dtype=np.int64)
+    return feed
+
+
+def _collect(seqs, done, next_ids, eos=EOS_ID):
+    """把這一步的結果接到每條序列；已結束的序列不再接。回傳是否全部結束。"""
+    for b, nid in enumerate(next_ids):
+        if done[b]:
+            continue
+        if int(nid) == eos:
+            done[b] = True
+        else:
+            seqs[b].append(int(nid))
+    return all(done)
+
+
+def _greedy_decode_nocache(dec, enc_hidden, *, max_len=128):
+    """不帶 KV cache 的貪婪解碼（每步把整段序列重送一次），整批一起跑。
+
+    回傳每條序列的 token（不含起始字）。已結束的序列繼續餵 EOS 佔位，讓整批長度一致。
+    """
+    np, _, _ = _require_deps()
+    dec_inputs = [i.name for i in dec.get_inputs()]
+    bsz = enc_hidden.shape[0]
+    seqs = [[BOS_ID] for _ in range(bsz)]
+    full = np.full((bsz, 1), BOS_ID, dtype=np.int64)
+    done = [False] * bsz
     for _ in range(max_len):
-        inp_ids = np.array([ids], dtype=np.int64)
-        feed = {}
+        feed = _base_feed(dec_inputs, full, enc_hidden, np)
         for name in dec_inputs:
-            if "input_ids" in name:
-                feed[name] = inp_ids
-            elif "encoder_hidden_states" in name:
-                feed[name] = enc_hidden
-            elif "encoder_attention_mask" in name:
-                feed[name] = np.ones((1, enc_hidden.shape[1]), dtype=np.int64)
-            elif "attention_mask" in name:
-                feed[name] = np.ones_like(inp_ids, dtype=np.int64)
+            if "attention_mask" in name and "encoder" not in name:
+                feed[name] = np.ones_like(full, dtype=np.int64)
         logits = dec.run(None, feed)[0]
-        next_id = int(np.argmax(logits[0, -1, :]))
-        if next_id == 3:  # [SEP] / eos_token_id
+        next_ids = logits[:, -1, :].argmax(axis=-1)
+        if _collect(seqs, done, next_ids):
             break
-        ids.append(next_id)
-    return decode_manga_tokens(ids[1:], vocab)
+        step = np.array([[EOS_ID if done[b] else int(next_ids[b])] for b in range(bsz)], dtype=np.int64)
+        full = np.concatenate([full, step], axis=1)
+    return [s[1:] for s in seqs]
+
+
+def _past_dims(inp, default_heads=12, default_dim=64):
+    shape = list(getattr(inp, "shape", None) or [])
+    heads = shape[1] if len(shape) == 4 and isinstance(shape[1], int) else default_heads
+    dim = shape[3] if len(shape) == 4 and isinstance(shape[3], int) else default_dim
+    return heads, dim
+
+
+def _greedy_decode_kv(dec, enc_hidden, *, max_len=128):
+    """KV cache 版（Optimum 匯出的 decoder_model_merged.onnx）：每步只送新的一個字，整批一起跑。
+
+    第一步 use_cache_branch=False、past 給長度 0 的張量；之後 use_cache_branch=True，
+    把上一步輸出的 present.* 接回對應的 past_key_values.*（交叉注意力那組只取第一步）。
+    """
+    np, _, _ = _require_deps()
+    inputs = dec.get_inputs()
+    names = [i.name for i in inputs]
+    past_inputs = [i for i in inputs if i.name.startswith("past_key_values")]
+    if not past_inputs:
+        raise VisionLocalError("這個解碼器沒有 KV cache 輸入")
+    out_names = [o.name for o in dec.get_outputs()]
+    fdtype = np.float16 if any("float16" in str(i.type) for i in past_inputs) else np.float32
+    bsz = enc_hidden.shape[0]
+    past = {}
+    for i in past_inputs:
+        heads, dim = _past_dims(i)
+        past[i.name] = np.zeros((bsz, heads, 0, dim), dtype=fdtype)
+
+    seqs = [[BOS_ID] for _ in range(bsz)]
+    done = [False] * bsz
+    step = np.full((bsz, 1), BOS_ID, dtype=np.int64)
+    total_len = 1
+    use_cache = False
+    for _ in range(max_len):
+        feed = _base_feed(names, step, enc_hidden, np)
+        for name in names:
+            if "attention_mask" in name and "encoder" not in name:
+                feed[name] = np.ones((bsz, total_len), dtype=np.int64)
+            elif name == "use_cache_branch":
+                feed[name] = np.array([use_cache], dtype=bool)
+        feed.update(past)
+        results = dec.run(None, feed)
+        res = dict(zip(out_names, results))
+        logits = res.get("logits", results[0])
+        next_ids = logits[:, -1, :].argmax(axis=-1)
+        for name in list(past):
+            present = name.replace("past_key_values", "present", 1)
+            if present not in res or (".encoder." in name and use_cache):
+                continue
+            past[name] = res[present]
+        use_cache = True
+        if _collect(seqs, done, next_ids):
+            break
+        step = np.array([[EOS_ID if done[b] else int(next_ids[b])] for b in range(bsz)], dtype=np.int64)
+        total_len += 1
+    return [s[1:] for s in seqs]
 
 
 def ocr_manga_page_boxes(image_path, boxes_1000, models_dir, *, should_stop=None):
-    """對頁面上 CTD 偵測到的所有對話框逐一裁切並執行本機 manga-ocr。"""
+    """對頁面上 CTD 偵測到的所有對話框裁切後整批執行本機 manga-ocr。"""
     with Image.open(image_path) as im:
         im.load()
         rgb = im.convert("RGB")
     w, h = rgb.size
-    results = []
+    kept, crops = [], []
     for box in boxes_1000:
-        if should_stop and should_stop():
-            raise VisionLocalError("已取消")
         y0, x0, y1, x1 = box
-        # 裁切時略微外擴 1.5% 避免切到邊緣假名
+        # 裁切時略微外擴，避免切到邊緣假名
         px0 = max(0, int(round((x0 - 8) * w / 1000.0)))
         py0 = max(0, int(round((y0 - 8) * h / 1000.0)))
         px1 = min(w, int(round((x1 + 8) * w / 1000.0)))
         py1 = min(h, int(round((y1 + 8) * h / 1000.0)))
         if px1 - px0 < 8 or py1 - py0 < 8:
             continue
-        crop = rgb.crop((px0, py0, px1, py1))
-        text = ocr_manga_crop(crop, models_dir)
-        if text:
-            results.append({"bbox": list(box), "text": text})
-    return results
-
+        kept.append(box)
+        crops.append(rgb.crop((px0, py0, px1, py1)))
+    if should_stop and should_stop():
+        raise VisionLocalError("已取消")
+    texts = ocr_manga_crops(crops, models_dir)
+    return [{"bbox": list(b), "text": t} for b, t in zip(kept, texts) if t]

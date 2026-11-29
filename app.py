@@ -487,8 +487,8 @@ def _download_vision_task(job, mdir, keys, force=False):
     for idx, key in enumerate(keys, 1):
         job.checkpoint()
         info = vision_local.MODELS.get(key)
-        if not info:
-            continue
+        if not info or not info.get("url"):
+            continue  # 選配模型（例如 KV cache 解碼器）需用工具自行產生，不在這裡下載
         if not force and st.get(key, {}).get("exists"):
             job.say("已存在 %s，略過" % info["filename"], "dim")
             job.set(progress=(idx, len(keys)))
