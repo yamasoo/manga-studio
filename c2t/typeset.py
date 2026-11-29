@@ -1095,6 +1095,37 @@ def iter_items(ocr_data):
                 yield pi, ii, item
 
 
+def _near_box(region, box_px, slack=0.35):
+    """排字中心是否還在原本文字框附近（框往外放寬 slack 倍的寬高）。"""
+    x0, y0, x1, y1 = box_px
+    bw, bh = x1 - x0, y1 - y0
+    cx, cy = region.ox + region.cx, region.oy + region.cy
+    return x0 - bw * slack <= cx <= x1 + bw * slack and y0 - bh * slack <= cy <= y1 + bh * slack
+
+
+def anchored_region(bubble, box_px):
+    """對話框內可放字範圍，但排字中心必須留在原本的文字框附近。
+
+    白底沒有被框線完全圍住時（例如白色液體連到白色的臉、頭髮的空白），連通的白色範圍會比對話框大得多，
+    排字中心（最寬那一塊的正中間）就會跑到框外、蓋在圖上。這時先把範圍限制在框周圍再找一次，
+    還是偏掉就回傳 None，改照原本的文字框排。"""
+    import numpy as np
+    reg = bubble_region(bubble)
+    if reg is not None and _near_box(reg, box_px):
+        return reg
+    comp, ox, oy = bubble
+    x0, y0, x1, y1 = box_px
+    px, py = 0.25 * (x1 - x0), 0.25 * (y1 - y0)
+    near = np.zeros_like(comp)
+    a, b = max(0, int(y0 - py) - oy), max(0, int(math.ceil(y1 + py)) - oy)
+    c, d = max(0, int(x0 - px) - ox), max(0, int(math.ceil(x1 + px)) - ox)
+    near[a:b, c:d] = True
+    reg = bubble_region((comp & near, ox, oy))
+    if reg is not None and _near_box(reg, box_px):
+        return reg
+    return None
+
+
 def _wants_bubble(layout, kind, text):
     """只有透明底（auto／none）、沒有旋轉的對白、心聲與旁白才往外找對話框。"""
     raw_bg = str(layout.get("bg") or "").strip().lower()
@@ -1167,7 +1198,7 @@ def render_page(image_path, ocr_data, *, reading="rtl", out_path=None, clean_bas
             for j, part in zip(group, parts):
                 done.add(j)
                 # 同泡泡裡不能往外找的框（例如有底色、旋轉）只是佔位，照原本方式排
-                reg = bubble_region(part) if _wants_bubble(entries[j][1], entries[j][2], entries[j][3]) else None
+                reg = anchored_region(part, entries[j][4]) if _wants_bubble(entries[j][1], entries[j][2], entries[j][3]) else None
                 if reg is not None:
                     regions[j] = reg
 
