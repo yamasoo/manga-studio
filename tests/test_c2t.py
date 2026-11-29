@@ -1,5 +1,6 @@
 """comics2text 單元測試：匯入（CBZ/ZIP/資料夾）、Gemini Vision OCR、劇本匯出與 FastAPI 端點。"""
 import json
+import sys
 import re
 import threading
 import zipfile
@@ -12,7 +13,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 import app as app_mod
-from c2t import export, ingest, ocr, workspace
+from c2t import export, ingest, ocr, settings, workspace
 
 
 def _png_bytes(color=(240, 240, 240), size=(64, 96)):
@@ -848,70 +849,163 @@ def test_speakers_list_pages_and_whole_name_rename(tmp_path, monkeypatch):
     assert res["counts"] == {"阿春": 2, "小春子": 1}
 
 
-def _unit(vec):
+def _fake_faces(rng, centers, per, noise=0.25):
     import numpy as np
+    rows = []
+    for c in centers:
+        for _ in range(per):
+            v = c + rng.normal(0, noise, c.shape)
+            rows.append(v / np.linalg.norm(v))
+    return np.asarray(rows, dtype=np.float32)
 
-    v = np.asarray(vec, dtype=np.float32)
-    return v / np.linalg.norm(v)
 
-
-def test_magi_cluster_respects_same_page_constraints():
+def test_cast_clusters_faces_and_names_follow_labels():
     import numpy as np
-
-    from c2t import magi
-
-    a, b = _unit([1, 0, 0]), _unit([0, 1, 0])
-    a2 = _unit([0.95, 0.05, 0])
-    pad = lambda v: np.concatenate([v, np.zeros(765, dtype=np.float32)])  # noqa: E731
-    pages = [
-        # 第 1 頁：角色 0、1 是 A 和 B（Magi 判斷不同人）
-        (1, {"characters": [[0, 0, 10, 10], [0, 0, 20, 20]], "page_clusters": [0, 1]}, np.stack([pad(a), pad(b)])),
-        # 第 2 頁：兩個框都是 A（Magi 判斷同一人）
-        (2, {"characters": [[0, 0, 10, 10], [0, 0, 10, 10]], "page_clusters": [0, 0]}, np.stack([pad(a2), pad(a)])),
-        # 第 3 頁：一個很像 A 一個很像 B，但同頁 Magi 說是不同人
-        (3, {"characters": [[0, 0, 10, 10], [0, 0, 10, 10]], "page_clusters": [0, 1]}, np.stack([pad(a), pad(b)])),
-    ]
-    groups = magi.cluster_characters(pages, similarity=0.8)
-    assert groups[(1, 0)] == groups[(2, 0)] == groups[(2, 1)] == groups[(3, 0)]
-    assert groups[(1, 1)] == groups[(3, 1)]
-    assert groups[(1, 0)] != groups[(1, 1)]
-    assert groups[(1, 0)] == 0  # 出現最多次的角色排第一
+    from c2t import cast
+    rng = np.random.default_rng(0)
+    centers = [rng.normal(0, 1, 64) for _ in range(3)]
+    centers = [c / np.linalg.norm(c) for c in centers]
+    mat = _fake_faces(rng, centers, 6, noise=0.05)
+    keys = ["%d:%d" % (i // 3 + 1, i % 3) for i in range(len(mat))]
+    labels = cast.cluster(mat, 0.72)
+    assert len(set(labels)) == 3
+    assert len(set(labels[:6])) == 1 and len(set(labels[6:12])) == 1
+    groups = cast.build_groups(keys, mat, labels, {keys[0]: "小春", keys[6]: cast.SKIP})
+    names = {g["name"] for g in groups}
+    assert "小春" in names and cast.SKIP in names and "" in names
+    got = cast.assign_names(keys, mat, groups)
+    assert got[keys[3]][0] == "小春" and got[keys[3]][2] is False
+    assert got[keys[8]][0] is None          # 標成「不是角色」的那組
+    assert got[keys[14]][0] is None         # 沒命名、也不像已命名的組
 
 
-def test_magi_link_summarize_and_apply():
-    from c2t import magi
+def test_cast_api_detect_label_and_apply_speakers(tmp_path, monkeypatch):
+    import numpy as np
+    from c2t import cast, magi_env
+    monkeypatch.setattr(app_mod, "WORKS", tmp_path / "works")
+    monkeypatch.setattr(app_mod, "MODELS", tmp_path / "models")
+    client = TestClient(app_mod.app, base_url="http://127.0.0.1")
+    headers = {"X-FE-Token": app_mod.fe.token}
+    wid = client.post("/api/works/import", headers=headers, json={
+        "source_path": str(_make_cbz(tmp_path / "cast.cbz")), "title": "圖鑑",
+    }).json()["work"]["id"]
+    root = workspace.work_dir(tmp_path / "works", wid)
+    # 第 1、2 頁各有兩句台詞；頁面 1000×2000
+    for pno in (1, 2):
+        client.post(f"/api/works/{wid}/page/{pno}/ocr", headers=headers, json={"panels": [{"items": [
+            {"kind": "speech", "translation": "A%d" % pno, "bbox": [100, 100, 200, 300]},
+            {"kind": "speech", "translation": "B%d" % pno, "bbox": [500, 500, 600, 700], "speaker": "手填"},
+        ]}]})
 
-    doc = {"page": 5, "panels": [{"slot": 1, "items": [
-        {"kind": "speech", "speaker": "", "original": "a", "bbox": [100, 100, 200, 200]},
-        {"kind": "speech", "speaker": "小春", "original": "b", "bbox": [500, 500, 600, 600]},
-        {"kind": "sfx", "speaker": "", "original": "c", "bbox": [100, 100, 200, 200]},
-        {"kind": "speech", "speaker": "", "original": "d", "bbox": [900, 900, 950, 950]},
-    ]}]}
-    mp = {"texts": [[110, 110, 190, 190], [510, 510, 590, 590]], "characters": [[0, 0, 300, 300], [0, 400, 300, 700]],
-          "text_character": [[0, 1], [1, 1]]}
-    links = magi.link_items(doc, mp)
-    assert [(ii, ti, ci) for _pi, ii, _it, ti, ci in links] == [(0, 0, 1), (1, 1, 1)]
-    groups = {(5, 0): 1, (5, 1): 0}
-    summ = magi.summarize({5: mp}, {5: doc}, groups)
-    top = summ["characters"][0]
-    assert top["id"] == 0 and top["lines"] == 2 and top["suggest"] == "小春" and top["unnamed"] == 1
-    assert summ["linked_lines"] == 2
-    assert magi.apply_names(doc, mp, groups, 5, {0: "小春"}) == 1
-    assert doc["panels"][0]["items"][0]["speaker"] == "小春"
-    assert magi.apply_names(doc, mp, groups, 5, {0: "阿明"}) == 0  # 預設不覆蓋
-    assert magi.apply_names(doc, mp, groups, 5, {0: "阿明"}, overwrite=True) == 2
+    # 假的 Magi 工作程式：照 job.json 寫出偵測結果與特徵
+    rng = np.random.default_rng(1)
+    a, b = (v / np.linalg.norm(v) for v in rng.normal(0, 1, (2, 32)))
+    fake = tmp_path / "fake_worker.py"
+    fake.write_text(
+        "import json,sys,numpy as np\n"
+        "job=json.load(open(sys.argv[-1],encoding='utf-8'));out=job['out_dir']\n"
+        "a=np.array(%r,dtype=np.float32);b=np.array(%r,dtype=np.float32)\n"
+        "data={'pages':{}}\n"
+        "for i,p in enumerate(job['pages'],1):\n"
+        "  data['pages'][str(p['page'])]={'size':[1000,2000],'texts':[[110,220,290,390],[510,1010,690,1190]],"
+        "'characters':[[0,0,50,50],[60,60,120,120]],'assoc':[[0,0],[1,1]]}\n"
+        "  np.save(out+'/emb_p%%03d.npy'%%p['page'],np.stack([a,b]))\n"
+        "  print(json.dumps({'page':p['page'],'done':i,'total':len(job['pages']),'characters':2,'texts':2}),flush=True)\n"
+        "json.dump(data,open(out+'/detections.json','w'))\n" % (a.tolist(), b.tolist()),
+        encoding="utf-8")
+    monkeypatch.setattr(magi_env, "status", lambda _m, _c=None: {"ready": True})
+    monkeypatch.setattr(magi_env, "worker_command", lambda _m, job, _r, _c=None: [sys.executable, str(fake), str(job)])
+    monkeypatch.setattr(magi_env, "child_env", lambda _m: None)
+    res = app_mod._magi_detect_task(_FakeJob(), str(tmp_path / "works"), str(tmp_path / "models"), wid, 1, 2)
+    assert "2 頁" in res["summary"] and "4 個角色" in res["summary"]
+
+    st = client.get(f"/api/works/{wid}/cast").json()
+    assert st["faces"] == 4 and len(st["groups"]) == 2 and st["pages_detected"] == [1, 2]
+    g0 = st["groups"][0]
+    assert sorted(f["key"].split(":")[1] for f in g0["faces"]) in (["0", "0"], ["1", "1"])
+    first_is_a = g0["keys"][0].endswith(":0")
+    client.post(f"/api/works/{wid}/cast/label", headers=headers, json={"keys": g0["keys"], "name": "小春"})
+    preview = client.post(f"/api/works/{wid}/cast/apply", headers=headers, json={"dry_run": True}).json()
+    assert preview["dry_run"] and client.get(f"/api/works/{wid}/page/1/ocr").json()["panels"][0]["items"][0]["speaker"] == ""
+    res = client.post(f"/api/works/{wid}/cast/apply", headers=headers, json={}).json()
+    items = client.get(f"/api/works/{wid}/page/1/ocr").json()["panels"][0]["items"]
+    if first_is_a:
+        assert res["changed"] == 2 and items[0]["speaker"] == "小春" and items[1]["speaker"] == "手填"
+    else:
+        assert res["changed"] == 0 and items[1]["speaker"] == "手填"   # 手填的不覆蓋
+        res = client.post(f"/api/works/{wid}/cast/apply", headers=headers, json={"overwrite": True}).json()
+        assert res["changed"] == 2
+    assert client.get(f"/api/works/{wid}/cast/face/1/0").status_code == 404   # 假工作程式沒存裁切圖
+    ctx_img = client.get(f"/api/works/{wid}/cast/context/1/0")
+    assert ctx_img.status_code == 200 and ctx_img.headers["content-type"] == "image/jpeg"
+    assert client.get(f"/api/works/{wid}/cast/context/1/9").status_code == 404
+
+    # 已命名的圖鑑：一鍵完成前的準備會沿用已偵測的頁，之後新頁自動填說話者（不覆蓋手填）
+    wdir = str(tmp_path / "works")
+    assert app_mod._cast_prepare(_FakeJob(), wdir, str(tmp_path / "models"), wid, [1, 2]) is True
+    doc = client.get(f"/api/works/{wid}/page/2/ocr").json()
+    for it in doc["panels"][0]["items"]:
+        it["speaker"] = ""
+    client.post(f"/api/works/{wid}/page/2/ocr", headers=headers, json={"panels": doc["panels"]})
+    changed, _flagged, pages = app_mod._cast_autofill(wdir, wid, [2])
+    assert changed >= 1 and [p["page"] for p in pages] == [2]
 
 
-def test_magi_status_and_settings(tmp_path, monkeypatch):
-    from c2t import magi, settings
+def test_magi_env_install_steps_and_status(tmp_path, monkeypatch):
+    from c2t import magi_env
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "userhf"))
+    st = magi_env.status(tmp_path)
+    assert st["ready"] is False and st["env"] is False
+    steps = magi_env.install_steps(tmp_path, base_python="python3")
+    assert steps[0][1][:3] == ["python3", "-m", "venv"]
+    assert any("download.pytorch.org/whl/cpu" in " ".join(cmd) for _l, cmd in steps)
+    assert any("transformers==4.44.2" in cmd for _l, cmd in steps)
+    assert magi_env.MODEL_REPO in steps[-1][1]
 
-    monkeypatch.setattr(magi, "hf_cache_snapshot", lambda: None)
-    st = magi.status({"magi": {"python": str(tmp_path / "nope.exe")}}, tmp_path / "models")
-    assert not st["model_ready"] and not st["ready"]
-    assert st["runtime"]["source"] == "config" and not st["runtime"]["ok"]
-    cfg_path = tmp_path / "config.json"
-    cfg_path.write_text("{}", encoding="utf-8")
-    saved = settings.save({"magi": {"python": "", "threads": 4, "similarity": 0.8}}, path=cfg_path)
-    assert saved["magi"]["threads"] == 4
-    with pytest.raises(ValueError):
-        settings.save({"magi": {"similarity": 2}}, path=cfg_path)
+
+def test_magi_env_reuses_user_python_and_hf_cache(tmp_path, monkeypatch):
+    from c2t import magi_env
+    user_hf = tmp_path / "userhf"
+    monkeypatch.setenv("HF_HOME", str(user_hf))
+    for repo in (magi_env.MODEL_REPO,) + magi_env.EXTRA_REPOS:
+        (user_hf / "hub" / ("models--" + repo.replace("/", "--"))).mkdir(parents=True)
+    py = tmp_path / "python.exe"
+    py.write_bytes(b"")
+    cfg = {"magi": {"python": str(py)}}
+    st = magi_env.status(tmp_path / "models", cfg)
+    assert st["ready"] and st["python"] == "custom" and st["model_source"] == "hf_cache"
+    assert magi_env.child_env(tmp_path / "models")["HF_HOME"] == str(user_hf)   # 沿用原本快取
+    assert magi_env.worker_command(tmp_path / "models", "job.json", tmp_path, cfg)[0] == str(py)
+    assert magi_env.status(tmp_path / "models", {"magi": {"python": str(tmp_path / "nope.exe")}})["ready"] is False
+
+
+def test_settings_accepts_magi_section(tmp_path):
+    target = tmp_path / "config.json"
+    target.write_text('{"magi": {"python": "", "threads": 4}}', encoding="utf-8")
+    saved = settings.save({"magi": {"python": "py.exe"}}, path=target)
+    assert saved["magi"] == {"python": "py.exe", "threads": 4}
+
+
+def test_cast_average_linkage_resists_chaining_and_respects_cannot_link():
+    import time
+    import numpy as np
+    from c2t import cast
+    # 一串漸變的臉：相鄰很像、頭尾很不像 → 不該全部併成一組
+    t = np.linspace(0, np.pi / 2, 30)
+    chain = np.stack([np.cos(t), np.sin(t)] + [np.zeros_like(t)] * 6, axis=1).astype(np.float32)
+    labels = cast.cluster(chain, 0.9)
+    assert len(set(labels)) > 2
+    # 兩張幾乎一樣的臉，但同頁不同人 → 不能同組
+    a = np.array([[1, 0, 0], [0.999, 0.04, 0], [0, 1, 0]], dtype=np.float32)
+    a /= np.linalg.norm(a, axis=1, keepdims=True)
+    assert len(set(cast.cluster(a, 0.8))) == 2
+    assert len(set(cast.cluster(a, 0.8, np.array([[0, 1]])))) == 3
+    data = {"pages": {"1": {"page_clusters": [0, 1]}, "2": {"page_clusters": [0, 0]}}}
+    assert cast.cannot_link(["1:0", "1:1", "2:0", "2:1"], data).tolist() == [[0, 1]]
+    # 整本書規模（約 1500 張臉）要在幾秒內分完
+    rng = np.random.default_rng(0)
+    big = _fake_faces(rng, [c / np.linalg.norm(c) for c in rng.normal(0, 1, (30, 64))], 50, noise=0.04)
+    t0 = time.perf_counter()
+    got = cast.cluster(big, cast.threshold_for(big, "normal"))
+    assert time.perf_counter() - t0 < 10
+    assert 25 <= len(set(got)) <= 40

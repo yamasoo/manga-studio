@@ -212,6 +212,8 @@ def normalize_page_result(raw, page_no):
                 entry["layout"] = layout
             if it.get("review") is True:
                 entry["review"] = True  # 機器翻譯失敗、需人工校對
+            if it.get("speaker_review") is True and entry["speaker"]:
+                entry["speaker_review"] = True  # 自動說話者不太確定、需人工確認
             items_out.append(entry)
         panels_out.append({
             "slot": slot,

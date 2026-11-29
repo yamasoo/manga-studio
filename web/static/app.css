@@ -194,3 +194,22 @@ details.c2t-fold[open] > summary::before { transform: rotate(90deg); }
 details.c2t-fold > summary .card-title { margin: 0; }
 details.c2t-fold[open] > summary { margin-bottom: 10px; }
 .c2t-warn { color: #b26a00; font-weight: 600; }
+
+/* ── 角色圖鑑 ── */
+.c2t-cast-grid { display: grid; gap: 12px; }
+.c2t-cast-named { border-left: 4px solid #2e7d32; }
+.c2t-cast-skip { opacity: .6; }
+.c2t-face-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.c2t-face {
+  position: relative; border: 2px solid transparent; border-radius: 6px; background: var(--bg-sunken);
+  width: 96px; height: 96px; overflow: hidden;
+}
+.c2t-face-img { padding: 0; border: 0; background: none; width: 100%; height: 100%; cursor: zoom-in; display: block; }
+.c2t-face-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.c2t-face-pick {
+  position: absolute; top: 2px; left: 2px; background: rgba(255,255,255,.85); border-radius: 4px;
+  padding: 0 2px; line-height: 1; display: flex;
+}
+.c2t-face.is-sel { border-color: var(--accent, #9a3b26); }
+.c2t-face-big { max-width: 100%; max-height: 70vh; object-fit: contain; align-self: center; border-radius: 6px; }
+input.c2t-warn-input { border-color: #b26a00; box-shadow: 0 0 0 1px #b26a00; }

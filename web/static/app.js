@@ -189,6 +189,7 @@
           onclick: () => startJob("/api/task/ocr", { work_id: workId, force: false }),
         }, "全書一鍵辨識"),
         h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/terms` }, "術語表／尋找取代／說話者"),
+        h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/cast` }, "角色圖鑑（自動說話者）"),
         h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/export` }, "匯出全書劇本"),
         h("a", { class: "btn btn-sm", href: `/api/works/${encodeURIComponent(workId)}/export/cbz`, download: "" }, "下載翻譯漫畫（.cbz）"),
         h("span", { class: "grow" }),
@@ -313,7 +314,7 @@
       const lines = sp.lines || 0;
       const named = lines - (sp.unnamed || 0);
       const summary = h("div", { class: "muted c2t-small" },
-        `全書對話／心聲共 ${lines} 句，已標說話者 ${named} 句、未標 ${sp.unnamed || 0} 句。本機辨識不會判斷說話者，需在校對或嵌字頁手動填，或用下方的 Magi 自動分群後一次填入；填過的名字會出現在下拉選單裡。`);
+        `全書對話／心聲共 ${lines} 句，已標說話者 ${named} 句、未標 ${sp.unnamed || 0} 句。本機辨識不會判斷說話者，需在校對或嵌字頁手動填；填過的名字會出現在下拉選單裡。`);
       const rows = (sp.speakers || []).map((name) => {
         const count = (sp.counts || {})[name] || 0;
         const pnos = (sp.pages || {})[name] || [];
@@ -351,107 +352,6 @@
     };
     drawSpeakers();
 
-    /* Magi v2：全書角色分群 → 替每群取名 → 一鍵填進說話者 */
-    const wPages = (work.pages || []).map((p) => p.page);
-    const firstP = wPages.length ? wPages[0] : 1;
-    const lastP = wPages.length ? wPages[wPages.length - 1] : 1;
-    const magiFrom = h("input", { type: "number", min: firstP, max: lastP, value: String(firstP), style: "width:80px" });
-    const magiTo = h("input", { type: "number", min: firstP, max: lastP, value: String(lastP), style: "width:80px" });
-    const magiForce = h("input", { type: "checkbox" });
-    const magiSim = h("input", { type: "number", min: 0.3, max: 0.99, step: 0.01, value: "0.72", style: "width:80px" });
-    const magiOverwrite = h("input", { type: "checkbox" });
-    const magiHost = h("div", { class: "stack c2t-tight" });
-    const runMagi = () => {
-      const start = Number(magiFrom.value), end = Number(magiTo.value);
-      if (!Number.isInteger(start) || !Number.isInteger(end) || start < firstP || end > lastP || start > end) {
-        FE.toast(`請輸入 ${firstP}～${lastP} 之間的頁碼，起始頁不可大於結束頁`, "warn");
-        return;
-      }
-      startJob("/api/task/magi/speakers", { work_id: workId, start, end, force: magiForce.checked });
-    };
-    let magiNames = {};
-    const applyMagi = async (ids) => {
-      const names = {};
-      ids.forEach((id) => { if ((magiNames[id] || "").trim()) names[id] = magiNames[id].trim(); });
-      if (!Object.keys(names).length) { FE.toast("請先替角色填名字", "warn"); return; }
-      try {
-        const res = await FE.api(`${base}/magi/apply`, { body: { names, overwrite: magiOverwrite.checked }, signal: ctx.signal });
-        FE.toast(res.total ? `已填入 ${res.total} 句說話者（${res.pages.length} 頁）` : "沒有需要填的句子（已有說話者的句子預設不覆蓋）", res.total ? "ok" : "info");
-        drawSpeakers();
-        drawMagi();
-      } catch (err) {
-        FE.fail(err);
-      }
-    };
-    const drawMagi = async (res) => {
-      if (!res) {
-        try {
-          res = await FE.api(`${base}/magi`, { signal: ctx.signal });
-        } catch (err) {
-          if (err && err.name === "AbortError") return;
-          FE.fail(err);
-          return;
-        }
-      }
-      if (res.similarity) magiSim.value = String(res.similarity);
-      const chars = res.characters || [];
-      const done = (res.pages_done || []).length;
-      if (!done) {
-        magiHost.replaceChildren(h("div", { class: "muted c2t-small" }, "還沒有 Magi 結果。先在「設定」頁下載 Magi v2 模型與執行環境，再按上面的「用 Magi 辨識說話者」。"));
-        return;
-      }
-      const withLines = chars.filter((c) => c.lines > 0);
-      const stamp = Date.now();
-      magiNames = {};
-      const rows = withLines.map((c) => {
-        magiNames[c.id] = c.suggest || "";
-        const nameIn = h("input", {
-          type: "text", list: "c2t-speakers-magi", value: c.suggest || "", placeholder: c.label,
-          "aria-label": `${c.label} 的名字`, style: "width:120px",
-          oninput: (e) => { magiNames[c.id] = e.target.value; },
-        });
-        const named = Object.entries(c.names || {}).map(([n, k]) => `${n}×${k}`).join("、");
-        const shown = c.pages.slice(0, 24);
-        return h("tr", {},
-          h("td", {}, h("img", { src: `${base}/magi/char/${c.id}/thumb?v=${stamp}`, alt: c.label, loading: "lazy", style: "width:90px; height:90px; object-fit:contain; display:block" })),
-          h("td", {}, h("b", {}, c.label), h("div", { class: "muted c2t-small" }, `出現 ${c.appearances} 次`)),
-          h("td", {}, `${c.lines} 句`, h("div", { class: "muted c2t-small" }, c.unnamed ? `未標 ${c.unnamed} 句` : "都已標"), named ? h("div", { class: "muted c2t-small" }, `已標：${named}`) : null),
-          h("td", { style: "min-width:200px" }, h("div", { class: "row c2t-tight", style: "flex-wrap:wrap; gap:4px" },
-            ...shown.map((pno) => h("a", { class: "c2t-chip", href: `#/work/${encodeURIComponent(workId)}/typeset?page=${pno}` }, `p${pno}`)),
-            c.pages.length > shown.length ? h("span", { class: "muted c2t-small" }, `…等 ${c.pages.length} 頁`) : null)),
-          h("td", {}, h("div", { class: "row c2t-tight" }, nameIn,
-            h("button", { class: "btn btn-sm", type: "button", onclick: () => applyMagi([c.id]) }, "填入"))));
-      });
-      const others = chars.length - withLines.length;
-      magiHost.replaceChildren(
-        h("datalist", { id: "c2t-speakers-magi" }),
-        h("div", { class: "muted c2t-small" },
-          `已辨識 ${done} 頁，分出 ${chars.length} 個角色（${withLines.length} 個有台詞${others ? `，另 ${others} 個只出場沒說話` : ""}），` +
-          `${res.linked_lines || 0} 句台詞對到角色、${res.unlinked_lines || 0} 句對到對話框但看不出是誰。名字欄會預填該群已標過最多的說話者。`),
-        rows.length
-          ? h("div", { style: "overflow:auto" }, h("table", { class: "c2t-table" },
-              h("thead", {}, h("tr", {}, h("th", {}, "代表圖"), h("th", {}, "角色"), h("th", {}, "台詞"), h("th", {}, "出現頁碼"), h("th", {}, "名字"))),
-              h("tbody", {}, ...rows)))
-          : h("div", { class: "muted" }, "沒有角色對到台詞。請確認這些頁已經辨識過（OCR 框要在）。"),
-        rows.length ? h("div", { class: "row c2t-tight", style: "flex-wrap:wrap" },
-          h("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => applyMagi(withLines.map((c) => c.id)) }, "全部填入說話者"),
-          h("label", { class: "row c2t-small", style: "gap:4px; align-items:center" }, magiOverwrite, "覆蓋已有的說話者（預設只填空白的）")) : null);
-      FE.api(`${base}/speakers`, { signal: ctx.signal }).then((sp) => {
-        const dl = magiHost.querySelector("#c2t-speakers-magi");
-        if (dl) dl.replaceChildren(...(sp.speakers || []).map((n) => h("option", { value: n })));
-      }).catch(() => {});
-    };
-    const regroupMagi = async () => {
-      try {
-        const res = await FE.api(`${base}/magi/regroup`, { body: { similarity: Number(magiSim.value) }, signal: ctx.signal });
-        FE.toast(`已重新分群：${(res.characters || []).length} 個角色`, "ok");
-        drawMagi(res);
-      } catch (err) {
-        FE.fail(err);
-      }
-    };
-    drawMagi();
-
     ctx.view(h("div", { class: "stack c2t-page" },
       h("div", { class: "row" },
         h("h1", { class: "c2t-title grow" }, "術語表／尋找取代／說話者"),
@@ -476,19 +376,184 @@
         h("div", { class: "row" },
           h("b", { class: "grow" }, "全書說話者"),
           h("button", { class: "btn btn-sm", type: "button", onclick: drawSpeakers }, "重新整理")),
-        speakersHost),
-      h("section", { class: "card stack", id: "magi" },
-        h("div", { class: "row" },
-          h("b", { class: "grow" }, "Magi 自動找說話者（實驗，CPU）"),
-          h("button", { class: "btn btn-sm", type: "button", onclick: () => drawMagi() }, "重新整理")),
+        speakersHost)));
+  };
+
+  /* ── 角色圖鑑與自動說話者 ── */
+  PAGES["work/:id/cast"] = async (ctx) => {
+    const workId = decodeURIComponent(ctx.params.id);
+    const base = `/api/works/${encodeURIComponent(workId)}`;
+    const wData = await FE.api(base, { signal: ctx.signal });
+    const work = wData.work;
+    const pages = work.pages || [];
+    const firstPno = pages.length ? pages[0].page : 1;
+    const lastPno = pages.length ? pages[pages.length - 1].page : 1;
+    ctx.crumbs([
+      { label: "作品列表", href: "#/works" },
+      { label: work.title, href: `#/work/${encodeURIComponent(workId)}` },
+      { label: "角色圖鑑" },
+    ]);
+    const speakerList = await speakerDatalist(workId, ctx);
+    let strictness = FE.store.get("c2t.cast.strict", "normal") || "normal";
+
+    const num = (v) => h("input", { type: "number", min: firstPno, max: lastPno, value: String(v), style: "width:80px" });
+    const detFrom = num(firstPno);
+    const detTo = num(Math.min(lastPno, firstPno + 39));
+    const detForce = h("input", { type: "checkbox" });
+    const appFrom = num(firstPno);
+    const appTo = num(lastPno);
+    const appOverwrite = h("input", { type: "checkbox" });
+    const statusEl = h("div", { class: "muted c2t-small" });
+    const groupsHost = h("div", { class: "c2t-cast-grid" });
+    const applyResult = h("div", { class: "muted c2t-small" });
+    const magiWarn = h("div", {});
+
+    const range = (a, b) => {
+      const s = Number(a.value), e = Number(b.value);
+      if (!Number.isInteger(s) || !Number.isInteger(e) || s > e) {
+        FE.toast(`請輸入 ${firstPno}～${lastPno} 之間的頁碼，起始頁不可大於結束頁`, "warn");
+        return null;
+      }
+      return { start: s, end: e };
+    };
+
+    const label = async (keys, name) => {
+      try {
+        await FE.api(`${base}/cast/label`, { body: { keys, name, strictness }, signal: ctx.signal });
+        await load();
+      } catch (err) {
+        FE.fail(err);
+      }
+    };
+
+    const groupCard = (g, idx) => {
+      const selected = new Set();
+      const nameIn = h("input", { type: "text", list: "c2t-speakers", value: g.skip ? "" : g.name, placeholder: "角色名", style: "width:130px" });
+      const moveIn = h("input", { type: "text", list: "c2t-speakers", placeholder: "改成哪個角色", style: "width:120px" });
+      const moveRow = h("div", { class: "row c2t-tight", hidden: true },
+        h("span", { class: "c2t-small" }, "勾選的臉："), moveIn,
+        h("button", { class: "btn btn-sm", type: "button", onclick: () => label([...selected], moveIn.value.trim()) }, "改名"),
+        h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => label([...selected], "__skip__") }, "不是角色"));
+      const toggleSel = (key, cell, on) => {
+        if (on) selected.add(key); else selected.delete(key);
+        cell.classList.toggle("is-sel", on);
+        moveRow.hidden = selected.size === 0;
+      };
+      const faces = g.faces.map((f) => {
+        const [fp, fc] = f.key.split(":");
+        const pick = h("input", { type: "checkbox", title: "選取（可多選後一起改名）" });
+        const cell = h("div", { class: "c2t-face" });
+        pick.addEventListener("change", () => toggleSel(f.key, cell, pick.checked));
+        const zoom = () => FE.modal({
+          title: `第 ${fp} 頁的角色（${g.skip ? "不是角色" : (g.name || `第 ${idx + 1} 組`)}，相似度 ${f.sim}）`,
+          wide: true,
+          body: (close) => {
+            const one = h("input", { type: "text", list: "c2t-speakers", placeholder: "只改這一張：角色名", style: "width:160px" });
+            const rename = async (name) => { close(); await label([f.key], name); };
+            return h("div", { class: "stack c2t-tight" },
+              h("img", { class: "c2t-face-big", src: `${base}/cast/context/${fp}/${fc}`, alt: `第 ${fp} 頁角色放大` }),
+              h("div", { class: "muted c2t-small" }, "紅框是這個角色，藍框是判定為他說的台詞。"),
+              h("div", { class: "row c2t-tight", style: "flex-wrap:wrap; align-items:center" },
+                one,
+                h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: () => rename(one.value.trim()) }, "只改這張"),
+                h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => rename("__skip__") }, "這張不是角色"),
+                h("span", { class: "grow" }),
+                h("button", { class: "btn btn-sm", type: "button", onclick: () => { pick.checked = !pick.checked; toggleSel(f.key, cell, pick.checked); close(); } },
+                  selected.has(f.key) ? "取消選取" : "選取（多選改名）"),
+                h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/proof?page=${fp}`, onclick: () => close() }, "到校對頁")));
+          },
+        });
+        cell.append(
+          h("button", { class: "c2t-face-img", type: "button", title: `第 ${fp} 頁（相似度 ${f.sim}）點一下放大`, onclick: zoom },
+            h("img", { src: f.url, alt: "", loading: "lazy" })),
+          h("label", { class: "c2t-face-pick" }, pick));
+        return cell;
+      });
+      const save = () => label(g.keys, nameIn.value.trim());
+      nameIn.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } });
+      return h("section", { class: ["card stack c2t-tight", g.skip && "c2t-cast-skip", g.name && !g.skip && "c2t-cast-named"].filter(Boolean).join(" ") },
+        h("div", { class: "row c2t-tight", style: "flex-wrap:wrap" },
+          h("b", {}, g.skip ? "（不是角色）" : (g.name || `第 ${idx + 1} 組（未命名）`)),
+          h("span", { class: "muted c2t-small grow" }, `${g.size} 張｜出現在 ${g.pages.length} 頁`),
+          nameIn,
+          h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: save }, "命名"),
+          h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "雜物、背景人物等，不當作說話者", onclick: () => label(g.keys, "__skip__") }, "不是角色"),
+          (g.name || g.skip) ? h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => label(g.keys, "") }, "清除") : null),
+        h("div", { class: "c2t-face-row" }, ...faces,
+          g.size > g.faces.length ? h("span", { class: "muted c2t-small" }, `…另有 ${g.size - g.faces.length} 張`) : null),
+        moveRow);
+    };
+
+    const load = async () => {
+      let st;
+      try {
+        st = await FE.api(`${base}/cast?strictness=${encodeURIComponent(strictness)}`, { signal: ctx.signal });
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+        FE.fail(err);
+        return;
+      }
+      magiWarn.replaceChildren(st.magi && st.magi.ready ? "" : h("div", { class: "alert alert-warn c2t-small" },
+        "還沒安裝自動說話者元件。請先到 ", h("a", { href: "#/settings" }, "設定"), " 頁按「下載並安裝自動說話者元件」。"));
+      const named = st.groups.filter((g) => g.name && !g.skip).length;
+      statusEl.textContent = `已偵測 ${st.pages_detected.length}／${st.pages_total} 頁，共 ${st.faces} 張角色圖，分成 ${st.groups.length} 組（已命名 ${named} 組）。`;
+      groupsHost.replaceChildren(...(st.groups.length
+        ? st.groups.map(groupCard)
+        : [h("div", { class: "muted" }, "還沒有偵測結果。先在上方選頁碼範圍，按「偵測角色」。")]));
+    };
+
+    const strictSel = h("select", { style: "width:auto", onchange: (e) => { strictness = e.target.value; FE.store.set("c2t.cast.strict", strictness); load(); } },
+      h("option", { value: "strict", selected: strictness === "strict" }, "分組：嚴格（同一人可能拆成多組）"),
+      h("option", { value: "normal", selected: strictness === "normal" }, "分組：一般"),
+      h("option", { value: "loose", selected: strictness === "loose" }, "分組：寬鬆（不同人可能混在一起）"));
+
+    const runApply = async (dry) => {
+      const r = range(appFrom, appTo);
+      if (!r) return;
+      try {
+        const res = await FE.api(`${base}/cast/apply`, { body: { ...r, overwrite: appOverwrite.checked, dry_run: dry, strictness }, signal: ctx.signal });
+        const pagesTxt = (res.pages || []).slice(0, 30).map((p) => `p${p.page}×${p.changed}`).join("、") || "沒有可填的";
+        applyResult.textContent = `${dry ? "預覽" : "已填入"}：${res.changed} 句說話者，其中 ${res.review} 句標成「待確認」（${pagesTxt}${(res.pages || []).length > 30 ? "…" : ""}）`;
+        if (!dry && res.changed) FE.toast(`已自動填入 ${res.changed} 句說話者`, "ok");
+      } catch (err) {
+        FE.fail(err);
+      }
+    };
+
+    ctx.view(h("div", { class: "stack c2t-page" },
+      speakerList,
+      h("div", { class: "row" },
+        h("h1", { class: "c2t-title grow" }, `角色圖鑑：${work.title}`),
+        h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}` }, "← 回作品")),
+      magiWarn,
+      h("section", { class: "card stack c2t-tight" },
+        h("b", {}, "① 偵測角色"),
+        h("div", { class: "muted c2t-small" }, "Magi 會找出每頁的角色與「哪句話是誰說的」，並把角色裁切下來依長相分組。CPU 每頁約 2～3 秒，可以先跑一章（例如 30～40 頁）。已偵測過的頁會略過。"),
         h("div", { class: "row c2t-tight", style: "flex-wrap:wrap; align-items:center" },
-          h("span", {}, "第"), magiFrom, h("span", {}, "～"), magiTo, h("span", {}, "頁"),
-          h("label", { class: "row c2t-small", style: "gap:4px; align-items:center" }, magiForce, "已辨識過的頁也重跑"),
-          h("button", { class: "btn btn-primary btn-sm", type: "button", onclick: runMagi }, "用 Magi 辨識說話者"),
-          h("span", { class: "grow" }),
-          h("label", { class: "row c2t-small", style: "gap:4px; align-items:center" }, "分群相似度", magiSim),
-          h("button", { class: "btn btn-sm", type: "button", onclick: regroupMagi }, "重新分群")),
-        magiHost)));
+          h("span", {}, "第"), detFrom, h("span", {}, "～"), detTo, h("span", {}, "頁"),
+          h("label", { class: "row c2t-tight c2t-small" }, detForce, "重新偵測"),
+          h("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => {
+            const r = range(detFrom, detTo);
+            if (r) startJob("/api/task/magi/detect", { work_id: workId, ...r, force: detForce.checked });
+          } }, "偵測角色")),
+        statusEl),
+      h("section", { class: "card stack c2t-tight" },
+        h("div", { class: "row", style: "flex-wrap:wrap" },
+          h("b", { class: "grow" }, "② 替每組命名"),
+          strictSel,
+          h("button", { class: "btn btn-sm", type: "button", onclick: load }, "重新整理")),
+        h("div", { class: "muted c2t-small" }, "每組是長得像的同一個角色。輸入名字按「命名」；雜物或路人按「不是角色」。點縮圖可以放大看原圖位置；分錯的臉可以單獨改名，或勾選多張一起改。只要替主要角色命名就好，沒命名的組會找最像的已命名角色並標成「待確認」。"),
+        groupsHost),
+      h("section", { class: "card stack c2t-tight" },
+        h("b", {}, "③ 自動填說話者"),
+        h("div", { class: "row c2t-tight", style: "flex-wrap:wrap; align-items:center" },
+          h("span", {}, "第"), appFrom, h("span", {}, "～"), appTo, h("span", {}, "頁"),
+          h("label", { class: "row c2t-tight c2t-small" }, appOverwrite, "覆蓋已經填好的說話者"),
+          h("button", { class: "btn btn-sm", type: "button", onclick: () => runApply(true) }, "預覽"),
+          h("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => runApply(false) }, "套用")),
+        h("div", { class: "muted c2t-small" }, "預設只填空白的說話者；不太確定的會標「待確認」，在校對頁與嵌字頁以橘色框提示。旁白、狀聲詞、告示不填。命名過之後，之後用「一鍵完成」處理的新頁面也會自動偵測角色並填說話者。"),
+        applyResult)));
+    await load();
   };
 
   /* ── 左圖右文校對頁 ── */
@@ -577,7 +642,16 @@
             h("div", { class: "row c2t-tight" },
               h("select", { onchange: (e) => { item.kind = e.target.value; } },
                 KINDS.map(([k, lbl]) => h("option", { value: k, selected: item.kind === k }, lbl))),
-              h("input", { type: "text", list: "c2t-speakers", value: item.speaker || "", placeholder: "說話者（旁白／狀聲詞留空）", style: "width:150px", oninput: (e) => { item.speaker = e.target.value; } }),
+              h("input", {
+                type: "text", list: "c2t-speakers", value: item.speaker || "", placeholder: "說話者（旁白／狀聲詞留空）", style: "width:150px",
+                class: item.speaker_review ? "c2t-warn-input" : "",
+                title: item.speaker_review ? "自動判斷的說話者不太確定，確認或修改後提示會消失" : "",
+                oninput: (e) => { item.speaker = e.target.value; delete item.speaker_review; e.target.classList.remove("c2t-warn-input"); },
+              }),
+              item.speaker_review ? h("button", {
+                class: "btn btn-sm btn-ghost c2t-warn", type: "button", title: "說話者沒問題，取消待確認",
+                onclick: (e) => { delete item.speaker_review; e.target.remove(); },
+              }, "？確認說話者") : null,
               item.review ? h("span", { class: "c2t-small", style: "color:var(--danger, #c0392b)", title: "機器翻譯輸出異常，已保留原文，請人工校對" }, "⚠ 待校對") : null,
               h("span", { class: "grow" }),
               h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => { panel.items.splice(ii, 1); drawPanels(); } }, "刪除")),
@@ -1146,8 +1220,10 @@
                 value: it.speaker || "",
                 placeholder: "說話者",
                 "aria-label": "說話者",
-                class: "c2t-ts-speaker",
+                class: it.speaker_review ? "c2t-ts-speaker c2t-warn-input" : "c2t-ts-speaker",
+                title: it.speaker_review ? "自動判斷的說話者不太確定，確認或修改後提示會消失" : "",
                 onclick: (e) => e.stopPropagation(),
+                onchange: (e) => { delete it.speaker_review; e.target.classList.remove("c2t-warn-input"); },
                 oninput: (e) => { it.speaker = e.target.value; FE.dirty.set(true); clearTimeout(histTimer); histTimer = setTimeout(commitHistory, 400); syncHistBtns(); },
               }) : null,
               h("span", { class: "grow" }),
@@ -1376,10 +1452,11 @@
   /* ── 設定頁 ── */
   PAGES.settings = async (ctx) => {
     ctx.crumbs([{ label: "設定" }]);
-    const [data, vstat, lstat] = await Promise.all([
+    const [data, vstat, lstat, mstat] = await Promise.all([
       FE.api("/api/settings", { signal: ctx.signal }),
       FE.api("/api/vision/models", { signal: ctx.signal }),
       FE.api("/api/llama/status", { signal: ctx.signal }),
+      FE.api("/api/magi/status", { signal: ctx.signal }).catch(() => ({ ready: false })),
     ]);
     const draft = JSON.parse(JSON.stringify(data.settings || {}));
     draft.providers = Array.isArray(draft.providers) ? draft.providers : [];
@@ -1392,7 +1469,7 @@
       args: "-ngl 99 -c 8192 -fa on -np 1",
       auto_start: true,
     }, draft.llama || {});
-    draft.magi = Object.assign({ python: "", threads: 0, similarity: 0.72 }, draft.magi || {});
+    draft.magi = Object.assign({ python: "" }, draft.magi || {});
 
     const defSel = h("select", { onchange: (e) => { draft.default_provider = e.target.value; } },
       draft.providers.map((p) => h("option", { value: p.id, selected: p.id === draft.default_provider }, `${p.name || p.id}（${p.id}）`)));
@@ -1467,6 +1544,12 @@
       placeholder: "留空自動使用內建預設模型：models/sakura-1.5b-qwen2.5-v1.0-Q5KS.gguf",
       oninput: (e) => { draft.llama.model_path = e.target.value.trim(); },
     });
+    const magiPyIn = h("input", {
+      type: "text", class: "grow", spellcheck: "false",
+      value: draft.magi.python || "",
+      placeholder: "留空＝用上面安裝的獨立環境；或填已裝好 torch／transformers 的 python.exe",
+      oninput: (e) => { draft.magi.python = e.target.value.trim(); },
+    });
     const pickFileInto = async (inputEl, title, onPick) => {
       try {
         const picked = await FE.filepicker.open({ title, dirsOnly: false, start: inputEl.value.trim() });
@@ -1511,68 +1594,6 @@
       });
       return el;
     };
-    /* Magi v2 說話者辨識：檢查 torch 環境要幾秒，先畫外框，狀態回來再補 */
-    const magiStatus = h("span", { class: "muted c2t-small" }, "檢查中…");
-    const magiBody = h("div", { class: "stack c2t-tight" }, h("div", { class: "muted c2t-small" }, "正在檢查 Magi 模型與 Python 環境…"));
-    const magiPyIn = h("input", {
-      type: "text", class: "grow", spellcheck: "false",
-      value: draft.magi.python || "",
-      placeholder: "留空＝自動使用 models/magi-venv（按下方「建立執行環境」）；也可指定已裝 torch 的 python.exe",
-      oninput: (e) => { draft.magi.python = e.target.value.trim(); },
-    });
-    const drawMagi = async (refresh) => {
-      let ms;
-      try {
-        ms = await FE.api(`/api/magi/status${refresh ? "?refresh=1" : ""}`, { signal: ctx.signal });
-      } catch (err) {
-        if (err && err.name === "AbortError") return;
-        magiStatus.textContent = "⚠ 無法取得狀態";
-        return;
-      }
-      const rt = ms.runtime || {};
-      const warn = !ms.ready;
-      magiStatus.className = warn ? "c2t-small c2t-warn" : "muted c2t-small";
-      magiStatus.textContent = ms.ready ? "✓ 可用（CPU）" : (!ms.model_ready ? "未下載模型（選用）" : "⚠ 缺少 torch 執行環境");
-      const vers = rt.versions || {};
-      magiBody.replaceChildren(
-        h("div", { class: "muted c2t-small" },
-          "選用的實驗功能：用 Magi v2 偵測每格裡的角色，判斷每個對話框是誰說的，再把全書同一個角色分成一群，到「術語表／尋找取代／說話者」頁替每群取名，一鍵填進說話者欄。只用 CPU，每頁約 3 秒。"),
-        h("div", { class: "row c2t-small" },
-          h("b", { class: "grow" }, "Magi v2 模型（ragavsachdeva/magiv2，固定版本）"),
-          h("span", { class: "muted" }, ms.model_ready
-            ? (ms.model_source === "hf_cache" ? "✓ 使用 Hugging Face 快取裡已下載的同版本" : "✓ 已下載到 models/magiv2")
-            : `⚠ 未下載（約 ${ms.expected_mb} MB）`)),
-        h("div", { class: "row c2t-small" },
-          h("b", { class: "grow" }, "Python 執行環境（torch CPU 版＋transformers）"),
-          h("span", { class: rt.ok ? "muted" : "c2t-warn" }, rt.ok
-            ? `✓ torch ${vers.torch || "?"}｜transformers ${vers.transformers || "?"}（${rt.source === "config" ? "設定指定" : rt.source === "venv" ? "models/magi-venv" : "目前的 Python"}）`
-            : `⚠ ${rt.message || "未就緒"}`)),
-        h("div", { class: "row", style: "flex-wrap:wrap" },
-          h("button", {
-            class: ms.model_ready ? "btn btn-sm" : "btn btn-sm btn-primary",
-            type: "button",
-            onclick: () => startJob("/api/task/magi/download", {}),
-          }, ms.model_ready ? "檢查／補齊模型檔" : `下載 Magi v2 模型（約 ${(ms.expected_mb / 1024).toFixed(1)} GB）`),
-          h("button", {
-            class: rt.ok ? "btn btn-sm" : "btn btn-sm btn-primary",
-            type: "button",
-            onclick: () => startJob("/api/task/magi/setup", {}),
-          }, ms.venv_exists ? "更新執行環境（models/magi-venv）" : "建立執行環境（下載 CPU 版 torch 等，約 1 GB）"),
-          h("button", { class: "btn btn-sm", type: "button", onclick: () => drawMagi(true) }, "重新檢查"),
-          h("span", { class: "grow" })),
-        h("label", { class: "field" }, "指定 Python（選填，改完按右上角「儲存設定」）",
-          h("div", { class: "row c2t-tight" },
-            magiPyIn,
-            h("button", { class: "btn btn-sm", type: "button", onclick: () => pickFileInto(magiPyIn, "選擇已安裝 torch 的 python.exe", (p) => { draft.magi.python = p; }) }, "選檔案…"))),
-        h("div", { class: "row", style: "flex-wrap:wrap" },
-          h("label", { class: "field" }, "CPU 執行緒（0＝自動）",
-            h("input", { type: "number", min: 0, value: String(draft.magi.threads || 0), style: "width:100px", oninput: (e) => { draft.magi.threads = Math.max(0, Number(e.target.value) || 0); } })),
-          h("label", { class: "field" }, "角色分群相似度（0.3～0.99，越高分得越細）",
-            h("input", { type: "number", min: 0.3, max: 0.99, step: 0.01, value: String(draft.magi.similarity || 0.72), style: "width:100px", oninput: (e) => { draft.magi.similarity = Number(e.target.value) || 0.72; } }))),
-        rt.python ? h("div", { class: "muted c2t-small" }, `使用中的 Python：${rt.python}`) : null);
-    };
-    drawMagi(false);
-
     const defProv = draft.providers.find((p) => p.id === draft.default_provider) || draft.providers[0] || {};
     const missingKeys = draft.providers.filter((p) => {
       const ks = (data.keys || []).find((k) => k.id === p.id) || {};
@@ -1676,14 +1697,29 @@
         ...Object.values(vstat.models || {}).map((m) => h("div", { class: "row c2t-small" },
           h("b", { class: "grow" }, m.name),
           h("span", { class: "muted" }, m.exists ? `✓ 已下載（${m.size_mb} MB）` : `⚠ 未下載（約 ${m.expected_mb} MB）`)))),
-      (() => {
-        const el = h("details", { class: "card stack c2t-fold" },
-          h("summary", {}, h("h2", { class: "card-title" }, "Magi v2 說話者辨識（實驗，CPU）"), magiStatus),
-          magiBody);
-        el.open = "magi" in foldState ? !!foldState.magi : false;
-        el.addEventListener("toggle", () => { foldState.magi = el.open; FE.store.set("c2t.settings.open", foldState); });
-        return el;
-      })(),
+      fold("magi", "card stack", "自動說話者（選配：Magi v2，CPU）",
+        mstat.ready
+          ? (mstat.python === "custom" ? "✓ 可用（使用指定的 Python，CPU）" : `✓ 已安裝（PyTorch ${(mstat.versions || {}).torch || "?"}，CPU）`)
+          : `未安裝（約 ${mstat.approx_gb || 5} GB）`,
+        false,
+        h("p", { class: "muted c2t-small" },
+          "用 Magi v2 偵測每頁的角色與「誰說了哪句」，再搭配作品的角色圖鑑自動填說話者。需要 PyTorch，會裝在獨立環境（",
+          h("code", {}, mstat.dir || "models/magi"),
+          "），不影響主程式；全部在 CPU 上跑，每頁約 2～3 秒。Magi 模型授權僅限個人、研究、非商業用途。"),
+        h("div", { class: "row", style: "flex-wrap:wrap" },
+          h("button", {
+            class: mstat.ready ? "btn btn-sm" : "btn btn-sm btn-primary",
+            type: "button",
+            onclick: () => startJob("/api/task/magi/install", {}),
+          }, mstat.ready ? "檢查／修復安裝" : `下載並安裝自動說話者元件（約 ${mstat.approx_gb || 5} GB）`),
+          h("span", { class: "muted c2t-small" }, "安裝好後，到各作品的「角色圖鑑（自動說話者）」頁使用。")),
+        h("div", { class: "muted c2t-small" },
+          mstat.model_source === "hf_cache" ? "模型：沿用你電腦原本 Hugging Face 快取裡的 Magi v2，不會重新下載。"
+            : mstat.model ? "模型：已下載到 models/magi。" : "模型：尚未下載（安裝時會一併下載約 2 GB）。"),
+        h("label", { class: "field" }, "指定 Python（選填，進階）：已經有裝好 PyTorch 的環境就填它，可以省掉安裝；改完按右上角「儲存設定」",
+          h("div", { class: "row c2t-tight" },
+            magiPyIn,
+            h("button", { class: "btn btn-sm", type: "button", onclick: () => pickFileInto(magiPyIn, "選擇 python 執行檔", (p) => { draft.magi.python = p; }) }, "選檔案…")))),
       fold("ocr", "card stack", "辨識、繁簡轉換與圖片縮放",
         `${CHINESE_LABEL[draft.ocr.chinese_mode || "tw"] || draft.ocr.chinese_mode}｜長邊 ${draft.ocr.max_edge || 1600}px｜JPEG ${draft.ocr.jpeg_quality || 88}`,
         false,
