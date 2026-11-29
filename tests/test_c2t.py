@@ -688,3 +688,91 @@ def test_speakers_api_collects_used_names_and_glossary_characters(tmp_path, monk
     res = client.get(f"/api/works/{wid}/speakers").json()
     assert res["speakers"] == ["小春", "阿明", "小雪"]
     assert res["counts"] == {"小春": 2, "阿明": 1}
+
+
+def _lines_text(lines):
+    return ["".join(u[1] for u in line) for line in lines]
+
+
+def test_break_lines_accepts_per_line_limits():
+    ts = app_mod.typeset
+    units = ts.tokenize("一二三四五六七八九", vertical=True)
+    assert _lines_text(ts.break_lines(units, [2, 4, 3])) == ["一二", "三四五六", "七八九"]
+    assert _lines_text(ts.break_lines(units, 4)) == ["一二三四", "五六七八", "九"]
+
+
+def test_layout_text_stays_inside_region_and_avoids_single_char_line():
+    ts = app_mod.typeset
+    for region in (ts.TextRegion.rect(120, 300), ts.TextRegion.ellipse(160, 320)):
+        for text in ("所以不是營利性質，所以會費也是實收實付☆", "果然还是……", "是的♪雖然僭越，但由我來擔任主辦"):
+            lay = ts.layout_text(text, region, vertical=True, max_cell=80)
+            assert lay.fits and not lay.widow, (text, _lines_text(lay.lines))
+            assert "".join(_lines_text(lay.lines)) == ts.vertical_punct(text)
+            w, _h = ts.block_size(lay.lines, lay.cell, vertical=True)
+            assert w <= region.w + 0.5
+            for line, (_x, s, e) in zip(lay.lines, lay.slots):
+                assert ts._span(line) * lay.cell <= (e - s) + 0.5
+    # 同樣的方框，新的搜尋找出的字級不小於舊版線性縮小的結果（舊版 120×300、15 字約 28px）
+    cell, _lines = ts.fit_text_in_box("是的♪雖然僭越，但由我來擔任主辦", 124, 310, vertical=True, fill_ratio=0.97)
+    assert cell >= 30
+    # 一個字一行在整段只有兩個字以內時不算
+    assert not ts.has_widow([[["c", "嗯", 1.0]], [["c", "。", 1.0]]])
+    assert ts.has_widow(ts.break_lines(ts.tokenize("果然还是……", True), 3))
+
+
+def _bubble_page(tmp_path, ellipses, boxes, texts):
+    from PIL import ImageDraw
+    img = Image.new("RGB", (600, 600), (110, 110, 110))
+    d = ImageDraw.Draw(img)
+    for e in ellipses:
+        d.ellipse(e, fill=(255, 255, 255), outline=(0, 0, 0), width=4)
+    for e in ellipses:  # 雙泡泡：先畫外框再把內部補白，中間就只剩一條細腰
+        d.ellipse((e[0] + 4, e[1] + 4, e[2] - 4, e[3] - 4), fill=(255, 255, 255))
+    path = tmp_path / "clean.png"
+    img.save(path)
+    items = [{"kind": "speech", "original": "あ" * 8, "translation": t, "layout": {"bg": "none"},
+              "bbox": [b[1] / 0.6, b[0] / 0.6, b[3] / 0.6, b[2] / 0.6]} for b, t in zip(boxes, texts)]
+    return path, {"panels": [{"items": items}]}
+
+
+def test_render_uses_whole_bubble_on_clean_base_and_keeps_text_inside(tmp_path):
+    import numpy as np
+    ts = app_mod.typeset
+    ell = (150, 60, 450, 540)
+    path, doc = _bubble_page(tmp_path, [ell], [(260, 210, 340, 390)], ["這是一句比較長的翻譯台詞，要盡量放大"])
+    gray = np.asarray(Image.open(path).convert("L"))
+    bub = ts.find_bubble(gray, (260, 210, 340, 390))
+    assert bub is not None
+    region = ts.bubble_region(bub)
+    assert region.w > 200 and region.h > 400   # 比原本 80×180 的文字框大得多
+    small = ts.layout_text(doc["panels"][0]["items"][0]["translation"], ts.shape_region((260, 210, 340, 390), "none", 0.97))
+    big = ts.layout_text(doc["panels"][0]["items"][0]["translation"], region, max_cell=200)
+    assert big.cell > small.cell * 1.8
+    out = np.asarray(ts.render_page(path, doc, clean_base=True).convert("L")).astype(int)
+    changed = np.abs(out - gray) > 40
+    yy, xx = np.nonzero(changed)
+    assert len(xx) > 500
+    cx, cy, rx, ry = 300, 300, 150 - 4, 240 - 4
+    assert (((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2 <= 1.0).all()   # 字全部在泡泡內
+    # 背景不是白底（沒有被框住）時不往外找，退回原本的文字框
+    assert ts.find_bubble(gray, (10, 10, 60, 120)) is None
+
+
+def test_double_bubble_is_split_between_its_text_boxes(tmp_path):
+    import numpy as np
+    ts = app_mod.typeset
+    ells = [(260, 30, 540, 330), (120, 230, 400, 560)]
+    boxes = [(380, 80, 470, 250), (160, 350, 250, 520)]
+    path, doc = _bubble_page(tmp_path, ells, boxes, ["右上那一塊的台詞內容", "左下那一塊的台詞，比較長一點的內容"])
+    gray = np.asarray(Image.open(path).convert("L"))
+    bub = ts.find_bubble(gray, boxes[0])
+    assert bub is not None and ts.bubble_contains(bub, boxes[1])
+    parts = ts.split_bubble(bub, boxes)
+    a, b = (ts.bubble_region(p) for p in parts)
+    assert not (parts[0][0] & parts[1][0]).any()
+    assert a.ox > 250 and a.oy < 100 and b.ox < 200 and b.oy + b.h > 450
+    # 兩段字畫出來不重疊：各自的欄位都在自己那一塊裡
+    for reg, text in ((a, doc["panels"][0]["items"][0]["translation"]), (b, doc["panels"][0]["items"][1]["translation"])):
+        lay = ts.layout_text(text, reg, max_cell=200)
+        assert lay.fits and lay.cell > 25
+    ts.render_page(path, doc, clean_base=True)
