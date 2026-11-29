@@ -61,6 +61,25 @@ def save_labels(work_root, labels):
     tmp.replace(d / "labels.json")
 
 
+def load_prefs(work_root):
+    """角色圖鑑偏好（目前只有分組嚴格度），一鍵完成自動填說話者時沿用。"""
+    p = magi_dir(work_root) / "prefs.json"
+    if not p.is_file():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_prefs(work_root, prefs):
+    d = magi_dir(work_root)
+    d.mkdir(parents=True, exist_ok=True)
+    merged = {**load_prefs(work_root), **prefs}
+    (d / "prefs.json").write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
+
+
 def load_embeddings(work_root, data=None):
     """回傳 (keys, 矩陣)：keys 為 "頁:角色索引"，矩陣每列一張臉（已 L2 正規化）。"""
     data = data or load_detections(work_root)
@@ -256,3 +275,41 @@ def apply_to_page(doc, page_det, pno, face_names, overwrite=False):
             it.pop("speaker_review", None)
         changed += 1
     return changed, flagged
+
+
+def context_crop(page_image, page_det, ci, max_side=900):
+    """角色放大檢視：裁出角色周圍（含附近對白）的一塊，紅框標角色、藍框標判定是他說的台詞。回傳 JPEG bytes。"""
+    import io
+
+    from PIL import Image, ImageDraw
+
+    chars = page_det.get("characters") or []
+    if not (0 <= int(ci) < len(chars)):
+        raise IndexError("沒有這個角色")
+    im = Image.open(page_image).convert("RGB")
+    W, H = im.size
+    sw, sh = (page_det.get("size") or [W, H])[:2]
+    sx, sy = W / float(sw or W), H / float(sh or H)
+
+    def px(b):
+        return [b[0] * sx, b[1] * sy, b[2] * sx, b[3] * sy]
+
+    box = px(chars[int(ci)])
+    texts = page_det.get("texts") or []
+    said = [px(texts[t]) for t, c in (page_det.get("assoc") or []) if int(c) == int(ci) and 0 <= int(t) < len(texts)]
+    bw, bh = box[2] - box[0], box[3] - box[1]
+    pad = max(bw, bh, min(W, H) * 0.15)
+    x0, y0, x1, y1 = box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad
+    for t in said:   # 把他說的台詞也框進來（但不要超過整頁）
+        x0, y0, x1, y1 = min(x0, t[0] - 20), min(y0, t[1] - 20), max(x1, t[2] + 20), max(y1, t[3] + 20)
+    x0, y0, x1, y1 = int(max(0, x0)), int(max(0, y0)), int(min(W, x1)), int(min(H, y1))
+    draw = ImageDraw.Draw(im)
+    lw = max(3, int(min(W, H) / 250))
+    for t in said:
+        draw.rectangle(t, outline=(40, 110, 220), width=lw)
+    draw.rectangle(box, outline=(220, 40, 40), width=lw)
+    crop = im.crop((x0, y0, x1, y1))
+    crop.thumbnail((max_side, max_side))
+    buf = io.BytesIO()
+    crop.save(buf, "JPEG", quality=85)
+    return buf.getvalue()

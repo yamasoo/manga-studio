@@ -419,7 +419,7 @@
 
     const label = async (keys, name) => {
       try {
-        await FE.api(`${base}/cast/label`, { body: { keys, name }, signal: ctx.signal });
+        await FE.api(`${base}/cast/label`, { body: { keys, name, strictness }, signal: ctx.signal });
         await load();
       } catch (err) {
         FE.fail(err);
@@ -431,16 +431,42 @@
       const nameIn = h("input", { type: "text", list: "c2t-speakers", value: g.skip ? "" : g.name, placeholder: "角色名", style: "width:130px" });
       const moveIn = h("input", { type: "text", list: "c2t-speakers", placeholder: "改成哪個角色", style: "width:120px" });
       const moveRow = h("div", { class: "row c2t-tight", hidden: true },
-        h("span", { class: "c2t-small" }, "選取的臉："), moveIn,
+        h("span", { class: "c2t-small" }, "勾選的臉："), moveIn,
         h("button", { class: "btn btn-sm", type: "button", onclick: () => label([...selected], moveIn.value.trim()) }, "改名"),
         h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => label([...selected], "__skip__") }, "不是角色"));
+      const toggleSel = (key, cell, on) => {
+        if (on) selected.add(key); else selected.delete(key);
+        cell.classList.toggle("is-sel", on);
+        moveRow.hidden = selected.size === 0;
+      };
       const faces = g.faces.map((f) => {
-        const img = h("img", { src: f.url, alt: "", loading: "lazy", title: `${f.key.replace(":", " 頁 #")}（相似度 ${f.sim}）點選後可單獨改名` });
-        const cell = h("button", { class: "c2t-face", type: "button", onclick: () => {
-          if (selected.has(f.key)) selected.delete(f.key); else selected.add(f.key);
-          cell.classList.toggle("is-sel", selected.has(f.key));
-          moveRow.hidden = selected.size === 0;
-        } }, img);
+        const [fp, fc] = f.key.split(":");
+        const pick = h("input", { type: "checkbox", title: "選取（可多選後一起改名）" });
+        const cell = h("div", { class: "c2t-face" });
+        pick.addEventListener("change", () => toggleSel(f.key, cell, pick.checked));
+        const zoom = () => FE.modal({
+          title: `第 ${fp} 頁的角色（${g.skip ? "不是角色" : (g.name || `第 ${idx + 1} 組`)}，相似度 ${f.sim}）`,
+          wide: true,
+          body: (close) => {
+            const one = h("input", { type: "text", list: "c2t-speakers", placeholder: "只改這一張：角色名", style: "width:160px" });
+            const rename = async (name) => { close(); await label([f.key], name); };
+            return h("div", { class: "stack c2t-tight" },
+              h("img", { class: "c2t-face-big", src: `${base}/cast/context/${fp}/${fc}`, alt: `第 ${fp} 頁角色放大` }),
+              h("div", { class: "muted c2t-small" }, "紅框是這個角色，藍框是判定為他說的台詞。"),
+              h("div", { class: "row c2t-tight", style: "flex-wrap:wrap; align-items:center" },
+                one,
+                h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: () => rename(one.value.trim()) }, "只改這張"),
+                h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => rename("__skip__") }, "這張不是角色"),
+                h("span", { class: "grow" }),
+                h("button", { class: "btn btn-sm", type: "button", onclick: () => { pick.checked = !pick.checked; toggleSel(f.key, cell, pick.checked); close(); } },
+                  selected.has(f.key) ? "取消選取" : "選取（多選改名）"),
+                h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/proof?page=${fp}`, onclick: () => close() }, "到校對頁")));
+          },
+        });
+        cell.append(
+          h("button", { class: "c2t-face-img", type: "button", title: `第 ${fp} 頁（相似度 ${f.sim}）點一下放大`, onclick: zoom },
+            h("img", { src: f.url, alt: "", loading: "lazy" })),
+          h("label", { class: "c2t-face-pick" }, pick));
         return cell;
       });
       const save = () => label(g.keys, nameIn.value.trim());
@@ -516,7 +542,7 @@
           h("b", { class: "grow" }, "② 替每組命名"),
           strictSel,
           h("button", { class: "btn btn-sm", type: "button", onclick: load }, "重新整理")),
-        h("div", { class: "muted c2t-small" }, "每組是長得像的同一個角色。輸入名字按「命名」；雜物或路人按「不是角色」。分錯的臉可以點選後單獨改名。只要替主要角色命名就好，沒命名的組會找最像的已命名角色並標成「待確認」。"),
+        h("div", { class: "muted c2t-small" }, "每組是長得像的同一個角色。輸入名字按「命名」；雜物或路人按「不是角色」。點縮圖可以放大看原圖位置；分錯的臉可以單獨改名，或勾選多張一起改。只要替主要角色命名就好，沒命名的組會找最像的已命名角色並標成「待確認」。"),
         groupsHost),
       h("section", { class: "card stack c2t-tight" },
         h("b", {}, "③ 自動填說話者"),
@@ -525,7 +551,7 @@
           h("label", { class: "row c2t-tight c2t-small" }, appOverwrite, "覆蓋已經填好的說話者"),
           h("button", { class: "btn btn-sm", type: "button", onclick: () => runApply(true) }, "預覽"),
           h("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => runApply(false) }, "套用")),
-        h("div", { class: "muted c2t-small" }, "預設只填空白的說話者；不太確定的會標「待確認」，在校對頁與嵌字頁以橘色框提示。旁白、狀聲詞、告示不填。"),
+        h("div", { class: "muted c2t-small" }, "預設只填空白的說話者；不太確定的會標「待確認」，在校對頁與嵌字頁以橘色框提示。旁白、狀聲詞、告示不填。命名過之後，之後用「一鍵完成」處理的新頁面也會自動偵測角色並填說話者。"),
         applyResult)));
     await load();
   };

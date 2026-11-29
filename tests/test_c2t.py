@@ -936,6 +936,19 @@ def test_cast_api_detect_label_and_apply_speakers(tmp_path, monkeypatch):
         res = client.post(f"/api/works/{wid}/cast/apply", headers=headers, json={"overwrite": True}).json()
         assert res["changed"] == 2
     assert client.get(f"/api/works/{wid}/cast/face/1/0").status_code == 404   # 假工作程式沒存裁切圖
+    ctx_img = client.get(f"/api/works/{wid}/cast/context/1/0")
+    assert ctx_img.status_code == 200 and ctx_img.headers["content-type"] == "image/jpeg"
+    assert client.get(f"/api/works/{wid}/cast/context/1/9").status_code == 404
+
+    # 已命名的圖鑑：一鍵完成前的準備會沿用已偵測的頁，之後新頁自動填說話者（不覆蓋手填）
+    wdir = str(tmp_path / "works")
+    assert app_mod._cast_prepare(_FakeJob(), wdir, str(tmp_path / "models"), wid, [1, 2]) is True
+    doc = client.get(f"/api/works/{wid}/page/2/ocr").json()
+    for it in doc["panels"][0]["items"]:
+        it["speaker"] = ""
+    client.post(f"/api/works/{wid}/page/2/ocr", headers=headers, json={"panels": doc["panels"]})
+    changed, _flagged, pages = app_mod._cast_autofill(wdir, wid, [2])
+    assert changed >= 1 and [p["page"] for p in pages] == [2]
 
 
 def test_magi_env_install_steps_and_status(tmp_path, monkeypatch):
