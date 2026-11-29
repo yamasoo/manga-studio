@@ -1113,8 +1113,14 @@ def _max_cell_for(item, box_px, page_w):
     return cap
 
 
-def render_page(image_path, ocr_data, *, reading="rtl", out_path=None, clean_base=False):
-    """將一頁 OCR 譯文依各 item 的 bbox 嵌字到圖片上。回傳 PIL Image（RGB）。"""
+KIND_LABEL = {"speech": "對話", "thought": "內心", "narration": "旁白", "sfx": "狀聲詞", "sign": "告示", "mask": "遮罩"}
+
+
+def render_page(image_path, ocr_data, *, reading="rtl", out_path=None, clean_base=False, layers=None):
+    """將一頁 OCR 譯文依各 item 的 bbox 嵌字到圖片上。回傳 PIL Image（RGB）。
+
+    layers 傳入一個 list 時，每個文字框另外畫在自己的透明圖層上並依序加進去
+    （{"name", "image": RGBA, "left", "top"}，只裁出實際有畫的範圍），給分層 PSD 匯出用。"""
     with Image.open(image_path) as src:
         src.load()
         base = src.convert("RGBA")
@@ -1166,78 +1172,18 @@ def render_page(image_path, ocr_data, *, reading="rtl", out_path=None, clean_bas
                     regions[j] = reg
 
     for idx, (item, layout, kind, text, (x0, y0, x1, y1)) in enumerate(entries):
-
-        raw_bg = str(layout.get("bg") or "").strip().lower()
-        if raw_bg and raw_bg != "auto":
-            bg_mode = raw_bg
-        elif clean_base and kind != "mask":
-            bg_mode = "outline" if kind in ("sfx", "sign") else "none"
-        else:
-            bg_mode = _default_bg_mode(kind)
-        fg_mode = str(layout.get("fg") or "auto").strip().lower()
-        scale = float(layout.get("scale") or 1.0)
-        angle = float(layout.get("angle") or 0.0)
-        if isinstance(layout.get("vertical"), bool):
-            vertical = layout["vertical"]
-        else:
-            vertical = default_vert if (x1 - x0) <= (y1 - y0) * 1.45 else False
-
-        if bg_mode in ("white_ellipse", "white_rect", "bubble", "box"):
-            bg_rgb = (255, 255, 255)
-        else:
-            bg_rgb = sample_bg_color(rgb_ref, (x0, y0, x1, y1))
-        dark = _is_dark(bg_rgb)
-        if fg_mode == "white":
-            fg_rgb = (248, 248, 248)
-        elif fg_mode == "black":
-            fg_rgb = (18, 18, 18)
-        else:
-            fg_rgb = (248, 248, 248) if dark else (18, 18, 18)
-
-        halo_color, halo_w = None, 0
-        if bg_mode == "outline":
-            halo_color = (18, 18, 18) if fg_rgb[0] > 180 else (255, 255, 255)
-            halo_w = min(6, max(2, int(round(min(x1 - x0, y1 - y0) * 0.06))))
-
-        custom_font = str(layout.get("font") or "").strip().lower()
-        if custom_font and custom_font in FONT_PATTERNS:
-            role = custom_font
-        else:
-            role = "narration" if kind == "narration" else ("sfx" if kind in ("sfx", "sign") else "dialogue")
-        # 透明無底／描邊時底圖已乾淨，盡量貼外框放大字級；橢圓／對話框內則留一點安全邊距
-        fill_ratio = 0.97 if bg_mode in ("none", "outline") else (0.92 if bg_mode in ("rect", "white_rect", "box") else 0.88)
-        max_cell = _max_cell_for(item, (x0, y0, x1, y1), w)
-        if abs(angle) >= 0.1:
-            bw, bh = x1 - x0, y1 - y0
-            diag = int(math.ceil(math.hypot(bw, bh))) + 24
-            layer = Image.new("RGBA", (diag, diag), (0, 0, 0, 0))
-            lx0 = (diag - bw) // 2
-            ly0 = (diag - bh) // 2
-            lbox = (lx0, ly0, lx0 + bw, ly0 + bh)
-            _draw_bg_shape(ImageDraw.Draw(layer), lbox, bg_mode, bg_rgb)
-            if text:
-                draw_text_block(
-                    layer, lbox, text,
-                    role=role, vertical=vertical, scale=scale,
-                    fg=fg_rgb, halo_color=halo_color, halo_w=halo_w, fill_ratio=fill_ratio,
-                    region=shape_region(lbox, bg_mode, fill_ratio), max_cell=max_cell,
-                )
-            rotated = layer.rotate(-angle, resample=Image.Resampling.BICUBIC, expand=False)
-            cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
-            _composite_clipped(base, rotated, int(round(cx - diag / 2.0)), int(round(cy - diag / 2.0)))
-        else:
-            _draw_bg_shape(ImageDraw.Draw(base), (x0, y0, x1, y1), bg_mode, bg_rgb)
-            if text:
-                # 整個對話框當可放字範圍，字可以比原本的日文框大
-                region = regions.get(idx)
-                if region is None:
-                    region = shape_region((x0, y0, x1, y1), bg_mode, fill_ratio)
-                draw_text_block(
-                    base, (x0, y0, x1, y1), text,
-                    role=role, vertical=vertical, scale=scale,
-                    fg=fg_rgb, halo_color=halo_color, halo_w=halo_w, fill_ratio=fill_ratio,
-                    region=region, max_cell=max_cell,
-                )
+        target = base if layers is None else Image.new("RGBA", base.size, (0, 0, 0, 0))
+        _render_item(base, target, rgb_ref, regions, idx, item, layout, kind, text, (x0, y0, x1, y1),
+                     default_vert, clean_base, w)
+        if layers is not None:
+            base.alpha_composite(target)
+            bbox = target.getchannel("A").getbbox()
+            if bbox:
+                label = KIND_LABEL.get(kind, kind)
+                short = text.replace("\n", " ")
+                short = short if len(short) <= 16 else short[:15] + "…"
+                layers.append({"name": "%02d %s：%s" % (len(layers) + 1, label, short or label),
+                               "image": target.crop(bbox), "left": bbox[0], "top": bbox[1]})
 
     result = base.convert("RGB")
     if out_path:
@@ -1248,6 +1194,81 @@ def render_page(image_path, ocr_data, *, reading="rtl", out_path=None, clean_bas
         tmp.replace(out_path)
     return result
 
+
+def _render_item(base, target, rgb_ref, regions, idx, item, layout, kind, text, box, default_vert, clean_base, w):
+    """把一個文字框（含底色形狀）畫到 target（一般就是整頁 base；分層匯出時是獨立的透明圖層）。"""
+    x0, y0, x1, y1 = box
+    raw_bg = str(layout.get("bg") or "").strip().lower()
+    if raw_bg and raw_bg != "auto":
+        bg_mode = raw_bg
+    elif clean_base and kind != "mask":
+        bg_mode = "outline" if kind in ("sfx", "sign") else "none"
+    else:
+        bg_mode = _default_bg_mode(kind)
+    fg_mode = str(layout.get("fg") or "auto").strip().lower()
+    scale = float(layout.get("scale") or 1.0)
+    angle = float(layout.get("angle") or 0.0)
+    if isinstance(layout.get("vertical"), bool):
+        vertical = layout["vertical"]
+    else:
+        vertical = default_vert if (x1 - x0) <= (y1 - y0) * 1.45 else False
+
+    if bg_mode in ("white_ellipse", "white_rect", "bubble", "box"):
+        bg_rgb = (255, 255, 255)
+    else:
+        bg_rgb = sample_bg_color(rgb_ref, (x0, y0, x1, y1))
+    dark = _is_dark(bg_rgb)
+    if fg_mode == "white":
+        fg_rgb = (248, 248, 248)
+    elif fg_mode == "black":
+        fg_rgb = (18, 18, 18)
+    else:
+        fg_rgb = (248, 248, 248) if dark else (18, 18, 18)
+
+    halo_color, halo_w = None, 0
+    if bg_mode == "outline":
+        halo_color = (18, 18, 18) if fg_rgb[0] > 180 else (255, 255, 255)
+        halo_w = min(6, max(2, int(round(min(x1 - x0, y1 - y0) * 0.06))))
+
+    custom_font = str(layout.get("font") or "").strip().lower()
+    if custom_font and custom_font in FONT_PATTERNS:
+        role = custom_font
+    else:
+        role = "narration" if kind == "narration" else ("sfx" if kind in ("sfx", "sign") else "dialogue")
+    # 透明無底／描邊時底圖已乾淨，盡量貼外框放大字級；橢圓／對話框內則留一點安全邊距
+    fill_ratio = 0.97 if bg_mode in ("none", "outline") else (0.92 if bg_mode in ("rect", "white_rect", "box") else 0.88)
+    max_cell = _max_cell_for(item, (x0, y0, x1, y1), w)
+    if abs(angle) >= 0.1:
+        bw, bh = x1 - x0, y1 - y0
+        diag = int(math.ceil(math.hypot(bw, bh))) + 24
+        layer = Image.new("RGBA", (diag, diag), (0, 0, 0, 0))
+        lx0 = (diag - bw) // 2
+        ly0 = (diag - bh) // 2
+        lbox = (lx0, ly0, lx0 + bw, ly0 + bh)
+        _draw_bg_shape(ImageDraw.Draw(layer), lbox, bg_mode, bg_rgb)
+        if text:
+            draw_text_block(
+                layer, lbox, text,
+                role=role, vertical=vertical, scale=scale,
+                fg=fg_rgb, halo_color=halo_color, halo_w=halo_w, fill_ratio=fill_ratio,
+                region=shape_region(lbox, bg_mode, fill_ratio), max_cell=max_cell,
+            )
+        rotated = layer.rotate(-angle, resample=Image.Resampling.BICUBIC, expand=False)
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        _composite_clipped(target, rotated, int(round(cx - diag / 2.0)), int(round(cy - diag / 2.0)))
+    else:
+        _draw_bg_shape(ImageDraw.Draw(target), (x0, y0, x1, y1), bg_mode, bg_rgb)
+        if text:
+            # 整個對話框當可放字範圍，字可以比原本的日文框大
+            region = regions.get(idx)
+            if region is None:
+                region = shape_region((x0, y0, x1, y1), bg_mode, fill_ratio)
+            draw_text_block(
+                target, (x0, y0, x1, y1), text,
+                role=role, vertical=vertical, scale=scale,
+                fg=fg_rgb, halo_color=halo_color, halo_w=halo_w, fill_ratio=fill_ratio,
+                region=region, max_cell=max_cell,
+            )
 
 def render_page_png_bytes(image_path, ocr_data, *, reading="rtl", clean_base=False):
     img = render_page(image_path, ocr_data, reading=reading, clean_base=clean_base)

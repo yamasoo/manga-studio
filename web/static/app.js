@@ -55,7 +55,19 @@
     const fmtSel = h("select", {},
       h("option", { value: "cbz" }, "CBZ（漫畫閱讀器用，內容同 ZIP）"),
       h("option", { value: "zip" }, "ZIP（一般壓縮檔，裡面是每頁圖片）"),
-      h("option", { value: "pdf" }, "PDF（每頁一張，檔案較大、打包較慢）"));
+      h("option", { value: "pdf" }, "PDF（每頁一張，檔案較大、打包較慢）"),
+      h("option", { value: "psd" }, "分層 PSD（每頁一個 .psd 打包成 ZIP，給 Photoshop／Krita 精修）"));
+    const startIn = h("input", { type: "number", min: 1, max: total || undefined, placeholder: "1", style: "width:6em" });
+    const endIn = h("input", { type: "number", min: 1, max: total || undefined, placeholder: String(total || ""), style: "width:6em" });
+    const psdNote = h("div", { class: "muted c2t-small" },
+      "每頁一個 .psd：原圖（隱藏）、無字底圖、每個文字框各一層。文字層是點陣圖、不是可編輯文字；一頁約 10～15 MB，建議用頁碼範圍分批匯出。");
+    psdNote.hidden = true;
+    const missField = h("label", { class: "field" }, `還沒出圖的 ${Math.max(0, total - done)} 頁`, missSel);
+    fmtSel.onchange = () => {
+      const psd = fmtSel.value === "psd";
+      psdNote.hidden = !psd;
+      missField.hidden = psd;
+    };
     const missSel = h("select", {},
       h("option", { value: "original" }, "放原圖（日文版），頁數保持完整"),
       h("option", { value: "skip" }, "略過，只匯出已翻譯的頁"),
@@ -66,13 +78,17 @@
         h("div", { class: "muted c2t-small" },
           `共 ${total} 頁，其中 ${done} 頁已有成品圖（嵌好字的圖）。已出圖的頁一律用成品圖。`),
         h("label", { class: "field" }, "格式", fmtSel),
-        h("label", { class: "field" }, `還沒出圖的 ${Math.max(0, total - done)} 頁`, missSel),
+        psdNote,
+        h("div", { class: "field" }, "頁碼範圍（空白＝全部）",
+          h("div", { class: "row" }, "第", startIn, "～", endIn, "頁")),
+        missField,
         h("div", { class: "row" },
           h("span", { class: "grow" }),
           h("button", { class: "btn btn-sm", type: "button", onclick: () => close() }, "取消"),
           h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: () => {
             close();
-            startJob("/api/task/export_book", { work_id: w.id, format: fmtSel.value, missing: missSel.value });
+            startJob("/api/task/export_book", { work_id: w.id, format: fmtSel.value, missing: missSel.value,
+              start: startIn.value || null, end: endIn.value || null });
           } }, "開始匯出"))),
     });
   }
@@ -1483,6 +1499,8 @@
         statusEl,
         h("span", { class: "grow" }),
         h("a", { class: "btn btn-sm", href: `/api/works/${encodeURIComponent(workId)}/page/${pageNo}/typeset`, download: `${workId}_p${String(pageNo).padStart(3, "0")}.png` }, "下載本頁 PNG"),
+        h("a", { class: "btn btn-sm", href: `/api/works/${encodeURIComponent(workId)}/page/${pageNo}/psd`, download: `${workId}_p${String(pageNo).padStart(3, "0")}.psd`,
+          title: "原圖、無字底圖、每個文字框各一層，可用 Photoshop／Krita 開啟精修（文字層是點陣圖）" }, "下載本頁 PSD（分層）"),
         h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/proof?page=${pageNo}` }, "文字校對"),
         h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}` }, "← 回作品總覽")),
       h("div", { class: "c2t-split" },
