@@ -581,10 +581,16 @@ def api_start_clean(body: dict = Body(...)):
     ).summary()
 
 
-def _run_one_page_auto(job, cfg, prov, meta, wdir, mdir, work_id, pno, llama_model_path="", prefix="", context=""):
+def _has_items(doc):
+    return any(True for _ in typeset.iter_items(doc))
+
+
+def _run_one_page_auto(job, cfg, prov, meta, wdir, mdir, work_id, pno, llama_model_path="", prefix="", context="",
+                       resume=False):
     """單頁完整流水線：辨識翻譯 → CTD+LaMa 無痕擦字 → 嵌字存檔 rendered/pNNN.png。
 
-    回傳 (成品圖路徑, 最終 OCR 結果)，供全書流程把本頁脈絡帶給下一頁。
+    resume=True 時分段續跑：已有 OCR（含手動修改的譯文與框）就直接沿用、不重新辨識也不重新對齊框；
+    已有無字底圖就不再擦字。回傳 (成品圖路徑, 最終 OCR 結果)，供全書流程把本頁脈絡帶給下一頁。
     """
     img_path = workspace.page_image_path(wdir, work_id, pno)
     clean_path = workspace.page_clean_path(wdir, work_id, pno)
@@ -595,6 +601,11 @@ def _run_one_page_auto(job, cfg, prov, meta, wdir, mdir, work_id, pno, llama_mod
     max_edge = int(ocr_cfg.get("max_edge") or 1600)
     jpeg_quality = int(ocr_cfg.get("jpeg_quality") or 88)
     chinese_mode = str(ocr_cfg.get("chinese_mode") or "tw").strip().lower()
+
+    existing = workspace.read_page_ocr(wdir, work_id, pno) if resume else {}
+    if resume and existing.get("exists") and _has_items(existing):
+        job.set(note="%s第 %d 頁：沿用已有的辨識翻譯…" % (prefix, pno))
+        return _finish_page_reusing(job, meta, wdir, mdir, work_id, pno, existing, prefix)
 
     job.set(note="%s第 %d 頁：辨識原文並翻譯…" % (prefix, pno))
     try:
@@ -641,6 +652,31 @@ def _run_one_page_auto(job, cfg, prov, meta, wdir, mdir, work_id, pno, llama_mod
     return rendered_path, final_ocr
 
 
+def _finish_page_reusing(job, meta, wdir, mdir, work_id, pno, doc, prefix=""):
+    """沿用已有 OCR：缺無字底圖才擦字（不改動框與譯文），最後重新嵌字。"""
+    img_path = workspace.page_image_path(wdir, work_id, pno)
+    clean_path = workspace.page_clean_path(wdir, work_id, pno)
+    mask_path = workspace.page_mask_path(wdir, work_id, pno)
+    rendered_path = workspace.page_rendered_path(wdir, work_id, pno)
+    reading = meta.get("reading", "rtl")
+    doc = {k: v for k, v in doc.items() if k != "exists"}
+    if not clean_path.is_file() and vision_local.models_status(mdir)["ready"]:
+        try:
+            job.set(note="%s第 %d 頁：CTD 偵測遮罩＋LaMa 無痕擦字…" % (prefix, pno))
+            det = vision_local.detect_comic_text(img_path, mdir, reading=reading)
+            mask_path.parent.mkdir(parents=True, exist_ok=True)
+            det["mask"].save(mask_path, format="PNG")
+            vision_local.inpaint_comic_page(img_path, det["mask"], mdir, out_path=clean_path)
+        except vision_local.VisionLocalError as err:
+            raise JobError("第 %d 頁無痕擦字失敗：%s" % (pno, err))
+    job.checkpoint()
+    is_clean = clean_path.is_file()
+    job.set(note="%s第 %d 頁：嵌字並存檔成品圖…" % (prefix, pno))
+    typeset.render_page(clean_path if is_clean else img_path, doc, reading=reading,
+                        out_path=rendered_path, clean_base=is_clean)
+    return rendered_path, doc
+
+
 def _page_auto_task(job, wdir, mdir, work_id, page_no, force=True, provider_id=None):
     """一頁一鍵完成：① 辨識翻譯 → ② 無痕擦字 → ③ 嵌字存檔 rendered/pNNN.png。"""
     cfg = _cfg()
@@ -673,8 +709,12 @@ def _page_auto_task(job, wdir, mdir, work_id, page_no, force=True, provider_id=N
     return {"summary": "第 %d 頁一鍵完成並已存檔" % pno, "work_id": work_id, "refresh": ["work"]}
 
 
-def _book_auto_task(job, wdir, mdir, work_id, force=False, provider_id=None):
-    """全書一鍵完成（斷點續跑）：逐頁執行辨識翻譯 → 無痕擦字 → 嵌字存檔。"""
+def _book_auto_task(job, wdir, mdir, work_id, force=False, provider_id=None, start=None, end=None, retypeset=False):
+    """全書（或第 start～end 頁）一鍵完成，分段續跑：逐頁執行辨識翻譯 → 無痕擦字 → 嵌字存檔。
+
+    不帶 force 時沿用每頁已完成的部分（含手動修改的譯文與框）；已有成品圖的頁面略過，
+    retypeset=True 則改為用現有譯文重新嵌字。force=True 才會整頁從頭重跑。
+    """
     cfg = _cfg()
     try:
         prov = dict(vlm.find_provider(cfg, provider_id))
@@ -685,6 +725,14 @@ def _book_auto_task(job, wdir, mdir, work_id, force=False, provider_id=None):
     pages = meta.get("pages") or []
     if not pages:
         raise JobError("作品沒有頁面")
+    lo = int(start) if start else int(pages[0]["page"])
+    hi = int(end) if end else int(pages[-1]["page"])
+    if lo > hi:
+        lo, hi = hi, lo
+    all_pages = pages
+    pages = [p for p in pages if lo <= int(p["page"]) <= hi]
+    if not pages:
+        raise JobError("第 %d～%d 頁不在這本作品的頁碼範圍內" % (lo, hi))
 
     llama_model_path = ""
     if vlm.is_local_ocr(prov) and vlm.is_local_url(prov.get("base_url") or ""):
@@ -700,10 +748,21 @@ def _book_auto_task(job, wdir, mdir, work_id, force=False, provider_id=None):
     job.set(progress=(0, len(pages)))
     done, skipped = 0, 0
     prev_context = ""
+    if int(pages[0]["page"]) > int(all_pages[0]["page"]):
+        prev_context = ocr.page_context(workspace.read_page_ocr(wdir, work_id, int(pages[0]["page"]) - 1))
     for idx, p in enumerate(pages, 1):
         job.checkpoint()
         pno = int(p["page"])
         ren_path = workspace.page_rendered_path(wdir, work_id, pno)
+        existing = workspace.read_page_ocr(wdir, work_id, pno) if ren_path.is_file() else {}
+        if ren_path.is_file() and not force and retypeset and _has_items(existing):
+            _, page_ocr = _finish_page_reusing(job, meta, wdir, mdir, work_id, pno, existing,
+                                               prefix="(%d/%d) " % (idx, len(pages)))
+            prev_context = ocr.page_context(page_ocr) or prev_context
+            done += 1
+            job.say("第 %d 頁已用現有譯文重新嵌字" % pno)
+            job.set(progress=(idx, len(pages)))
+            continue
         if ren_path.is_file() and not force:
             skipped += 1
             existing = workspace.read_page_ocr(wdir, work_id, pno)
@@ -714,13 +773,14 @@ def _book_auto_task(job, wdir, mdir, work_id, force=False, provider_id=None):
         _, page_ocr = _run_one_page_auto(
             job, cfg, prov, meta, wdir, mdir, work_id, pno,
             llama_model_path=llama_model_path, prefix="(%d/%d) " % (idx, len(pages)),
-            context=prev_context,
+            context=prev_context, resume=not force,
         )
         prev_context = ocr.page_context(page_ocr) or prev_context
         done += 1
         job.say("第 %d 頁完成並已存檔" % pno)
         job.set(progress=(idx, len(pages)))
-    return {"summary": "全書完成 %d 頁，略過 %d 頁" % (done, skipped), "work_id": work_id, "refresh": ["work"]}
+    scope = "全書" if len(pages) == len(all_pages) else "第 %d～%d 頁" % (lo, hi)
+    return {"summary": "%s完成 %d 頁，略過 %d 頁" % (scope, done, skipped), "work_id": work_id, "refresh": ["work"]}
 
 
 @app.post("/api/task/page_auto")
@@ -743,9 +803,16 @@ def api_start_book_auto(body: dict = Body(...)):
         raise ApiError(400, "缺少 work_id", "bad_request")
     force = bool(body.get("force"))
     provider_id = str(body.get("provider") or "").strip() or None
+    try:
+        start = int(body["start"]) if body.get("start") not in (None, "") else None
+        end = int(body["end"]) if body.get("end") not in (None, "") else None
+    except (TypeError, ValueError):
+        raise ApiError(400, "頁碼範圍必須是數字", "bad_request")
+    retypeset = bool(body.get("retypeset"))
+    scope = "全書" if start is None and end is None else "第 %s～%s 頁" % (start or "首", end or "末")
     return runner.start(
-        _book_auto_task, str(works_dir()), str(MODELS), work_id, force, provider_id,
-        kind="book_auto", title="⚡ 全書一鍵完成：%s" % work_id,
+        _book_auto_task, str(works_dir()), str(MODELS), work_id, force, provider_id, start, end, retypeset,
+        kind="book_auto", title="⚡ %s一鍵完成：%s" % (scope, work_id),
     ).summary()
 
 

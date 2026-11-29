@@ -776,3 +776,48 @@ def test_double_bubble_is_split_between_its_text_boxes(tmp_path):
         lay = ts.layout_text(text, reg, max_cell=200)
         assert lay.fits and lay.cell > 25
     ts.render_page(path, doc, clean_base=True)
+
+
+def test_book_auto_page_range_resumes_without_touching_manual_edits(tmp_path, monkeypatch):
+    wdir = tmp_path / "works"
+    mdir = tmp_path / "models"
+    meta = workspace.create_work(wdir, _make_cbz(tmp_path / "range.cbz"), title="範圍測試")
+    wid = meta["id"]
+    # 第 2 頁已手動修改過譯文，第 3 頁已經有成品圖
+    edited = {"scene": "", "panels": [{"slot": 1, "items": [{
+        "kind": "speech", "original": "原文2", "translation": "我手動改的", "bbox": [10, 10, 200, 200]}]}]}
+    workspace.save_page_ocr(wdir, wid, 2, edited)
+    ren3 = workspace.page_rendered_path(wdir, wid, 3)
+    ren3.parent.mkdir(parents=True, exist_ok=True)
+    ren3.write_bytes(b"old")
+    workspace.save_page_ocr(wdir, wid, 3, {"scene": "", "panels": [{"slot": 1, "items": [{
+        "kind": "speech", "original": "原文3", "translation": "譯文3", "bbox": [10, 10, 200, 200]}]}]})
+
+    ocr_calls, rendered = [], []
+
+    def fake_ocr_page(_prov, _img, pno, **kw):
+        ocr_calls.append(pno)
+        return {"scene": "", "panels": [{"slot": 1, "items": [{
+            "kind": "speech", "original": "原文%d" % pno, "translation": "譯文%d" % pno, "bbox": [100, 100, 300, 300]}]}]}
+
+    monkeypatch.setattr(app_mod.ocr, "ocr_page", fake_ocr_page)
+    monkeypatch.setattr(app_mod.vision_local, "models_status", lambda *_a, **_kw: {"ready": False})
+    monkeypatch.setattr(app_mod.typeset, "render_page",
+                        lambda _img, doc, **kw: rendered.append((kw["out_path"].name, doc["panels"][0]["items"][0]["translation"])))
+    monkeypatch.setattr(app_mod, "_cfg", lambda: {
+        "providers": [{"id": "ext", "type": "openai", "base_url": "https://example.invalid/v1", "model": "m"}],
+        "default_provider": "ext",
+    })
+
+    res = app_mod._book_auto_task(_FakeJob(), str(wdir), str(mdir), wid, start=2, end=3)
+    assert ocr_calls == []                                   # 第 1 頁不在範圍；第 2 頁沿用；第 3 頁略過
+    assert rendered == [("p002.png", "我手動改的")]
+    assert workspace.read_page_ocr(wdir, wid, 2)["panels"][0]["items"][0]["translation"] == "我手動改的"
+    assert res["summary"].startswith("第 2～3 頁")
+    rendered.clear()
+    app_mod._book_auto_task(_FakeJob(), str(wdir), str(mdir), wid, start=3, end=3, retypeset=True)
+    assert ocr_calls == [] and rendered == [("p003.png", "譯文3")]
+    app_mod._book_auto_task(_FakeJob(), str(wdir), str(mdir), wid, start=1, end=1)
+    assert ocr_calls == [1]
+    with pytest.raises(app_mod.JobError):
+        app_mod._book_auto_task(_FakeJob(), str(wdir), str(mdir), wid, start=50, end=60)

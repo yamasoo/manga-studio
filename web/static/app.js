@@ -156,6 +156,20 @@
       }
     };
 
+    const firstPno = pages.length ? pages[0].page : 1;
+    const lastPno = pages.length ? pages[pages.length - 1].page : 1;
+    const rangeFrom = h("input", { type: "number", min: firstPno, max: lastPno, value: String(firstPno), style: "width:80px" });
+    const rangeTo = h("input", { type: "number", min: firstPno, max: lastPno, value: String(lastPno), style: "width:80px" });
+    const rangeRetype = h("input", { type: "checkbox" });
+    const runRange = () => {
+      const start = Number(rangeFrom.value), end = Number(rangeTo.value);
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < firstPno || end > lastPno || start > end) {
+        FE.toast(`請輸入 ${firstPno}～${lastPno} 之間的頁碼，起始頁不可大於結束頁`, "warn");
+        return;
+      }
+      startJob("/api/task/book_auto", { work_id: workId, force: false, start, end, retypeset: rangeRetype.checked });
+    };
+
     ctx.view(h("div", { class: "stack c2t-page" },
       h("div", { class: "row", style: "flex-wrap:wrap" },
         h("div", { class: "stack c2t-tight grow" },
@@ -180,6 +194,13 @@
         h("span", { class: "grow" }),
         h("button", { class: "btn btn-sm", type: "button", onclick: () => convertAll("tw", "繁體中文（台灣用語）") }, "全書轉繁中"),
         h("button", { class: "btn btn-sm", type: "button", onclick: () => convertAll("sc", "簡體中文") }, "全書轉簡中")),
+      h("section", { class: "card stack c2t-tight" },
+        h("div", { class: "row", style: "flex-wrap:wrap; align-items:center" },
+          h("span", {}, "⚡ 自動完成第"), rangeFrom, h("span", {}, "～"), rangeTo, h("span", {}, "頁"),
+          h("label", { class: "row c2t-small", style: "gap:4px; align-items:center" }, rangeRetype, "已有成品圖的頁也用現有譯文重新嵌字"),
+          h("button", { class: "btn btn-primary btn-sm", type: "button", onclick: runRange }, "開始")),
+        h("div", { class: "muted c2t-small" },
+          "分段續跑：已辨識的頁沿用現有譯文與框（含手動修改），已擦字的頁不再重擦，只補還沒做的步驟。")),
       h("section", { class: "card", style: "padding:0; overflow:auto" },
         h("table", { class: "c2t-table" },
           h("thead", {},
