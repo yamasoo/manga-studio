@@ -125,10 +125,15 @@ def download_model(key, models_dir, *, on_progress=None, should_stop=None):
     info = MODELS.get(key)
     if not info:
         raise VisionLocalError("未知的模型：%s" % key)
-    dst = Path(models_dir) / info["filename"]
+    return download_url(info["url"], Path(models_dir) / info["filename"], on_progress=on_progress, should_stop=should_stop)
+
+
+def download_url(url, dst, *, on_progress=None, should_stop=None):
+    """下載到 dst（先寫 .part，完成才改名），可用 should_stop 中途取消。"""
+    dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(dst.name + ".part")
-    req = urllib.request.Request(info["url"], headers={"User-Agent": "comics2text/0.1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "comics2text/0.1"})
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
             total = int(resp.headers.get("Content-Length") or 0)
@@ -153,7 +158,7 @@ def download_model(key, models_dir, *, on_progress=None, should_stop=None):
     except (urllib.error.URLError, OSError) as err:
         if tmp.is_file():
             tmp.unlink()
-        raise VisionLocalError("下載 %s 失敗：%s" % (info["filename"], err))
+        raise VisionLocalError("下載 %s 失敗：%s" % (dst.name, err))
 
 
 def _get_session(path):
