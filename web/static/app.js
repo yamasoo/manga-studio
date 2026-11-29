@@ -301,7 +301,13 @@
                     class: "btn btn-sm btn-ghost",
                     href: `/api/works/${encodeURIComponent(workId)}/page/${pno}/typeset`,
                     download: `${workId}_p${String(pno).padStart(3, "0")}.png`,
-                  }, "下載 PNG"))));
+                  }, "下載 PNG"),
+                  h("a", {
+                    class: "btn btn-sm btn-ghost",
+                    href: `/api/works/${encodeURIComponent(workId)}/page/${pno}/psd`,
+                    download: `${workId}_p${String(pno).padStart(3, "0")}.psd`,
+                    title: "分層 PSD：原圖、無字底圖、每個文字框各一層（文字層是點陣圖）",
+                  }, "下載 PSD"))));
           }))))));
   };
 
