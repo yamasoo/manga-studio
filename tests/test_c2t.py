@@ -458,3 +458,58 @@ def test_llama_mgr_defaults_to_sakura_and_line_by_line_mode(tmp_path, monkeypatc
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+class _FakeJob:
+    stopping = False
+
+    def set(self, **_kw):
+        pass
+
+    def say(self, *_a, **_kw):
+        pass
+
+    def checkpoint(self):
+        pass
+
+
+def test_page_context_prefers_scene_then_last_lines():
+    assert ocr.page_context({"scene": "兩人在教室道別", "panels": []}) == "兩人在教室道別"
+    doc = {"scene": "", "panels": [{"items": [
+        {"original": "a", "translation": "甲"},
+        {"original": "b", "translation": "乙"},
+        {"original": "c", "translation": "丙"},
+        {"original": "d", "translation": "丁"},
+    ]}]}
+    assert ocr.page_context(doc) == "b → 乙；c → 丙；d → 丁"
+    assert ocr.page_context({"scene": "無文字頁", "panels": []}) == ""
+
+
+def test_book_auto_passes_previous_page_context(tmp_path, monkeypatch):
+    wdir = tmp_path / "works"
+    mdir = tmp_path / "models"
+    cbz = _make_cbz(tmp_path / "ctx.cbz")
+    meta = workspace.create_work(wdir, cbz, title="脈絡測試")
+    wid = meta["id"]
+
+    seen = []
+
+    def fake_ocr_page(_prov, _img, pno, **kw):
+        seen.append((pno, kw.get("context")))
+        return {"scene": "", "panels": [{"slot": 1, "items": [{
+            "kind": "speech", "original": "原文%d" % pno, "translation": "譯文%d" % pno,
+            "bbox": [100, 100, 300, 300],
+        }]}]}
+
+    monkeypatch.setattr(app_mod.ocr, "ocr_page", fake_ocr_page)
+    monkeypatch.setattr(app_mod.vision_local, "models_status", lambda *_a, **_kw: {"ready": False})
+    monkeypatch.setattr(app_mod.typeset, "render_page", lambda *_a, **_kw: None)
+    monkeypatch.setattr(app_mod, "_cfg", lambda: {
+        "providers": [{"id": "ext", "type": "openai", "base_url": "https://example.invalid/v1", "model": "m"}],
+        "default_provider": "ext",
+    })
+
+    app_mod._book_auto_task(_FakeJob(), str(wdir), str(mdir), wid)
+    assert seen[0] == (1, "")
+    assert seen[1] == (2, "原文1 → 譯文1")
+    assert seen[2] == (3, "原文2 → 譯文2")

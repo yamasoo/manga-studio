@@ -90,6 +90,27 @@ SYSTEM_PROMPT = """你是專業的漫畫編輯、日漫／美漫閱讀順序專�
 4. 不可臆測未出現在圖上的台詞；看不清的字可用「？」標記。"""
 
 
+def page_context(doc, max_lines=3, max_chars=400):
+    """從已完成頁面取出給下一頁的脈絡提示：優先用 scene，否則取最後幾句原文→譯文。"""
+    if not isinstance(doc, dict):
+        return ""
+    scene = str(doc.get("scene") or "").strip()
+    if scene and scene != "無文字頁":
+        return scene[:max_chars]
+    lines = []
+    for p in doc.get("panels") or []:
+        if not isinstance(p, dict):
+            continue
+        for it in p.get("items") or []:
+            if not isinstance(it, dict):
+                continue
+            orig = str(it.get("original") or "").strip()
+            tr = str(it.get("translation") or "").strip()
+            if orig and tr:
+                lines.append("%s → %s" % (orig, tr))
+    return "；".join(lines[-max_lines:])[:max_chars]
+
+
 def build_user_prompt(page_no, *, source_lang="日文", target_lang="繁體中文（台灣用語）", reading="rtl", context=""):
     order_desc = "日式右翻（由右到左、由上到下）" if reading != "ltr" else "左翻（由左到右、由上到下）"
     lines = [

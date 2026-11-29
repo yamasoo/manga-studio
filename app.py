@@ -248,8 +248,7 @@ def _ocr_task(job, wdir, work_id, page_no=None, force=False, provider_id=None):
         existing = workspace.read_page_ocr(wdir, work_id, pno)
         if existing.get("exists") and not force:
             skipped += 1
-            if existing.get("scene"):
-                prev_context = existing["scene"]
+            prev_context = ocr.page_context(existing) or prev_context
             job.say("第 %d 頁已辨識，略過" % pno, "dim")
             job.set(progress=(idx, len(targets)), note="第 %d 頁（略過）" % pno)
             continue
@@ -273,7 +272,7 @@ def _ocr_task(job, wdir, work_id, page_no=None, force=False, provider_id=None):
         except vlm.VLMError as err:
             raise JobError("第 %d 頁辨識失敗：%s" % (pno, err))
         workspace.save_page_ocr(wdir, work_id, pno, result)
-        prev_context = result.get("scene") or prev_context
+        prev_context = ocr.page_context(result) or prev_context
         done += 1
         job.say("第 %d 頁完成（%d 格）" % (pno, len(result.get("panels") or [])))
         job.set(progress=(idx, len(targets)))
@@ -468,8 +467,11 @@ def api_start_clean(body: dict = Body(...)):
     ).summary()
 
 
-def _run_one_page_auto(job, cfg, prov, meta, wdir, mdir, work_id, pno, llama_model_path="", prefix=""):
-    """單頁完整流水線：辨識翻譯 → CTD+LaMa 無痕擦字 → 嵌字存檔 rendered/pNNN.png。"""
+def _run_one_page_auto(job, cfg, prov, meta, wdir, mdir, work_id, pno, llama_model_path="", prefix="", context=""):
+    """單頁完整流水線：辨識翻譯 → CTD+LaMa 無痕擦字 → 嵌字存檔 rendered/pNNN.png。
+
+    回傳 (成品圖路徑, 最終 OCR 結果)，供全書流程把本頁脈絡帶給下一頁。
+    """
     img_path = workspace.page_image_path(wdir, work_id, pno)
     clean_path = workspace.page_clean_path(wdir, work_id, pno)
     mask_path = workspace.page_mask_path(wdir, work_id, pno)
@@ -487,6 +489,7 @@ def _run_one_page_auto(job, cfg, prov, meta, wdir, mdir, work_id, pno, llama_mod
             source_lang=meta.get("source_lang", "日文"),
             target_lang=meta.get("target_lang", "繁體中文（台灣用語）"),
             reading=reading,
+            context=context,
             root=ROOT,
             models_dir=mdir,
             llama_model_path=llama_model_path,
@@ -520,7 +523,7 @@ def _run_one_page_auto(job, cfg, prov, meta, wdir, mdir, work_id, pno, llama_mod
 
     job.set(note="%s第 %d 頁：嵌字並存檔成品圖…" % (prefix, pno))
     typeset.render_page(base_img, final_ocr, reading=reading, out_path=rendered_path, clean_base=is_clean)
-    return rendered_path
+    return rendered_path, final_ocr
 
 
 def _page_auto_task(job, wdir, mdir, work_id, page_no, force=True, provider_id=None):
@@ -545,7 +548,11 @@ def _page_auto_task(job, wdir, mdir, work_id, page_no, force=True, provider_id=N
         except llama_mgr.LlamaError as err:
             raise JobError(str(err))
 
-    _run_one_page_auto(job, cfg, prov, meta, wdir, mdir, work_id, pno, llama_model_path=llama_model_path)
+    prev_context = ocr.page_context(workspace.read_page_ocr(wdir, work_id, pno - 1)) if pno > 1 else ""
+    _run_one_page_auto(
+        job, cfg, prov, meta, wdir, mdir, work_id, pno,
+        llama_model_path=llama_model_path, context=prev_context,
+    )
     job.say("第 %d 頁一鍵完成（已存檔 rendered/p%03d.png）" % (pno, pno))
     job.set(progress=(3, 3))
     return {"summary": "第 %d 頁一鍵完成並已存檔" % pno, "work_id": work_id, "refresh": ["work"]}
@@ -577,19 +584,24 @@ def _book_auto_task(job, wdir, mdir, work_id, force=False, provider_id=None):
 
     job.set(progress=(0, len(pages)))
     done, skipped = 0, 0
+    prev_context = ""
     for idx, p in enumerate(pages, 1):
         job.checkpoint()
         pno = int(p["page"])
         ren_path = workspace.page_rendered_path(wdir, work_id, pno)
         if ren_path.is_file() and not force:
             skipped += 1
+            existing = workspace.read_page_ocr(wdir, work_id, pno)
+            prev_context = ocr.page_context(existing) or prev_context
             job.say("第 %d 頁已有成品檔，略過" % pno, "dim")
             job.set(progress=(idx, len(pages)), note="第 %d 頁（略過）" % pno)
             continue
-        _run_one_page_auto(
+        _, page_ocr = _run_one_page_auto(
             job, cfg, prov, meta, wdir, mdir, work_id, pno,
             llama_model_path=llama_model_path, prefix="(%d/%d) " % (idx, len(pages)),
+            context=prev_context,
         )
+        prev_context = ocr.page_context(page_ocr) or prev_context
         done += 1
         job.say("第 %d 頁完成並已存檔" % pno)
         job.set(progress=(idx, len(pages)))
