@@ -6,6 +6,7 @@
    只把 mask 區域貼回原圖，保持非文字區域 100% 原始銳利度。
 """
 import math
+from collections import OrderedDict
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -222,11 +223,43 @@ def _sort_reading_order(boxes_1000, reading="rtl"):
     )
 
 
+_DETECT_CACHE = OrderedDict()
+_DETECT_CACHE_MAX = 4
+
+
+def clear_detect_cache():
+    _DETECT_CACHE.clear()
+
+
 def detect_comic_text(image_path, models_dir, *, reading="rtl", conf_thr=0.4, mask_thr=0.3, dilate_px=5):
     """以 CTD ONNX 偵測漫畫文字框與像素級文字遮罩。
 
     回傳 {"boxes": [[ymin, xmin, ymax, xmax], ...] (0–1000), "mask": PIL.Image("L", 原圖尺寸)}。
+    同一張圖（路徑＋大小＋修改時間＋參數相同）短時間內重複偵測時直接重用結果，
+    讓「辨識翻譯」與「無痕擦字」同一頁只跑一次 CTD。
     """
+    ip = Path(image_path)
+    try:
+        st = ip.stat()
+        key = (str(ip.resolve()), st.st_size, st.st_mtime_ns,
+               str(model_path(models_dir, "ctd")), reading, conf_thr, mask_thr, dilate_px)
+    except OSError:
+        key = None
+    if key is not None and key in _DETECT_CACHE:
+        _DETECT_CACHE.move_to_end(key)
+        hit = _DETECT_CACHE[key]
+        return {"boxes": [list(b) for b in hit["boxes"]], "mask": hit["mask"].copy()}
+    res = _detect_comic_text_uncached(
+        image_path, models_dir, reading=reading, conf_thr=conf_thr, mask_thr=mask_thr, dilate_px=dilate_px,
+    )
+    if key is not None:
+        _DETECT_CACHE[key] = {"boxes": [list(b) for b in res["boxes"]], "mask": res["mask"].copy()}
+        while len(_DETECT_CACHE) > _DETECT_CACHE_MAX:
+            _DETECT_CACHE.popitem(last=False)
+    return res
+
+
+def _detect_comic_text_uncached(image_path, models_dir, *, reading="rtl", conf_thr=0.4, mask_thr=0.3, dilate_px=5):
     np, cv2, _ = _require_deps()
     sess = _get_session(model_path(models_dir, "ctd"))
     with Image.open(image_path) as im:

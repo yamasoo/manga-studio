@@ -458,3 +458,366 @@ def test_llama_mgr_defaults_to_sakura_and_line_by_line_mode(tmp_path, monkeypatc
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+class _FakeJob:
+    stopping = False
+
+    def set(self, **_kw):
+        pass
+
+    def say(self, *_a, **_kw):
+        pass
+
+    def checkpoint(self):
+        pass
+
+
+def test_page_context_prefers_scene_then_last_lines():
+    assert ocr.page_context({"scene": "兩人在教室道別", "panels": []}) == "兩人在教室道別"
+    doc = {"scene": "", "panels": [{"items": [
+        {"original": "a", "translation": "甲"},
+        {"original": "b", "translation": "乙"},
+        {"original": "c", "translation": "丙"},
+        {"original": "d", "translation": "丁"},
+    ]}]}
+    assert ocr.page_context(doc) == "b → 乙；c → 丙；d → 丁"
+    assert ocr.page_context({"scene": "無文字頁", "panels": []}) == ""
+
+
+def test_book_auto_passes_previous_page_context(tmp_path, monkeypatch):
+    wdir = tmp_path / "works"
+    mdir = tmp_path / "models"
+    cbz = _make_cbz(tmp_path / "ctx.cbz")
+    meta = workspace.create_work(wdir, cbz, title="脈絡測試")
+    wid = meta["id"]
+
+    seen = []
+
+    def fake_ocr_page(_prov, _img, pno, **kw):
+        seen.append((pno, kw.get("context")))
+        return {"scene": "", "panels": [{"slot": 1, "items": [{
+            "kind": "speech", "original": "原文%d" % pno, "translation": "譯文%d" % pno,
+            "bbox": [100, 100, 300, 300],
+        }]}]}
+
+    monkeypatch.setattr(app_mod.ocr, "ocr_page", fake_ocr_page)
+    monkeypatch.setattr(app_mod.vision_local, "models_status", lambda *_a, **_kw: {"ready": False})
+    monkeypatch.setattr(app_mod.typeset, "render_page", lambda *_a, **_kw: None)
+    monkeypatch.setattr(app_mod, "_cfg", lambda: {
+        "providers": [{"id": "ext", "type": "openai", "base_url": "https://example.invalid/v1", "model": "m"}],
+        "default_provider": "ext",
+    })
+
+    app_mod._book_auto_task(_FakeJob(), str(wdir), str(mdir), wid)
+    assert seen[0] == (1, "")
+    assert seen[1] == (2, "原文1 → 譯文1")
+    assert seen[2] == (3, "原文2 → 譯文2")
+
+
+def test_detect_comic_text_reuses_result_for_same_image(tmp_path, monkeypatch):
+    from c2t import vision_local
+    img = tmp_path / "p001.png"
+    img.write_bytes(_png_bytes())
+    calls = []
+
+    def fake_uncached(*_a, **_kw):
+        calls.append(1)
+        return {"boxes": [[10, 20, 300, 400]], "mask": Image.new("L", (64, 96), 0)}
+
+    vision_local.clear_detect_cache()
+    monkeypatch.setattr(vision_local, "_detect_comic_text_uncached", fake_uncached)
+    a = vision_local.detect_comic_text(img, tmp_path / "models")
+    a["boxes"][0][0] = 999  # 呼叫端修改不可污染快取
+    b = vision_local.detect_comic_text(img, tmp_path / "models")
+    assert len(calls) == 1
+    assert b["boxes"] == [[10, 20, 300, 400]]
+    vision_local.detect_comic_text(img, tmp_path / "models", reading="ltr")
+    assert len(calls) == 2
+    vision_local.clear_detect_cache()
+
+
+def test_is_degenerate_detects_runaway_repetition():
+    assert ocr.is_degenerate("おはよう", "早安") is False
+    assert ocr.is_degenerate("ドドドドドド", "轟轟轟轟轟轟") is False
+    assert ocr.is_degenerate("おはよう", "早安早安早安早安早安早安早安早安早安早安早安早安早安") is True
+    assert ocr.is_degenerate("おはよう", "") is True
+
+
+def _sakura_mock(reply_fn):
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            req = json.loads(self.rfile.read(length).decode("utf-8"))
+            text = req["messages"][-1]["content"].rsplit("：\n", 1)[1]
+            requests.append(text)
+            raw = json.dumps({"choices": [{"message": {"content": reply_fn(text)}}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    prov = {"id": "local", "type": "local_ocr", "base_url": f"http://127.0.0.1:{srv.server_address[1]}/v1",
+            "model": "sakura-1.5b", "key_env": ""}
+    return srv, prov, requests
+
+
+_SAKURA_BLOCKS = [
+    {"bbox": [10, 10, 100, 100], "text": "おはよう"},
+    {"bbox": [200, 10, 300, 100], "text": "元気？"},
+    {"bbox": [400, 10, 500, 100], "text": "うん"},
+]
+
+
+def test_sakura_translates_whole_page_in_one_request():
+    table = {"おはよう": "早安", "元気？": "還好嗎？", "うん": "嗯"}
+    srv, prov, requests = _sakura_mock(lambda t: "\n".join(table[x] for x in t.split("\n")))
+    try:
+        res = ocr._translate_blocks_line_by_line(prov, _SAKURA_BLOCKS, 1)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert len(requests) == 1
+    items = res["panels"][0]["items"]
+    assert [i["translation"] for i in items] == ["早安", "還好嗎？", "嗯"]
+    assert [i["bbox"] for i in items] == [b["bbox"] for b in _SAKURA_BLOCKS]
+
+
+def test_sakura_falls_back_per_box_and_flags_degenerate_output():
+    def reply(text):
+        if "\n" in text:
+            return "早安還好嗎？嗯"  # 行數對不上 → 退回逐框
+        if text == "うん":
+            return "嗯" * 40  # 退化輸出 → 保留原文並標記
+        return {"おはよう": "早安", "元気？": "還好嗎？"}[text]
+
+    srv, prov, requests = _sakura_mock(reply)
+    try:
+        res = ocr._translate_blocks_line_by_line(prov, _SAKURA_BLOCKS, 1)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    items = res["panels"][0]["items"]
+    assert [i["translation"] for i in items] == ["早安", "還好嗎？", "うん"]
+    assert items[2]["review"] is True and "review" not in items[0]
+    assert len(requests) == 1 + 2 + 2  # 1 次整頁 + 2 框各 1 次 + 退化框重試 2 次
+
+
+def test_glossary_parse_formats_and_match():
+    from c2t import glossary
+    text = "# 原文\t譯文\t備註\n花子\t花子\t女主角\n山田花子->山田花子 #全名\n無效行\nアキラ\t阿明\n"
+    entries = glossary.parse(text)
+    assert [e["src"] for e in entries] == ["花子", "山田花子", "アキラ"]
+    assert entries[1]["note"] == "全名"
+    hits = glossary.match(entries, ["山田花子さん、おはよう"])
+    assert [e["src"] for e in hits] == ["山田花子", "花子"]  # 長詞優先、沒出現的アキラ不送
+    assert glossary.parse(glossary.to_tsv(entries)) == entries
+
+
+def test_sakura_prompt_includes_only_matched_glossary():
+    seen = []
+    srv, prov, _ = _sakura_mock(lambda t: "\n".join("譯" for _ in t.split("\n")))
+    orig_chat = ocr.vlm.chat_text
+
+    def spy(p, sys_prompt, user_prompt, **kw):
+        seen.append(user_prompt)
+        return orig_chat(p, sys_prompt, user_prompt, **kw)
+
+    ocr.vlm.chat_text = spy
+    try:
+        terms = [{"src": "元気", "dst": "精神", "note": ""}, {"src": "アキラ", "dst": "阿明", "note": "男主角"}]
+        ocr._translate_blocks_line_by_line(prov, _SAKURA_BLOCKS, 1, glossary=terms)
+    finally:
+        ocr.vlm.chat_text = orig_chat
+        srv.shutdown()
+        srv.server_close()
+    assert len(seen) == 1
+    assert seen[0].startswith("根据以下术语表（可以为空）：\n元気->精神\n")
+    assert "アキラ" not in seen[0]
+
+
+def test_glossary_and_find_replace_api(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_mod, "WORKS", tmp_path / "works")
+    client = TestClient(app_mod.app, base_url="http://127.0.0.1")
+    headers = {"X-FE-Token": app_mod.fe.token}
+    wid = client.post("/api/works/import", headers=headers, json={
+        "source_path": str(_make_cbz(tmp_path / "g.cbz")), "title": "術語測試",
+    }).json()["work"]["id"]
+
+    r = client.post(f"/api/works/{wid}/glossary", headers=headers, json={"tsv": "アキラ\t阿明\t男主角\n"})
+    assert r.status_code == 200 and r.json()["count"] == 1
+    assert client.get(f"/api/works/{wid}/glossary").json()["entries"][0]["dst"] == "阿明"
+    assert "アキラ\t阿明\t男主角" in client.get(f"/api/works/{wid}/glossary.tsv").text
+    assert client.post(f"/api/works/{wid}/glossary", json={"tsv": "a\tb"}).status_code == 403  # 沒帶 Token
+    assert client.get("/api/works/nope/glossary").status_code == 404
+
+    for pno, tr in ((1, "阿亮你好"), (2, "阿亮！阿亮！")):
+        client.post(f"/api/works/{wid}/page/{pno}/ocr", headers=headers, json={"panels": [{"items": [
+            {"kind": "speech", "original": "アキラ", "translation": tr}]}]})
+    r = client.post(f"/api/works/{wid}/replace", headers=headers,
+                    json={"find": "阿亮", "replace": "阿明", "dry_run": True})
+    assert r.json()["total"] == 3 and [p["page"] for p in r.json()["pages"]] == [1, 2]
+    assert client.get(f"/api/works/{wid}/page/2/ocr").json()["panels"][0]["items"][0]["translation"] == "阿亮！阿亮！"
+    client.post(f"/api/works/{wid}/replace", headers=headers, json={"find": "阿亮", "replace": "阿明"})
+    assert client.get(f"/api/works/{wid}/page/2/ocr").json()["panels"][0]["items"][0]["translation"] == "阿明！阿明！"
+    assert client.post(f"/api/works/{wid}/replace", headers=headers, json={"find": ""}).status_code == 400
+
+
+def test_speakers_api_collects_used_names_and_glossary_characters(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_mod, "WORKS", tmp_path / "works")
+    client = TestClient(app_mod.app, base_url="http://127.0.0.1")
+    headers = {"X-FE-Token": app_mod.fe.token}
+    wid = client.post("/api/works/import", headers=headers, json={
+        "source_path": str(_make_cbz(tmp_path / "s.cbz")), "title": "說話者測試",
+    }).json()["work"]["id"]
+    client.post(f"/api/works/{wid}/page/1/ocr", headers=headers, json={"panels": [{"items": [
+        {"kind": "speech", "speaker": "小春", "translation": "早"},
+        {"kind": "speech", "speaker": "阿明", "translation": "嗨"},
+        {"kind": "speech", "speaker": "小春", "translation": "走吧"},
+    ]}]})
+    client.post(f"/api/works/{wid}/glossary", headers=headers,
+                json={"tsv": "アキラ\t阿明\t男主角\nユキ\t小雪\t配角\n学校\t學校\t地名\n"})
+    res = client.get(f"/api/works/{wid}/speakers").json()
+    assert res["speakers"] == ["小春", "阿明", "小雪"]
+    assert res["counts"] == {"小春": 2, "阿明": 1}
+
+
+def _lines_text(lines):
+    return ["".join(u[1] for u in line) for line in lines]
+
+
+def test_break_lines_accepts_per_line_limits():
+    ts = app_mod.typeset
+    units = ts.tokenize("一二三四五六七八九", vertical=True)
+    assert _lines_text(ts.break_lines(units, [2, 4, 3])) == ["一二", "三四五六", "七八九"]
+    assert _lines_text(ts.break_lines(units, 4)) == ["一二三四", "五六七八", "九"]
+
+
+def test_layout_text_stays_inside_region_and_avoids_single_char_line():
+    ts = app_mod.typeset
+    for region in (ts.TextRegion.rect(120, 300), ts.TextRegion.ellipse(160, 320)):
+        for text in ("所以不是營利性質，所以會費也是實收實付☆", "果然还是……", "是的♪雖然僭越，但由我來擔任主辦"):
+            lay = ts.layout_text(text, region, vertical=True, max_cell=80)
+            assert lay.fits and not lay.widow, (text, _lines_text(lay.lines))
+            assert "".join(_lines_text(lay.lines)) == ts.vertical_punct(text)
+            w, _h = ts.block_size(lay.lines, lay.cell, vertical=True)
+            assert w <= region.w + 0.5
+            for line, (_x, s, e) in zip(lay.lines, lay.slots):
+                assert ts._span(line) * lay.cell <= (e - s) + 0.5
+    # 同樣的方框，新的搜尋找出的字級不小於舊版線性縮小的結果（舊版 120×300、15 字約 28px）
+    cell, _lines = ts.fit_text_in_box("是的♪雖然僭越，但由我來擔任主辦", 124, 310, vertical=True, fill_ratio=0.97)
+    assert cell >= 30
+    # 一個字一行在整段只有兩個字以內時不算
+    assert not ts.has_widow([[["c", "嗯", 1.0]], [["c", "。", 1.0]]])
+    assert ts.has_widow(ts.break_lines(ts.tokenize("果然还是……", True), 3))
+
+
+def _bubble_page(tmp_path, ellipses, boxes, texts):
+    from PIL import ImageDraw
+    img = Image.new("RGB", (600, 600), (110, 110, 110))
+    d = ImageDraw.Draw(img)
+    for e in ellipses:
+        d.ellipse(e, fill=(255, 255, 255), outline=(0, 0, 0), width=4)
+    for e in ellipses:  # 雙泡泡：先畫外框再把內部補白，中間就只剩一條細腰
+        d.ellipse((e[0] + 4, e[1] + 4, e[2] - 4, e[3] - 4), fill=(255, 255, 255))
+    path = tmp_path / "clean.png"
+    img.save(path)
+    items = [{"kind": "speech", "original": "あ" * 8, "translation": t, "layout": {"bg": "none"},
+              "bbox": [b[1] / 0.6, b[0] / 0.6, b[3] / 0.6, b[2] / 0.6]} for b, t in zip(boxes, texts)]
+    return path, {"panels": [{"items": items}]}
+
+
+def test_render_uses_whole_bubble_on_clean_base_and_keeps_text_inside(tmp_path):
+    import numpy as np
+    ts = app_mod.typeset
+    ell = (150, 60, 450, 540)
+    path, doc = _bubble_page(tmp_path, [ell], [(260, 210, 340, 390)], ["這是一句比較長的翻譯台詞，要盡量放大"])
+    gray = np.asarray(Image.open(path).convert("L"))
+    bub = ts.find_bubble(gray, (260, 210, 340, 390))
+    assert bub is not None
+    region = ts.bubble_region(bub)
+    assert region.w > 200 and region.h > 400   # 比原本 80×180 的文字框大得多
+    small = ts.layout_text(doc["panels"][0]["items"][0]["translation"], ts.shape_region((260, 210, 340, 390), "none", 0.97))
+    big = ts.layout_text(doc["panels"][0]["items"][0]["translation"], region, max_cell=200)
+    assert big.cell > small.cell * 1.8
+    out = np.asarray(ts.render_page(path, doc, clean_base=True).convert("L")).astype(int)
+    changed = np.abs(out - gray) > 40
+    yy, xx = np.nonzero(changed)
+    assert len(xx) > 500
+    cx, cy, rx, ry = 300, 300, 150 - 4, 240 - 4
+    assert (((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2 <= 1.0).all()   # 字全部在泡泡內
+    # 背景不是白底（沒有被框住）時不往外找，退回原本的文字框
+    assert ts.find_bubble(gray, (10, 10, 60, 120)) is None
+
+
+def test_double_bubble_is_split_between_its_text_boxes(tmp_path):
+    import numpy as np
+    ts = app_mod.typeset
+    ells = [(260, 30, 540, 330), (120, 230, 400, 560)]
+    boxes = [(380, 80, 470, 250), (160, 350, 250, 520)]
+    path, doc = _bubble_page(tmp_path, ells, boxes, ["右上那一塊的台詞內容", "左下那一塊的台詞，比較長一點的內容"])
+    gray = np.asarray(Image.open(path).convert("L"))
+    bub = ts.find_bubble(gray, boxes[0])
+    assert bub is not None and ts.bubble_contains(bub, boxes[1])
+    parts = ts.split_bubble(bub, boxes)
+    a, b = (ts.bubble_region(p) for p in parts)
+    assert not (parts[0][0] & parts[1][0]).any()
+    assert a.ox > 250 and a.oy < 100 and b.ox < 200 and b.oy + b.h > 450
+    # 兩段字畫出來不重疊：各自的欄位都在自己那一塊裡
+    for reg, text in ((a, doc["panels"][0]["items"][0]["translation"]), (b, doc["panels"][0]["items"][1]["translation"])):
+        lay = ts.layout_text(text, reg, max_cell=200)
+        assert lay.fits and lay.cell > 25
+    ts.render_page(path, doc, clean_base=True)
+
+
+def test_book_auto_page_range_resumes_without_touching_manual_edits(tmp_path, monkeypatch):
+    wdir = tmp_path / "works"
+    mdir = tmp_path / "models"
+    meta = workspace.create_work(wdir, _make_cbz(tmp_path / "range.cbz"), title="範圍測試")
+    wid = meta["id"]
+    # 第 2 頁已手動修改過譯文，第 3 頁已經有成品圖
+    edited = {"scene": "", "panels": [{"slot": 1, "items": [{
+        "kind": "speech", "original": "原文2", "translation": "我手動改的", "bbox": [10, 10, 200, 200]}]}]}
+    workspace.save_page_ocr(wdir, wid, 2, edited)
+    ren3 = workspace.page_rendered_path(wdir, wid, 3)
+    ren3.parent.mkdir(parents=True, exist_ok=True)
+    ren3.write_bytes(b"old")
+    workspace.save_page_ocr(wdir, wid, 3, {"scene": "", "panels": [{"slot": 1, "items": [{
+        "kind": "speech", "original": "原文3", "translation": "譯文3", "bbox": [10, 10, 200, 200]}]}]})
+
+    ocr_calls, rendered = [], []
+
+    def fake_ocr_page(_prov, _img, pno, **kw):
+        ocr_calls.append(pno)
+        return {"scene": "", "panels": [{"slot": 1, "items": [{
+            "kind": "speech", "original": "原文%d" % pno, "translation": "譯文%d" % pno, "bbox": [100, 100, 300, 300]}]}]}
+
+    monkeypatch.setattr(app_mod.ocr, "ocr_page", fake_ocr_page)
+    monkeypatch.setattr(app_mod.vision_local, "models_status", lambda *_a, **_kw: {"ready": False})
+    monkeypatch.setattr(app_mod.typeset, "render_page",
+                        lambda _img, doc, **kw: rendered.append((kw["out_path"].name, doc["panels"][0]["items"][0]["translation"])))
+    monkeypatch.setattr(app_mod, "_cfg", lambda: {
+        "providers": [{"id": "ext", "type": "openai", "base_url": "https://example.invalid/v1", "model": "m"}],
+        "default_provider": "ext",
+    })
+
+    res = app_mod._book_auto_task(_FakeJob(), str(wdir), str(mdir), wid, start=2, end=3)
+    assert ocr_calls == []                                   # 第 1 頁不在範圍；第 2 頁沿用；第 3 頁略過
+    assert rendered == [("p002.png", "我手動改的")]
+    assert workspace.read_page_ocr(wdir, wid, 2)["panels"][0]["items"][0]["translation"] == "我手動改的"
+    assert res["summary"].startswith("第 2～3 頁")
+    rendered.clear()
+    app_mod._book_auto_task(_FakeJob(), str(wdir), str(mdir), wid, start=3, end=3, retypeset=True)
+    assert ocr_calls == [] and rendered == [("p003.png", "譯文3")]
+    app_mod._book_auto_task(_FakeJob(), str(wdir), str(mdir), wid, start=1, end=1)
+    assert ocr_calls == [1]
+    with pytest.raises(app_mod.JobError):
+        app_mod._book_auto_task(_FakeJob(), str(wdir), str(mdir), wid, start=50, end=60)

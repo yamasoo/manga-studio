@@ -77,6 +77,18 @@ python -m venv .venv
 
 ---
 
+## 未來構想（尚未實作）
+
+以下項目已經評估或實際測試過，目前只保留構想，程式碼裡還沒有實作：
+
+- **顯卡加速**：`requirements.txt` 預設安裝的 `onnxruntime` 只用 CPU，CTD、LaMa 和 manga-ocr 都在 CPU 上執行（實測 Ryzen 7 5700X 約 260 ms／對話框）。程式本身已會依 CUDA → DirectML → CPU 的順序挑選執行環境，所以只要把套件換成 `onnxruntime-directml` 或 `onnxruntime-gpu` 就能用上顯卡。
+- **manga-ocr 加速**：
+  - 已測試、證明不可行的作法：在 CPU 上整批推論反而慢了 2.5 倍；BERT 解碼器也無法用 Optimum 匯出 KV cache。
+  - 還可以嘗試的作法：改用 onnx-community 提供的 int8 量化版（編碼器 87 MB、解碼器 30 MB），但要先確認辨識準確度不會下降。
+- **分層 PSD 匯出**：把原圖、無字底圖、每個文字框分別存成一層，方便在 Photoshop 或 Krita 裡精修。這個功能不需要額外的模型。
+- **說話者辨識**：使用 [Magi v2](https://huggingface.co/ragavsachdeva/magiv2)（需要 PyTorch，模型只授權非商業用途）。試跑結果：用 CPU 每頁約 2–3 秒，第 6–10 頁有 19/33 個文字框能對上。不過它需要事先準備「角色圖鑑」才認得出角色，而且在 transformers 4.57 上，負責認角色的權重可能沒有正確載入。
+- **換用其他文字偵測模型**（例如 YOLO 系列）：這類模型只輸出文字框，擦字時仍需要 CTD 產生的遮罩。換之前應先在自己的作品上做 A/B 比較，看漏偵測率是否真的比較低。
+
 ## 資料目錄與隱私保護
 
 以下目錄與檔案已列於 `.gitignore`，不會進入版控：

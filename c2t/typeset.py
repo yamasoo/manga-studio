@@ -6,6 +6,7 @@
 - 原圖唯讀不動，嵌字成品輸出為獨立 PNG 或記憶體位元組。
 """
 import glob
+import itertools
 import math
 import os
 import re
@@ -317,8 +318,16 @@ def _soft_carry(line, limit):
     return []
 
 
+def _limit_at(limit, idx):
+    if isinstance(limit, (list, tuple)):
+        if not limit:
+            return 1
+        return max(1, int(limit[min(idx, len(limit) - 1)]))
+    return max(1, int(limit))
+
+
 def break_lines(units, limit):
-    limit = max(1, int(limit))
+    """依禁則斷行。limit 可為整數，或「每一行各自的字數上限」序列（最後一個值套用到其餘行）。"""
     lines, used = [[]], 0.0
     for unit in units:
         if unit[0] == "br":
@@ -326,13 +335,14 @@ def break_lines(units, limit):
             used = 0.0
             continue
         span = unit[2]
-        if used + span > limit and lines[-1]:
+        lim = _limit_at(limit, len(lines) - 1)
+        if used + span > lim and lines[-1]:
             head = unit[1][:1]
-            if head in NO_START and span <= 1.0 and used + span <= limit + 1.0:
+            if head in NO_START and span <= 1.0 and used + span <= lim + 1.0:
                 lines[-1].append(unit)
                 used += span
                 continue
-            carry = [] if head in NO_START else _soft_carry(lines[-1], limit)
+            carry = [] if head in NO_START else _soft_carry(lines[-1], lim)
             if carry:
                 del lines[-1][len(lines[-1]) - len(carry):]
             while len(lines[-1]) > 1 and lines[-1][-1][1][-1:] in NO_END:
@@ -354,53 +364,277 @@ def break_lines(units, limit):
     return [line for line in lines if line] or [[]]
 
 
+COL_GAP = 0.16   # 直排欄距（字級倍數）
+ROW_GAP = 0.24   # 橫排行距（字級倍數）
+LIGHT_CHARS = NO_START | NO_END | set("・♪♫☆★♡♥❤～~ー！？!? 　")
+
+
+def _unit_weight(unit):
+    """一個單位算幾個「實字」：標點、符號、刪節號不算，用來判斷是否只剩一個字一行。"""
+    kind, txt = unit[0], unit[1]
+    if kind == "br" or all(ch in LIGHT_CHARS for ch in txt):
+        return 0.0
+    if kind == "r" and len(txt) > 1:
+        return 2.0
+    return 0.5 if (len(txt) == 1 and ord(txt) < 0x2E80) else 1.0
+
+
+def has_widow(lines):
+    """是否有某一行只剩一個實字（例如「付☆」「了。」），整段本來就很短時不算。"""
+    if len(lines) < 2:
+        return False
+    weights = [sum(_unit_weight(u) for u in line) for line in lines]
+    if sum(weights) <= 2.0:
+        return False
+    return any(w <= 1.0 for w in weights)
+
+
+class TextRegion:
+    """可放字的範圍：一張布林遮罩（True＝可放字）與它在畫布上的左上角座標。"""
+
+    def __init__(self, mask, ox=0, oy=0):
+        import numpy as np
+        mask = np.asarray(mask, dtype=bool)
+        ys, xs = np.nonzero(mask)
+        if not len(xs):
+            mask = np.ones((max(1, mask.shape[0]), max(1, mask.shape[1])), dtype=bool)
+            ys, xs = np.nonzero(mask)
+        y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+        self.mask = mask[y0:y1, x0:x1]
+        self.ox, self.oy = float(ox + x0), float(oy + y0)
+        self.h, self.w = self.mask.shape
+        self.cx, self.cy = self._center()
+        self.area = float(self.mask.sum())
+        bad = (~self.mask).astype(np.int32)
+        # 累積「不能放字」的像素數，讓任一欄／列帶的檢查是 O(長度)
+        self._bad_x = np.concatenate([np.zeros((self.h, 1), np.int32), np.cumsum(bad, axis=1)], axis=1)
+        self._bad_y = np.concatenate([np.zeros((1, self.w), np.int32), np.cumsum(bad, axis=0)], axis=0)
+
+    def _center(self):
+        """排字中心：離邊界最遠的那一小塊（最大內切圓附近）的重心。
+        帶尾巴、被切開或連在一起的泡泡，都會落在主要那一塊的正中間。"""
+        import numpy as np
+        try:
+            import cv2
+        except ImportError:  # pragma: no cover
+            cv2 = None
+        if cv2 is None or self.mask.all():
+            return self.w / 2.0, self.h / 2.0
+        padded = np.pad(self.mask, 1).astype(np.uint8)
+        dist = cv2.distanceTransform(padded, cv2.DIST_L2, 5)[1:-1, 1:-1]
+        peak = float(dist.max())
+        _n, labels = cv2.connectedComponents((dist >= peak * 0.85).astype(np.uint8), connectivity=8)
+        py, px = np.unravel_index(int(dist.argmax()), dist.shape)
+        ys, xs = np.nonzero(labels == labels[py, px])
+        return float(xs.mean()) + 0.5, float(ys.mean()) + 0.5
+
+    @classmethod
+    def rect(cls, w, h, ox=0, oy=0):
+        import numpy as np
+        return cls(np.ones((max(1, int(round(h))), max(1, int(round(w)))), dtype=bool), ox, oy)
+
+    @classmethod
+    def ellipse(cls, w, h, ox=0, oy=0):
+        import numpy as np
+        w, h = max(1, int(round(w))), max(1, int(round(h)))
+        yy, xx = np.mgrid[0:h, 0:w]
+        nx = (xx + 0.5 - w / 2.0) / (w / 2.0)
+        ny = (yy + 0.5 - h / 2.0) / (h / 2.0)
+        return cls(nx * nx + ny * ny <= 1.0, ox, oy)
+
+    @staticmethod
+    def _run(ok, center):
+        """以 center 為中心、左右對稱的最長可用區段，回傳 (start, end)；各欄因此共用同一條中線，排起來整齊。"""
+        import numpy as np
+        c = int(round(center))
+        if c <= 0 or c >= len(ok) or not ok[c - 1] or not ok[c]:
+            return c, c
+        bad_after = np.nonzero(~ok[c:])[0]
+        bad_before = np.nonzero(~ok[:c][::-1])[0]
+        up = int(bad_after[0]) if len(bad_after) else len(ok) - c
+        down = int(bad_before[0]) if len(bad_before) else c
+        r = min(up, down)
+        return c - r, c + r
+
+    def slots(self, cell, n, vertical, strict=True):
+        """n 欄（直排）或 n 行（橫排）時，每一欄／行的位置與可用長度。
+        回傳 [(中心座標, 起點, 終點)]（區域內座標）；strict 時超出範圍回傳 None。"""
+        out = []
+        if vertical:
+            total = n * cell + (n - 1) * COL_GAP * cell
+            if strict and total > self.w + 0.5:
+                return None
+            right = self.cx + total / 2.0
+            for i in range(n):
+                x = right - cell / 2.0 - i * cell * (1.0 + COL_GAP)
+                a, b = int(math.floor(x - cell / 2.0)), int(math.ceil(x + cell / 2.0))
+                if a < 0 or b > self.w:
+                    if strict:
+                        return None
+                    a, b = max(0, min(a, self.w - 1)), max(1, min(b, self.w))
+                    a = min(a, b - 1)
+                ok = (self._bad_x[:, b] - self._bad_x[:, a]) == 0
+                s, e = self._run(ok, self.cy)
+                if not strict and e - s < cell:
+                    s, e = 0, self.h
+                out.append((x, s, e))
+        else:
+            total = n * cell + (n - 1) * ROW_GAP * cell
+            if strict and total > self.h + 0.5:
+                return None
+            top = self.cy - total / 2.0
+            for i in range(n):
+                y = top + cell / 2.0 + i * cell * (1.0 + ROW_GAP)
+                a, b = int(math.floor(y - cell / 2.0)), int(math.ceil(y + cell / 2.0))
+                if a < 0 or b > self.h:
+                    if strict:
+                        return None
+                    a, b = max(0, min(a, self.h - 1)), max(1, min(b, self.h))
+                    a = min(a, b - 1)
+                ok = (self._bad_y[b, :] - self._bad_y[a, :]) == 0
+                s, e = self._run(ok, self.cx)
+                if not strict and e - s < cell:
+                    s, e = 0, self.w
+                out.append((y, s, e))
+        return out
+
+
+class TextLayout:
+    def __init__(self, cell, lines, slots, region, vertical, fits=True):
+        self.cell, self.lines, self.slots = cell, lines, slots
+        self.region, self.vertical, self.fits = region, vertical, fits
+        self.widow = has_widow(lines)
+
+
+def _layouts_at(units, region, cell, vertical, total_span):
+    """固定字級下所有放得進去的排法（每種欄數取最平均的斷法）。"""
+    found = []
+    extent = region.w if vertical else region.h
+    gap = COL_GAP if vertical else ROW_GAP
+    n_max = max(1, int((extent + gap * cell) / (cell * (1.0 + gap)) + 1e-6))
+    for n in range(1, n_max + 1):
+        slots = region.slots(cell, n, vertical)
+        if slots is None:
+            continue
+        caps = [int((e - s) / cell + 1e-6) for _c, s, e in slots]
+        if min(caps) < 1 or sum(caps) + 1.0 < total_span:
+            continue
+        def fits(lines):
+            return len(lines) == n and all(_span(line) * cell <= (e - s) + 0.5 for line, (_c, s, e) in zip(lines, slots))
+
+        first = None
+        for k in range(max(1, int(math.ceil(total_span / n - 1e-6))), max(caps) + 1):
+            limits = [min(c, k) for c in caps]
+            lines = break_lines(units, limits)
+            if not fits(lines):
+                continue
+            lay = TextLayout(cell, lines, slots, region, vertical)
+            if lay.widow:
+                fixed = _fix_widow(units, lines, limits, fits)
+                if fixed is not None:
+                    lay = TextLayout(cell, fixed, slots, region, vertical)
+            if first is None:
+                first = lay
+                found.append(lay)
+            if not lay.widow:
+                if lay is not first:
+                    found.append(lay)
+                break
+        if found and n > found[0].lines.__len__() + 1:
+            break
+    return found
+
+
+def _fix_widow(units, lines, limits, fits):
+    """單字成行時，把前一行的上限減一（讓前一行多帶一個字下來），最多試三次。"""
+    limits = list(limits) + [limits[-1]] * max(0, len(lines) - len(limits))
+    for _ in range(3):
+        weights = [sum(_unit_weight(u) for u in line) for line in lines]
+        bad = next((i for i, w in enumerate(weights) if w <= 1.0 and i > 0), None)
+        if bad is None:
+            return lines
+        prev = int(_span(lines[bad - 1]))
+        if prev <= 2:
+            return None
+        limits[bad - 1] = min(limits[bad - 1], prev - 1)
+        lines = break_lines(units, limits)
+        if not fits(lines):
+            return None
+        if not has_widow(lines):
+            return lines
+    return None
+
+
+def _pick(layouts):
+    """同一字級下：先選沒有單字成行的，再選欄（行）數少的。"""
+    if not layouts:
+        return None
+    return min(layouts, key=lambda l: (l.widow, len(l.lines)))
+
+
+def _forced_layout(units, region, cell, vertical):
+    """字級已固定（例如使用者放大）而放不下時，仍給一個置中的排法，允許超出。"""
+    lines = None
+    for n in range(1, 200):
+        slots = region.slots(cell, n, vertical, strict=False)
+        caps = [max(1, int((e - s) / cell + 1e-6)) for _c, s, e in slots]
+        lines = break_lines(units, caps)
+        if len(lines) <= n:
+            slots = region.slots(cell, len(lines), vertical, strict=False)
+            return TextLayout(cell, lines, slots, region, vertical, fits=False)
+    return TextLayout(cell, lines, region.slots(cell, len(lines), vertical, strict=False), region, vertical, fits=False)
+
+
+def layout_text(text, region, vertical=True, scale=1.0, max_cell=88.0, min_cell=9.0):
+    """在 region 內找「放得下的最大字級」，並避免某一行只剩一個字。回傳 TextLayout。"""
+    units = tokenize(text, vertical=vertical)
+    if not units:
+        return TextLayout(14.0, [[]], [], region, vertical)
+    total = max(1.0, sum(u[2] for u in units if u[0] != "br"))
+    # 字的總面積不可能超過可用面積，用來估字級上限
+    upper = min(float(max_cell), math.sqrt(region.area / total), float(max(region.w, region.h)))
+    upper = max(upper, min_cell)
+    best, cell = None, upper
+    while cell >= min_cell - 1e-6:
+        lay = _pick(_layouts_at(units, region, cell, vertical, total))
+        if lay is not None:
+            if best is None:
+                best = lay
+                if not lay.widow:
+                    break
+            elif not lay.widow:
+                best = lay
+                break
+            if cell < best.cell * 0.85:
+                break
+        cell -= max(0.5, cell * 0.015)
+    if best is None:
+        best = _forced_layout(units, region, min_cell, vertical)
+    scale = float(scale or 1.0)
+    if abs(scale - 1.0) > 1e-3:
+        target = max(8.0, min(160.0, best.cell * scale))
+        lay = _pick(_layouts_at(units, region, target, vertical, total))
+        best = lay if lay is not None else _forced_layout(units, region, target, vertical)
+    return best
+
+
 def block_size(lines, cell, vertical=True):
     if vertical:
         cols = len(lines)
-        w = cols * cell + max(0, cols - 1) * 0.16 * cell
+        w = cols * cell + max(0, cols - 1) * COL_GAP * cell
         h = max((_span(l) for l in lines), default=1.0) * cell
         return w, h
     rows = len(lines)
     w = max((_span(l) for l in lines), default=1.0) * cell
-    h = rows * cell + max(0, rows - 1) * 0.24 * cell
+    h = rows * cell + max(0, rows - 1) * ROW_GAP * cell
     return w, h
 
 
-def fit_text_in_box(text, box_w, box_h, vertical=True, scale=1.0, fill_ratio=0.90):
+def fit_text_in_box(text, box_w, box_h, vertical=True, scale=1.0, fill_ratio=0.90, max_cell=72.0):
     """在指定寬高的方框內自動計算最適字級與斷行。回傳 (cell, lines)。"""
-    units = tokenize(text, vertical=vertical)
-    if not units:
-        return 14.0, [[]]
-    usable_w = max(12.0, box_w * float(fill_ratio))
-    usable_h = max(12.0, box_h * float(fill_ratio))
-    total_units = max(1.0, sum(u[2] for u in units if u[0] != "br"))
-
-    # 以面積估算起始字級，再逐步縮小直到完整塞進框內
-    approx = math.sqrt((usable_w * usable_h) / (total_units * 1.15))
-    max_cell = max(12.0, min(usable_w, usable_h, approx * 1.45, 72.0))
-    min_cell = 9.0
-
-    best = None
-    steps = 24
-    for s in range(steps + 1):
-        cell = max_cell - (max_cell - min_cell) * (s / steps)
-        limit = max(1, int((usable_h if vertical else usable_w) / max(cell, 1.0)))
-        lines = break_lines(units, limit)
-        tw, th = block_size(lines, cell, vertical=vertical)
-        if tw <= usable_w and th <= usable_h:
-            best = (cell, lines)
-            break
-    if best is None:
-        cell = min_cell
-        limit = max(1, int((usable_h if vertical else usable_w) / cell))
-        best = (cell, break_lines(units, limit))
-
-    final_cell = max(8.0, min(88.0, best[0] * float(scale or 1.0)))
-    if abs(scale - 1.0) > 1e-3:
-        limit = max(1, int((usable_h if vertical else usable_w) / final_cell))
-        lines = break_lines(units, limit)
-        return final_cell, lines
-    return final_cell, best[1]
+    region = TextRegion.rect(max(12.0, box_w * float(fill_ratio)), max(12.0, box_h * float(fill_ratio)))
+    lay = layout_text(text, region, vertical=vertical, scale=scale, max_cell=max_cell)
+    return lay.cell, lay.lines
 
 
 # ---- 底色取樣與擦字 ----------------------------------------------------------------------
@@ -489,24 +723,168 @@ def _draw_rotated_unit(canvas, text, cx, cy, font, fill, halo_color=None, halo_w
     _composite_clipped(canvas, rot, int(round(cx - mid)), int(round(cy - mid)))
 
 
-def draw_text_block(canvas, box_px, text, *, role="dialogue", vertical=True, scale=1.0,
-                    fg=(18, 18, 18), halo_color=None, halo_w=0, fill_ratio=0.90):
+def shape_region(box_px, bg_mode, fill_ratio=0.90):
+    """沒有偵測到對話框時的可放字範圍：橢圓底就用橢圓，其餘用外框乘上留白比例。"""
     x0, y0, x1, y1 = box_px
     bw, bh = max(1.0, x1 - x0), max(1.0, y1 - y0)
-    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
-    cell, lines = fit_text_in_box(text, bw, bh, vertical=vertical, scale=scale, fill_ratio=fill_ratio)
-    font = load_font(role, cell)
-    tw, th = block_size(lines, cell, vertical=vertical)
+    if bg_mode in ("ellipse", "white_ellipse", "bubble"):
+        # 橢圓底比外框略大（見 _draw_bg_shape），內縮一點留給邊線
+        grow = 1.08 if bg_mode != "bubble" else 1.0
+        k = 0.94 if bg_mode == "bubble" else 0.97
+        ew, eh = bw * grow * k, bh * grow * k
+        return TextRegion.ellipse(ew, eh, x0 + (bw - ew) / 2.0, y0 + (bh - eh) / 2.0)
+    uw, uh = max(12.0, bw * float(fill_ratio)), max(12.0, bh * float(fill_ratio))
+    return TextRegion.rect(uw, uh, x0 + (bw - uw) / 2.0, y0 + (bh - uh) / 2.0)
+
+
+def find_bubble(gray, box_px):
+    """在已擦字的底圖上找出這個文字框所在的白色對話框內部。
+
+    gray：整頁灰階 numpy 陣列。回傳 (遮罩, 左, 上)（遮罩為該頁局部範圍的布林陣列），
+    白底沒被框線圍住（例如字直接寫在背景上）或底色太深時回傳 None。
+    """
+    import numpy as np
+    try:
+        import cv2
+    except ImportError:  # pragma: no cover - requirements 已列 opencv
+        return None
+    ph, pw = gray.shape[:2]
+    x0, y0, x1, y1 = [int(v) for v in box_px]
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(pw, x1), min(ph, y1)
+    bw, bh = x1 - x0, y1 - y0
+    if bw < 8 or bh < 8:
+        return None
+    # 先在框附近找；泡泡比框大很多（或是連在一起的雙泡泡）碰到視窗邊時再放大視窗找一次
+    for grow in (0.9, 2.5):
+        pad = int(max(bw, bh) * grow) + 16
+        wx0, wy0, wx1, wy1 = max(0, x0 - pad), max(0, y0 - pad), min(pw, x1 + pad), min(ph, y1 + pad)
+        sub = gray[wy0:wy1, wx0:wx1]
+        inner = sub[y0 - wy0:y1 - wy0, x0 - wx0:x1 - wx0]
+        level = float(np.median(inner))
+        if level < 200:  # 深色或網點底：不是一般白色對話框
+            return None
+        bright = (sub >= max(150.0, level - 50.0)).astype(np.uint8)
+        n, labels = cv2.connectedComponents(bright, connectivity=4)
+        counts = np.bincount(labels[y0 - wy0:y1 - wy0, x0 - wx0:x1 - wx0].ravel(), minlength=n)
+        counts[0] = 0
+        lab = int(counts.argmax())
+        if counts[lab] < 0.6 * inner.size:
+            return None
+        comp = labels == lab
+        # 碰到視窗邊（但不是頁面邊）代表白底沒有被框線圍住
+        open_edge = (wy0 > 0 and comp[0].any()) or (wy1 < ph and comp[-1].any()) \
+            or (wx0 > 0 and comp[:, 0].any()) or (wx1 < pw and comp[:, -1].any())
+        if not open_edge:
+            break
+    else:
+        return None
+    # 太大的封閉白底多半是整格空白的分格而不是對話框，字會被搬離原位，不採用
+    if comp.sum() > 12 * bw * bh:
+        return None
+    # 補洞：沒擦乾淨的小點、愛心符號等
+    hn, hl = cv2.connectedComponents((~comp).astype(np.uint8), connectivity=4)
+    keep = np.ones(hn, dtype=bool)
+    keep[0] = False
+    keep[np.unique(np.concatenate([hl[0], hl[-1], hl[:, 0], hl[:, -1]]))] = False
+    comp |= keep[hl]
+    return comp, wx0, wy0
+
+
+def bubble_contains(bubble, box_px):
+    """文字框中心是否落在這個對話框裡。"""
+    comp, ox, oy = bubble
+    cx = int((box_px[0] + box_px[2]) / 2.0) - ox
+    cy = int((box_px[1] + box_px[3]) / 2.0) - oy
+    return 0 <= cy < comp.shape[0] and 0 <= cx < comp.shape[1] and bool(comp[cy, cx])
+
+
+def _split_by_lobes(comp, ox, oy, boxes):
+    """雙泡泡（中間有細腰）：把泡泡往內縮到斷成幾塊，每個框認領重疊最多的那一塊，再長回原本範圍。"""
+    import numpy as np
+    import cv2
+    dist = cv2.distanceTransform(comp.astype(np.uint8), cv2.DIST_L2, 5)
+    peak = float(dist.max())
+    if peak < 4:
+        return None
+    for frac in (0.35, 0.5, 0.6, 0.7, 0.8):
+        n, cores = cv2.connectedComponents((dist > peak * frac).astype(np.uint8), connectivity=8)
+        if n - 1 < len(boxes):
+            continue
+        overlap = np.zeros((len(boxes), n))
+        for i, (x0, y0, x1, y1) in enumerate(boxes):
+            sub = cores[max(0, int(y0) - oy):max(0, int(y1) - oy), max(0, int(x0) - ox):max(0, int(x1) - ox)]
+            overlap[i] = np.bincount(sub.ravel(), minlength=n)[:n]
+        overlap[:, 0] = 0
+        cand = [k for k in range(1, n) if overlap[:, k].max() > 0][:8]
+        if len(cand) < len(boxes):
+            continue
+        # 每個框各認領一塊、總重疊最大的分法
+        picks = max(itertools.permutations(cand, len(boxes)),
+                    key=lambda ks: (all(overlap[i, k] > 0 for i, k in enumerate(ks)), sum(overlap[i, k] for i, k in enumerate(ks))))
+        if not all(overlap[i, k] > 0 for i, k in enumerate(picks)):
+            continue
+        far = np.stack([cv2.distanceTransform((cores != k).astype(np.uint8), cv2.DIST_L2, 5) for k in picks])
+        owner = np.argmin(far, axis=0)
+        return [(comp & (owner == i), ox, oy) for i in range(len(boxes))]
+    return None
+
+
+def split_bubble(bubble, boxes):
+    """同一個對話框裡有好幾個文字框時切給各框，回傳與 boxes 同順序的 [(遮罩, 左, 上)]。
+    連在一起的雙泡泡依細腰切開；同一個圓泡泡裡的多段則依「離哪個框最近」分。"""
+    import numpy as np
+    comp, ox, oy = bubble
+    if len(boxes) <= 1:
+        return [bubble]
+    lobes = _split_by_lobes(comp, ox, oy, boxes)
+    if lobes is not None:
+        return lobes
+    yy, xx = np.mgrid[0:comp.shape[0], 0:comp.shape[1]]
+    xx = xx + ox + 0.5
+    yy = yy + oy + 0.5
+    scores = []
+    for x0, y0, x1, y1 in boxes:
+        dx = np.maximum(np.maximum(x0 - xx, 0), xx - x1)
+        dy = np.maximum(np.maximum(y0 - yy, 0), yy - y1)
+        dc = np.hypot(xx - (x0 + x1) / 2.0, yy - (y0 + y1) / 2.0)
+        scores.append(np.hypot(dx, dy) + 1e-3 * dc)  # 框重疊處以中心距離決定
+    owner = np.argmin(np.stack(scores), axis=0)
+    return [(comp & (owner == k), ox, oy) for k in range(len(boxes))]
+
+
+def bubble_region(bubble):
+    """對話框內部往內留邊（短邊的 5%，3～16px）後當作可放字範圍。"""
+    import numpy as np
+    import cv2
+    comp, ox, oy = bubble
+    ys, xs = np.nonzero(comp)
+    if not len(xs):
+        return None
+    short = min(int(ys.max() - ys.min()) + 1, int(xs.max() - xs.min()) + 1)
+    margin = int(min(16, max(3, round(0.05 * short))))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * margin + 1, 2 * margin + 1))
+    inner = cv2.erode(comp.astype(np.uint8), kernel, borderType=cv2.BORDER_CONSTANT, borderValue=0).astype(bool)
+    if not inner.any():
+        return None
+    return TextRegion(inner, ox, oy)
+
+
+def draw_text_block(canvas, box_px, text, *, role="dialogue", vertical=True, scale=1.0,
+                    fg=(18, 18, 18), halo_color=None, halo_w=0, fill_ratio=0.90,
+                    region=None, max_cell=88.0):
+    if region is None:
+        region = shape_region(box_px, "rect", fill_ratio)
+    lay = layout_text(text, region, vertical=vertical, scale=scale, max_cell=max_cell)
+    cell, lines = lay.cell, lay.lines
     draw = ImageDraw.Draw(canvas)
     fill = (*fg, 255)
     halo = (*halo_color, 255) if halo_color else None
+    ox, oy = region.ox, region.oy
 
     if vertical:
-        pitch = cell * 1.16
-        right = cx + tw / 2.0
-        for col, line in enumerate(lines):
-            x = right - cell / 2.0 - col * pitch
-            y = cy - (_span(line) * cell) / 2.0
+        for line, (sx, s, e) in zip(lines, lay.slots):
+            x = ox + sx
+            y = oy + (s + e) / 2.0 - (_span(line) * cell) / 2.0
             for kind, txt, span in line:
                 uy = y + span * cell / 2.0
                 if kind == "r":
@@ -524,15 +902,14 @@ def draw_text_block(canvas, box_px, text, *, role="dialogue", vertical=True, sca
                     draw.text((x, uy), txt, font=u_font, fill=fill, anchor="mm")
                 y += span * cell
     else:
-        top = cy - th / 2.0
-        for row, line in enumerate(lines):
+        for line, (sy, s, e) in zip(lines, lay.slots):
             txt = "".join(u[1] for u in line)
-            y = top + row * cell * 1.3 + cell / 2.0
+            x, y = ox + (s + e) / 2.0, oy + sy
             row_font = pick_font_for_text(role, cell, txt)
             if halo and halo_w > 0:
-                draw.text((cx, y), txt, font=row_font, fill=halo, anchor="mm", stroke_width=halo_w, stroke_fill=halo)
-            draw.text((cx, y), txt, font=row_font, fill=fill, anchor="mm")
-    return {"cell": round(cell, 1), "lines": len(lines)}
+                draw.text((x, y), txt, font=row_font, fill=halo, anchor="mm", stroke_width=halo_w, stroke_fill=halo)
+            draw.text((x, y), txt, font=row_font, fill=fill, anchor="mm")
+    return {"cell": round(cell, 1), "lines": len(lines), "fits": lay.fits, "widow": lay.widow}
 
 
 def iter_items(ocr_data):
@@ -545,6 +922,24 @@ def iter_items(ocr_data):
                 yield pi, ii, item
 
 
+def _wants_bubble(layout, kind, text):
+    """只有透明底（auto／none）、沒有旋轉的對白、心聲與旁白才往外找對話框。"""
+    raw_bg = str(layout.get("bg") or "").strip().lower()
+    return bool(text) and kind in ("speech", "thought", "narration") and raw_bg in ("", "auto", "none") \
+        and abs(float(layout.get("angle") or 0.0)) < 0.1
+
+
+def _max_cell_for(item, box_px, page_w):
+    """字級上限：以原文字數估出原稿字的大小，最多放大到 1.5 倍，避免短句在大泡泡裡變得過大。"""
+    x0, y0, x1, y1 = box_px
+    cap = max(24.0, float(page_w) * 0.07)
+    orig = "".join(ch for ch in str(item.get("original") or "") if not ch.isspace())
+    if orig:
+        est = math.sqrt(max(1.0, (x1 - x0) * (y1 - y0)) / (len(orig) * 1.1))
+        cap = min(cap, max(24.0, est * 1.5))
+    return cap
+
+
 def render_page(image_path, ocr_data, *, reading="rtl", out_path=None, clean_base=False):
     """將一頁 OCR 譯文依各 item 的 bbox 嵌字到圖片上。回傳 PIL Image（RGB）。"""
     with Image.open(image_path) as src:
@@ -554,6 +949,7 @@ def render_page(image_path, ocr_data, *, reading="rtl", out_path=None, clean_bas
     rgb_ref = base.convert("RGB")
     default_vert = str(reading or "rtl").lower() != "ltr"
 
+    entries = []
     for _pi, _ii, item in iter_items(ocr_data):
         bbox = item.get("bbox")
         if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
@@ -565,13 +961,38 @@ def render_page(image_path, ocr_data, *, reading="rtl", out_path=None, clean_bas
         text = str(item.get("translation") or "").strip()
         if not text and kind != "mask":
             continue
-
         y0 = int(round(bbox[0] * h / 1000.0))
         x0 = int(round(bbox[1] * w / 1000.0))
         y1 = int(round(bbox[2] * h / 1000.0))
         x1 = int(round(bbox[3] * w / 1000.0))
         if x1 - x0 < 8 or y1 - y0 < 8:
             continue
+        entries.append((item, layout, kind, text, (x0, y0, x1, y1)))
+
+    # 已擦字的底圖：找出每個框所在的對話框。同一個泡泡被偵測成好幾個框（常見於連在一起的雙泡泡）時，
+    # 每個像素分給最近的那個框，各自排在自己那一塊，不會互相重疊。
+    regions = {}
+    if clean_base:
+        import numpy as np
+        gray = np.asarray(rgb_ref.convert("L"))
+        done = set()
+        for idx, (item, layout, kind, text, box) in enumerate(entries):
+            if idx in done or not _wants_bubble(layout, kind, text):
+                continue
+            bub = find_bubble(gray, box)
+            if bub is None:
+                continue
+            group = [idx] + [j for j in range(len(entries))
+                             if j != idx and j not in done and bubble_contains(bub, entries[j][4])]
+            parts = split_bubble(bub, [entries[j][4] for j in group])
+            for j, part in zip(group, parts):
+                done.add(j)
+                # 同泡泡裡不能往外找的框（例如有底色、旋轉）只是佔位，照原本方式排
+                reg = bubble_region(part) if _wants_bubble(entries[j][1], entries[j][2], entries[j][3]) else None
+                if reg is not None:
+                    regions[j] = reg
+
+    for idx, (item, layout, kind, text, (x0, y0, x1, y1)) in enumerate(entries):
 
         raw_bg = str(layout.get("bg") or "").strip().lower()
         if raw_bg and raw_bg != "auto":
@@ -612,6 +1033,7 @@ def render_page(image_path, ocr_data, *, reading="rtl", out_path=None, clean_bas
             role = "narration" if kind == "narration" else ("sfx" if kind in ("sfx", "sign") else "dialogue")
         # 透明無底／描邊時底圖已乾淨，盡量貼外框放大字級；橢圓／對話框內則留一點安全邊距
         fill_ratio = 0.97 if bg_mode in ("none", "outline") else (0.92 if bg_mode in ("rect", "white_rect", "box") else 0.88)
+        max_cell = _max_cell_for(item, (x0, y0, x1, y1), w)
         if abs(angle) >= 0.1:
             bw, bh = x1 - x0, y1 - y0
             diag = int(math.ceil(math.hypot(bw, bh))) + 24
@@ -625,6 +1047,7 @@ def render_page(image_path, ocr_data, *, reading="rtl", out_path=None, clean_bas
                     layer, lbox, text,
                     role=role, vertical=vertical, scale=scale,
                     fg=fg_rgb, halo_color=halo_color, halo_w=halo_w, fill_ratio=fill_ratio,
+                    region=shape_region(lbox, bg_mode, fill_ratio), max_cell=max_cell,
                 )
             rotated = layer.rotate(-angle, resample=Image.Resampling.BICUBIC, expand=False)
             cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
@@ -632,10 +1055,15 @@ def render_page(image_path, ocr_data, *, reading="rtl", out_path=None, clean_bas
         else:
             _draw_bg_shape(ImageDraw.Draw(base), (x0, y0, x1, y1), bg_mode, bg_rgb)
             if text:
+                # 整個對話框當可放字範圍，字可以比原本的日文框大
+                region = regions.get(idx)
+                if region is None:
+                    region = shape_region((x0, y0, x1, y1), bg_mode, fill_ratio)
                 draw_text_block(
                     base, (x0, y0, x1, y1), text,
                     role=role, vertical=vertical, scale=scale,
                     fg=fg_rgb, halo_color=halo_color, halo_w=halo_w, fill_ratio=fill_ratio,
+                    region=region, max_cell=max_cell,
                 )
 
     result = base.convert("RGB")

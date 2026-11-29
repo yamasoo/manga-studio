@@ -19,6 +19,19 @@
 
   let jobPanel = null;
 
+  /* 說話者候選清單（全書已用過的名字＋術語表角色），給說話者輸入框的 <datalist> */
+  async function speakerDatalist(workId, ctx) {
+    const listId = "c2t-speakers";
+    const el = h("datalist", { id: listId });
+    try {
+      const res = await FE.api(`/api/works/${encodeURIComponent(workId)}/speakers`, { signal: ctx.signal });
+      el.replaceChildren(...(res.speakers || []).map((n) => h("option", { value: n })));
+    } catch (err) {
+      /* 候選清單只是輔助，失敗就留空 */
+    }
+    return el;
+  }
+
   async function startJob(path, body) {
     try {
       const job = await FE.api(path, { body });
@@ -143,6 +156,20 @@
       }
     };
 
+    const firstPno = pages.length ? pages[0].page : 1;
+    const lastPno = pages.length ? pages[pages.length - 1].page : 1;
+    const rangeFrom = h("input", { type: "number", min: firstPno, max: lastPno, value: String(firstPno), style: "width:80px" });
+    const rangeTo = h("input", { type: "number", min: firstPno, max: lastPno, value: String(lastPno), style: "width:80px" });
+    const rangeRetype = h("input", { type: "checkbox" });
+    const runRange = () => {
+      const start = Number(rangeFrom.value), end = Number(rangeTo.value);
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < firstPno || end > lastPno || start > end) {
+        FE.toast(`請輸入 ${firstPno}～${lastPno} 之間的頁碼，起始頁不可大於結束頁`, "warn");
+        return;
+      }
+      startJob("/api/task/book_auto", { work_id: workId, force: false, start, end, retypeset: rangeRetype.checked });
+    };
+
     ctx.view(h("div", { class: "stack c2t-page" },
       h("div", { class: "row", style: "flex-wrap:wrap" },
         h("div", { class: "stack c2t-tight grow" },
@@ -161,11 +188,19 @@
           type: "button",
           onclick: () => startJob("/api/task/ocr", { work_id: workId, force: false }),
         }, "全書一鍵辨識"),
+        h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/terms` }, "術語表／尋找取代"),
         h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/export` }, "匯出全書劇本"),
         h("a", { class: "btn btn-sm", href: `/api/works/${encodeURIComponent(workId)}/export/cbz`, download: "" }, "下載翻譯漫畫（.cbz）"),
         h("span", { class: "grow" }),
         h("button", { class: "btn btn-sm", type: "button", onclick: () => convertAll("tw", "繁體中文（台灣用語）") }, "全書轉繁中"),
         h("button", { class: "btn btn-sm", type: "button", onclick: () => convertAll("sc", "簡體中文") }, "全書轉簡中")),
+      h("section", { class: "card stack c2t-tight" },
+        h("div", { class: "row", style: "flex-wrap:wrap; align-items:center" },
+          h("span", {}, "⚡ 自動完成第"), rangeFrom, h("span", {}, "～"), rangeTo, h("span", {}, "頁"),
+          h("label", { class: "row c2t-small", style: "gap:4px; align-items:center" }, rangeRetype, "已有成品圖的頁也用現有譯文重新嵌字"),
+          h("button", { class: "btn btn-primary btn-sm", type: "button", onclick: runRange }, "開始")),
+        h("div", { class: "muted c2t-small" },
+          "分段續跑：已辨識的頁沿用現有譯文與框（含手動修改），已擦字的頁不再重擦，只補還沒做的步驟。")),
       h("section", { class: "card", style: "padding:0; overflow:auto" },
         h("table", { class: "c2t-table" },
           h("thead", {},
@@ -205,6 +240,85 @@
                     download: `${workId}_p${String(pno).padStart(3, "0")}.png`,
                   }, "下載 PNG"))));
           }))))));
+  };
+
+  /* ── 術語表與全書尋找取代 ── */
+  PAGES["work/:id/terms"] = async (ctx) => {
+    const workId = decodeURIComponent(ctx.params.id);
+    const base = `/api/works/${encodeURIComponent(workId)}`;
+    const [wData, gData] = await Promise.all([
+      FE.api(base, { signal: ctx.signal }),
+      FE.api(`${base}/glossary`, { signal: ctx.signal }),
+    ]);
+    const work = wData.work;
+    ctx.crumbs([
+      { label: "作品列表", href: "#/works" },
+      { label: work.title, href: `#/work/${encodeURIComponent(workId)}` },
+      { label: "術語表／尋找取代" },
+    ]);
+
+    const countEl = h("span", { class: "muted c2t-small" }, `目前 ${(gData.entries || []).length} 條`);
+    const tsvEl = h("textarea", {
+      rows: 14,
+      spellcheck: false,
+      style: "width:100%; font-family:monospace",
+      placeholder: "每行一條：原文<Tab>譯文<Tab>備註（也可貼 Sakura 格式：原文->譯文 #備註）",
+    }, gData.tsv || "");
+    const saveGlossary = async () => {
+      try {
+        const res = await FE.api(`${base}/glossary`, { body: { tsv: tsvEl.value }, signal: ctx.signal });
+        countEl.textContent = `目前 ${res.count} 條`;
+        FE.toast(`已儲存術語表（${res.count} 條），之後的辨識翻譯會自動套用`, "ok");
+      } catch (err) {
+        FE.fail(err);
+      }
+    };
+
+    const findEl = h("input", { type: "text", placeholder: "要找的文字", style: "flex:1; min-width:140px; width:auto" });
+    const replEl = h("input", { type: "text", placeholder: "取代成（可留空＝刪除）", style: "flex:1; min-width:140px; width:auto" });
+    const fieldEl = h("select", { style: "width:auto" },
+      h("option", { value: "translation" }, "譯文"),
+      h("option", { value: "original" }, "原文"),
+      h("option", { value: "speaker" }, "說話者"));
+    const resultEl = h("div", { class: "muted c2t-small" });
+    const runReplace = async (dry) => {
+      try {
+        const res = await FE.api(`${base}/replace`, {
+          body: { find: findEl.value, replace: replEl.value, field: fieldEl.value, dry_run: dry },
+          signal: ctx.signal,
+        });
+        const pagesTxt = (res.pages || []).map((p) => `第 ${p.page} 頁 ×${p.count}`).join("、") || "沒有找到";
+        let msg = `${dry ? "預覽" : "已取代"}：共 ${res.total} 處（${pagesTxt}）`;
+        if (!dry && (res.stale_rendered || []).length) {
+          msg += `。其中 ${res.stale_rendered.length} 頁已有成品圖，需重新嵌字或「全書一鍵完成（強制）」才會更新圖片`;
+        }
+        resultEl.textContent = msg;
+        if (!dry && res.total) FE.toast(`已取代 ${res.total} 處`, "ok");
+      } catch (err) {
+        FE.fail(err);
+      }
+    };
+
+    ctx.view(h("div", { class: "stack c2t-page" },
+      h("div", { class: "row" },
+        h("h1", { class: "c2t-title grow" }, "術語表／尋找取代"),
+        h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}` }, "← 回作品")),
+      h("section", { class: "card stack" },
+        h("div", { class: "row" },
+          h("b", { class: "grow" }, "作品術語表（人名、專有名詞的固定譯法）"),
+          countEl),
+        h("div", { class: "muted c2t-small" }, "翻譯時只會把本頁原文真的出現的詞條送給模型；SakuraLLM 會使用官方術語表格式。改完按儲存，已翻好的頁面不會自動重翻。"),
+        tsvEl,
+        h("div", { class: "row c2t-tight" },
+          h("button", { class: "btn btn-primary btn-sm", type: "button", onclick: saveGlossary }, "儲存術語表"),
+          h("a", { class: "btn btn-sm", href: `${base}/glossary.tsv`, download: "glossary.tsv" }, "下載 TSV"))),
+      h("section", { class: "card stack" },
+        h("b", {}, "全書尋找取代"),
+        h("div", { class: "row c2t-tight", style: "flex-wrap:wrap" },
+          fieldEl, findEl, h("span", {}, "→"), replEl,
+          h("button", { class: "btn btn-sm", type: "button", onclick: () => runReplace(true) }, "預覽"),
+          h("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => runReplace(false) }, "全部取代")),
+        resultEl)));
   };
 
   /* ── 左圖右文校對頁 ── */
@@ -293,15 +407,18 @@
             h("div", { class: "row c2t-tight" },
               h("select", { onchange: (e) => { item.kind = e.target.value; } },
                 KINDS.map(([k, lbl]) => h("option", { value: k, selected: item.kind === k }, lbl))),
-              h("input", { type: "text", value: item.speaker || "", placeholder: "說話者（旁白／狀聲詞留空）", style: "width:150px", oninput: (e) => { item.speaker = e.target.value; } }),
+              h("input", { type: "text", list: "c2t-speakers", value: item.speaker || "", placeholder: "說話者（旁白／狀聲詞留空）", style: "width:150px", oninput: (e) => { item.speaker = e.target.value; } }),
+              item.review ? h("span", { class: "c2t-small", style: "color:var(--danger, #c0392b)", title: "機器翻譯輸出異常，已保留原文，請人工校對" }, "⚠ 待校對") : null,
               h("span", { class: "grow" }),
               h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => { panel.items.splice(ii, 1); drawPanels(); } }, "刪除")),
             h("textarea", { rows: 2, placeholder: "原文（OCR）", oninput: (e) => { item.original = e.target.value; } }, item.original || ""),
-            h("textarea", { rows: 2, placeholder: "繁體中文翻譯", oninput: (e) => { item.translation = e.target.value; } }, item.translation || ""))))));
+            h("textarea", { rows: 2, placeholder: "繁體中文翻譯", oninput: (e) => { item.translation = e.target.value; delete item.review; } }, item.translation || ""))))));
     };
     drawPanels();
 
+    const speakerList = await speakerDatalist(workId, ctx);
     ctx.view(h("div", { class: "stack c2t-page" },
+      speakerList,
       h("div", { class: "row" },
         h("h1", { class: "c2t-title grow" }, `${work.title}（${doneSet.size}/${pages.length} 頁已辨識）`),
         h("button", { class: "btn btn-sm", type: "button", disabled: idx <= 0, onclick: () => FE.go(`#/work/${encodeURIComponent(workId)}/proof?page=${pages[idx - 1].page}`) }, "← 上一頁"),
@@ -477,10 +594,71 @@
       }
     };
 
+    /* 復原／重做：每次編輯後 400ms 存一份快照（連續打字或拖曳只算一步），最多 100 步，換頁即清空 */
+    const HISTORY_MAX = 100;
+    const snap = () => JSON.stringify(draft.panels || []);
+    const history = [snap()];
+    let histPos = 0;
+    let histTimer = null;
+    const undoBtn = h("button", { class: "btn btn-sm", type: "button", title: "復原（Ctrl+Z）", disabled: true, onclick: () => undo() }, "↶ 復原");
+    const redoBtn = h("button", { class: "btn btn-sm", type: "button", title: "重做（Ctrl+Shift+Z／Ctrl+Y）", disabled: true, onclick: () => redo() }, "↷ 重做");
+    const syncHistBtns = () => {
+      undoBtn.disabled = histPos <= 0 && !histTimer;
+      redoBtn.disabled = histPos >= history.length - 1;
+    };
+    const commitHistory = () => {
+      clearTimeout(histTimer);
+      histTimer = null;
+      const cur = snap();
+      if (cur !== history[histPos]) {
+        history.splice(histPos + 1);
+        history.push(cur);
+        if (history.length > HISTORY_MAX + 1) history.shift();
+        histPos = history.length - 1;
+      }
+      syncHistBtns();
+    };
+    const restoreHistory = (pos) => {
+      histPos = pos;
+      draft.panels = JSON.parse(history[histPos]);
+      const ids = flatItems().map((x) => x.id);
+      if (!ids.includes(selId)) selId = ids[0] || null;
+      FE.dirty.set(true);
+      drawOverlay();
+      drawList();
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(refreshPreview, 150);
+      syncHistBtns();
+    };
+    const undo = () => {
+      commitHistory();
+      if (histPos > 0) restoreHistory(histPos - 1);
+    };
+    const redo = () => {
+      commitHistory();
+      if (histPos < history.length - 1) restoreHistory(histPos + 1);
+    };
+    const onHistKey = (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "TEXTAREA" || tag === "INPUT") return; // 文字欄位保留瀏覽器原生的逐字復原
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) { e.preventDefault(); undo(); }
+      else if ((k === "z" && e.shiftKey) || k === "y") { e.preventDefault(); redo(); }
+    };
+    document.addEventListener("keydown", onHistKey);
+    ctx.signal.addEventListener("abort", () => {
+      document.removeEventListener("keydown", onHistKey);
+      clearTimeout(histTimer);
+    });
+
     const schedulePreview = () => {
       FE.dirty.set(true);
       clearTimeout(previewTimer);
       previewTimer = setTimeout(refreshPreview, 150);
+      clearTimeout(histTimer);
+      histTimer = setTimeout(commitHistory, 400);
+      syncHistBtns();
     };
 
     const startDrag = (ev, entry, mode) => {
@@ -698,7 +876,7 @@
         return;
       }
       const noBoxCount = items.filter((x) => !Array.isArray(x.item.bbox)).length;
-      listHost.replaceChildren(
+      listHost.replaceChildren(...[
         noBoxCount ? h("div", { class: "alert alert-warn c2t-small" },
           `本頁有 ${noBoxCount} 則台詞缺少座標（可能是舊版辨識）。可按「重新辨識（含座標）」自動偵測，或點下方「＋ 放上畫面」手動拖曳位置。`) : null,
         ...items.map((entry, idx) => {
@@ -729,6 +907,16 @@
                   schedulePreview();
                 },
               }, KINDS.map(([k, lbl]) => h("option", { value: k, selected: it.kind === k }, lbl))),
+              it.kind !== "mask" ? h("input", {
+                type: "text",
+                list: "c2t-speakers",
+                value: it.speaker || "",
+                placeholder: "說話者",
+                "aria-label": "說話者",
+                style: "width:110px",
+                onclick: (e) => e.stopPropagation(),
+                oninput: (e) => { it.speaker = e.target.value; FE.dirty.set(true); clearTimeout(histTimer); histTimer = setTimeout(commitHistory, 400); syncHistBtns(); },
+              }) : null,
               h("span", { class: "grow" }),
               h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "上移順序（往底層）", disabled: idx === 0, onclick: (e) => { e.stopPropagation(); moveItem(idx, -1); } }, "↑"),
               h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "下移順序（往頂層）", disabled: idx === items.length - 1, onclick: (e) => { e.stopPropagation(); moveItem(idx, 1); } }, "↓"),
@@ -763,7 +951,7 @@
               ? h("textarea", {
                   rows: 2,
                   placeholder: "譯文（修改後即時更新預覽）",
-                  oninput: (e) => { it.translation = e.target.value; schedulePreview(); },
+                  oninput: (e) => { it.translation = e.target.value; delete it.review; schedulePreview(); },
                 }, it.translation || "")
               : h("div", { class: "muted c2t-small" }, "純白遮罩框（遮蓋原圖殘字用；用 ↑↓ 可調到文字框下方）"),
             hasBox ? h("div", { class: "row c2t-tight", style: "flex-wrap:wrap" },
@@ -844,7 +1032,8 @@
                   type: "checkbox", checked: !!lay.skip,
                   onchange: (e) => { ensureLayout(it).skip = e.target.checked; drawOverlay(); schedulePreview(); },
                 }), "略過不貼")) : null);
-        }));
+        }),
+      ].filter(Boolean));
     };
 
     const saveTypeset = async () => {
@@ -885,7 +1074,9 @@
       h("option", { value: "clean_only", disabled: !hasClean }, hasClean ? "只看 LaMa 無痕擦字底圖" : "只看無痕底圖（未產生）"),
       h("option", { value: "orig_only" }, "對照原圖"));
 
+    const speakerList = await speakerDatalist(workId, ctx);
     ctx.view(h("div", { class: "stack c2t-page" },
+      speakerList,
       h("div", { class: "row" },
         h("h1", { class: "c2t-title grow" }, `嵌字改圖：${work.title}`),
         h("button", { class: "btn btn-sm", type: "button", disabled: idx <= 0, onclick: () => FE.go(`#/work/${encodeURIComponent(workId)}/typeset?page=${pages[idx - 1].page}`) }, "← 上一頁"),
@@ -895,6 +1086,8 @@
         h("button", { class: "btn btn-sm c2t-btn-step", type: "button", onclick: () => startJob("/api/task/ocr", { work_id: workId, page: pageNo, force: true }) }, "1. 辨識本頁"),
         h("button", { class: "btn btn-sm c2t-btn-step", type: "button", onclick: () => startJob("/api/task/clean", { work_id: workId, page: pageNo, force: true, align_ocr: true }) }, "2. 本頁無痕擦字"),
         h("button", { class: "btn btn-primary btn-sm", type: "button", onclick: saveTypeset }, "3. 儲存本頁嵌字"),
+        undoBtn,
+        redoBtn,
         h("button", { class: "btn btn-sm", type: "button", onclick: () => addCustomItem("mask") }, "＋ 純白遮罩框"),
         h("button", { class: "btn btn-sm", type: "button", onclick: () => addCustomItem("speech") }, "＋ 文字框"),
         h("button", { class: "btn btn-sm", type: "button", onclick: () => convertPage("tw", "繁體中文") }, "轉繁中"),
