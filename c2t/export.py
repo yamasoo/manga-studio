@@ -2,6 +2,7 @@
 import json
 import zipfile
 from io import BytesIO
+from pathlib import Path
 
 from . import typeset
 
@@ -127,3 +128,85 @@ def to_cbz_bytes(meta, page_pairs):
                 data = img_path.read_bytes()
             zf.writestr("p%03d.png" % int(pno), data)
     return buf.getvalue()
+
+
+BOOK_FORMATS = {"cbz": "application/vnd.comicbook+zip", "zip": "application/zip", "pdf": "application/pdf"}
+MISSING_MODES = ("original", "skip", "render")
+
+
+def book_page_sources(page_entries, missing="original"):
+    """決定整本匯出每頁用哪張圖。page_entries：[{"page", "rendered", "original", "base", "is_clean", "ocr"}]。
+
+    有成品圖（rendered/）就用成品圖；沒有時依 missing：original＝放原圖、skip＝略過該頁、
+    render＝當場用現有譯文嵌字（沒有譯文就放原圖）。回傳 [(page, kind, path_or_None, entry)]，
+    kind 為 "rendered"／"original"／"render"。"""
+    if missing not in MISSING_MODES:
+        raise ValueError("未知的缺頁處理方式：%s" % missing)
+    out = []
+    for e in page_entries:
+        rendered = e.get("rendered")
+        if rendered and Path(rendered).is_file():
+            out.append((int(e["page"]), "rendered", Path(rendered), e))
+        elif missing == "skip":
+            continue
+        elif missing == "render" and _has_boxes(e.get("ocr") or {}):
+            out.append((int(e["page"]), "render", None, e))
+        else:
+            out.append((int(e["page"]), "original", Path(e["original"]), e))
+    return out
+
+
+def _has_boxes(ocr_data):
+    return any(
+        isinstance(it.get("bbox"), (list, tuple)) and len(it["bbox"]) == 4 and not (it.get("layout") or {}).get("skip")
+        for _pi, _ii, it in typeset.iter_items(ocr_data)
+    )
+
+
+def _page_bytes(kind, path, entry, reading):
+    if kind == "render":
+        return typeset.render_page_png_bytes(Path(entry["base"]), entry["ocr"], reading=reading,
+                                             clean_base=bool(entry.get("is_clean"))), ".png"
+    return Path(path).read_bytes(), Path(path).suffix.lower() or ".png"
+
+
+def write_book(meta, sources, out_path, fmt="cbz", on_page=None, should_stop=None):
+    """把 book_page_sources() 的結果寫成 .cbz／.zip／.pdf。回傳寫入頁數。"""
+    if fmt not in BOOK_FORMATS:
+        raise ValueError("不支援的格式：%s" % fmt)
+    if not sources:
+        raise ValueError("沒有可匯出的頁面")
+    reading = meta.get("reading", "rtl")
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_name(out_path.name + ".part")
+    if tmp.exists():
+        tmp.unlink()
+    try:
+        if fmt in ("cbz", "zip"):
+            # 圖片本身已壓縮，不再壓一次（快很多、檔案幾乎一樣大）
+            with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_STORED) as zf:
+                for idx, (pno, kind, path, entry) in enumerate(sources, 1):
+                    if should_stop and should_stop():
+                        raise InterruptedError("已取消")
+                    data, ext = _page_bytes(kind, path, entry, reading)
+                    zf.writestr("p%03d%s" % (pno, ext), data)
+                    if on_page:
+                        on_page(idx, len(sources), pno)
+        else:
+            from PIL import Image
+            for idx, (pno, kind, path, entry) in enumerate(sources, 1):
+                if should_stop and should_stop():
+                    raise InterruptedError("已取消")
+                data, _ext = _page_bytes(kind, path, entry, reading)
+                with Image.open(BytesIO(data)) as im:
+                    rgb = im.convert("RGB")
+                    # 一頁一頁附加進 PDF，整本不必同時放在記憶體裡
+                    rgb.save(tmp, "PDF", resolution=150.0, quality=90, append=idx > 1)
+                if on_page:
+                    on_page(idx, len(sources), pno)
+        tmp.replace(out_path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+    return len(sources)

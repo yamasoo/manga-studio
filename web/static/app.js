@@ -42,6 +42,51 @@
     }
   }
 
+  const workSummary = (workId, work) => ({
+    id: workId, title: work.title,
+    page_count: (work.pages || []).length,
+    rendered_done: (work.rendered_done_pages || []).length,
+  });
+
+  /* 整本匯出（CBZ／ZIP／PDF）：背景任務打包完成後自動下載 */
+  function exportBookDialog(w) {
+    const total = w.page_count || 0;
+    const done = w.rendered_done || 0;
+    const fmtSel = h("select", {},
+      h("option", { value: "cbz" }, "CBZ（漫畫閱讀器用，內容同 ZIP）"),
+      h("option", { value: "zip" }, "ZIP（一般壓縮檔，裡面是每頁圖片）"),
+      h("option", { value: "pdf" }, "PDF（每頁一張，檔案較大、打包較慢）"));
+    const missSel = h("select", {},
+      h("option", { value: "original" }, "放原圖（日文版），頁數保持完整"),
+      h("option", { value: "skip" }, "略過，只匯出已翻譯的頁"),
+      h("option", { value: "render" }, "有譯文的頁當場嵌字，其餘放原圖（較慢）"));
+    FE.modal({
+      title: `匯出整本：${w.title}`,
+      body: (close) => h("div", { class: "stack" },
+        h("div", { class: "muted c2t-small" },
+          `共 ${total} 頁，其中 ${done} 頁已有成品圖（嵌好字的圖）。已出圖的頁一律用成品圖。`),
+        h("label", { class: "field" }, "格式", fmtSel),
+        h("label", { class: "field" }, `還沒出圖的 ${Math.max(0, total - done)} 頁`, missSel),
+        h("div", { class: "row" },
+          h("span", { class: "grow" }),
+          h("button", { class: "btn btn-sm", type: "button", onclick: () => close() }, "取消"),
+          h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: () => {
+            close();
+            startJob("/api/task/export_book", { work_id: w.id, format: fmtSel.value, missing: missSel.value });
+          } }, "開始匯出"))),
+    });
+  }
+
+  /* 任務結果帶 download（例如整本匯出）就自動下載 */
+  function maybeDownload(job) {
+    const url = job && job.status === "done" && job.result && job.result.download;
+    if (!url) return;
+    const a = h("a", { href: url, download: "", style: "display:none" });
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
+
   /* ── 作品列表（首頁） ── */
   PAGES.home = () => FE.go("#/works");
 
@@ -60,7 +105,8 @@
               h("div", { class: "muted c2t-small" },
                 `${w.page_count} 頁（已辨識 ${w.ocr_done} 頁／已出圖 ${w.rendered_done || 0} 頁）｜ ${w.source_lang} → ${w.target_lang} ｜ ${w.reading === "ltr" ? "左翻" : "右翻"}`)),
             h("a", { class: "btn btn-sm btn-primary", href: `#/work/${encodeURIComponent(w.id)}` }, "開啟作品"),
-            h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(w.id)}/export` }, "匯出劇本"))))
+            h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(w.id)}/export` }, "匯出劇本"),
+            h("button", { class: "btn btn-sm", type: "button", onclick: () => exportBookDialog(w) }, "匯出整本"))))
         : h("section", { class: "card stack" },
             h("p", { class: "muted" }, "還沒有匯入任何漫畫。支援 .cbz、.zip、.pdf 或圖片資料夾。"),
             h("div", { class: "row" }, h("a", { class: "btn btn-primary", href: "#/import" }, "匯入第一部漫畫")))));
@@ -191,7 +237,7 @@
         h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/terms` }, "術語表／尋找取代／說話者"),
         h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/cast` }, "角色圖鑑（自動說話者）"),
         h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/export` }, "匯出全書劇本"),
-        h("a", { class: "btn btn-sm", href: `/api/works/${encodeURIComponent(workId)}/export/cbz`, download: "" }, "下載翻譯漫畫（.cbz）"),
+        h("button", { class: "btn btn-sm", type: "button", onclick: () => exportBookDialog(workSummary(workId, work)) }, "匯出整本漫畫（CBZ／ZIP／PDF）"),
         h("span", { class: "grow" }),
         h("button", { class: "btn btn-sm", type: "button", onclick: () => convertAll("tw", "繁體中文（台灣用語）") }, "全書轉繁中"),
         h("button", { class: "btn btn-sm", type: "button", onclick: () => convertAll("sc", "簡體中文") }, "全書轉簡中")),
@@ -718,7 +764,7 @@
         h("div", { class: "row" },
           fmtSel,
           dlLink,
-          h("a", { class: "btn btn-sm", href: `/api/works/${encodeURIComponent(workId)}/export/cbz`, download: "" }, "下載翻譯漫畫（.cbz）"),
+          h("button", { class: "btn btn-sm", type: "button", onclick: () => exportBookDialog(workSummary(workId, work)) }, "匯出整本漫畫（CBZ／ZIP／PDF）"),
           h("button", { class: "btn btn-sm", type: "button", onclick: async () => {
             await navigator.clipboard.writeText(preview.value);
             FE.toast("已複製到剪貼簿", "ok");
@@ -1759,6 +1805,7 @@
           else sh.badge("panel", job.status === "done" ? "ok" : job.status === "error" ? "err" : "warn");
         },
         onend: (job) => {
+          maybeDownload(job);
           if (job && job.status === "done") FE.route();
         },
       });
