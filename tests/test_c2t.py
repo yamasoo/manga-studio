@@ -1061,3 +1061,14 @@ def test_export_whole_book_cbz_zip_pdf_with_missing_page_modes(tmp_path, monkeyp
     ren.unlink()
     with pytest.raises(app_mod.JobError):
         app_mod._export_book_task(_FakeJob(), wdir, wid, "cbz", "skip")
+
+
+def test_bootstrap_check_only_runs_without_installing():
+    import subprocess
+    root = Path(__file__).resolve().parents[1]
+    out = subprocess.run([sys.executable, str(root / "tools" / "bootstrap.py"), "--skip-install", "--check"],
+                         capture_output=True, text=True, encoding="utf-8", cwd=str(root))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "檢查完成" in out.stdout
+    bat = (root / "start.bat").read_bytes()
+    assert b"\r\n" in bat and b"tools\\bootstrap.py" in bat

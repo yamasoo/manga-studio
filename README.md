@@ -47,23 +47,35 @@ LaMa (ONNX) 局部高解析無痕擦原字 → 產生無字底圖 (clean/pNNN.pn
 
 ## 快速開始
 
-### 1. 建立環境並安裝相依套件
+### 1. 下載專案並啟動（Windows）
 ```powershell
 git clone <your-repo-url> manga-studio
-cd manga-studio
+```
+進入資料夾後**雙擊 `start.bat`**，它會自動完成以下步驟，再開啟瀏覽器（預設 http://127.0.0.1:8010/）：
+
+1. 找 Python 3.10 以上的版本（優先挑 3.12）。找不到時會告訴你怎麼安裝：在命令提示字元執行 `winget install -e --id Python.Python.3.12`，或到 python.org 下載並勾選「Add python.exe to PATH」。
+2. 在專案裡建立專用的 `.venv`，不會動到電腦上其他 Python 環境。
+3. 第一次安裝 `requirements.txt` 的套件（約 300 MB，需要幾分鐘）。之後每次啟動只做檢查，已經裝好就直接略過；`requirements.txt` 更新或有套件壞掉時才會補裝。
+4. 啟動工作台。
+
+常用參數（在命令提示字元執行 `start.bat 參數`）：
+
+| 參數 | 用途 |
+|---|---|
+| `--with-pdf` | 一併安裝 PDF 匯入支援（pypdfium2），之後的啟動也會保留 |
+| `--port 8020` | 換一個埠 |
+| `--no-open` | 不自動開瀏覽器 |
+| `--reinstall` | 重新安裝一次相依套件 |
+| `--skip-install` | 不檢查套件（離線時使用） |
+| `--check` | 只檢查環境，不啟動 |
+
+macOS／Linux 改執行 `./start.sh`，參數相同。
+
+### 2. 手動安裝（進階）
+不想用 `start.bat` 時：
+```powershell
 python -m venv .venv
 .venv\Scripts\pip install -r requirements.txt
-
-# 選配：若需直接匯入 PDF 漫畫
-.venv\Scripts\pip install pypdfium2
-```
-
-### 2. 啟動工作台
-```powershell
-# Windows 雙擊或執行：
-.\start.bat
-
-# 或直接以 Python 啟動（預設 http://127.0.0.1:8010/）：
 .venv\Scripts\python.exe run.py
 ```
 
