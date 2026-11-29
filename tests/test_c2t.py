@@ -3,6 +3,7 @@ import json
 import sys
 import re
 import threading
+import io
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
@@ -950,6 +951,13 @@ def test_cast_api_detect_label_and_apply_speakers(tmp_path, monkeypatch):
     changed, _flagged, pages = app_mod._cast_autofill(wdir, wid, [2])
     assert changed >= 1 and [p["page"] for p in pages] == [2]
 
+    # 評估工具：拿已填的說話者當答案，跑得完、輸出表格
+    import subprocess
+    out = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / "tools" / "cast_eval.py"), str(root)],
+                         capture_output=True, text=True, encoding="utf-8")
+    assert out.returncode == 0, out.stderr
+    assert "| full | average+同頁 | normal |" in out.stdout
+
 
 def test_magi_env_install_steps_and_status(tmp_path, monkeypatch):
     from c2t import magi_env
@@ -1009,3 +1017,47 @@ def test_cast_average_linkage_resists_chaining_and_respects_cannot_link():
     got = cast.cluster(big, cast.threshold_for(big, "normal"))
     assert time.perf_counter() - t0 < 10
     assert 25 <= len(set(got)) <= 40
+
+
+def test_export_whole_book_cbz_zip_pdf_with_missing_page_modes(tmp_path, monkeypatch):
+    from PIL import Image
+    monkeypatch.setattr(app_mod, "WORKS", tmp_path / "works")
+    client = TestClient(app_mod.app, base_url="http://127.0.0.1")
+    headers = {"X-FE-Token": app_mod.fe.token}
+    wid = client.post("/api/works/import", headers=headers, json={
+        "source_path": str(_make_cbz(tmp_path / "book.cbz")), "title": "整本：測試/1",
+    }).json()["work"]["id"]
+    wdir = str(tmp_path / "works")
+    # 只有第 2 頁有成品圖（用紅色好辨認）
+    ren = workspace.page_rendered_path(wdir, wid, 2)
+    ren.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (200, 200), (255, 0, 0)).save(ren)
+
+    res = app_mod._export_book_task(_FakeJob(), wdir, wid, "cbz", "original")
+    assert "成品圖 1 頁" in res["text"] and "原圖 2 頁" in res["text"]
+    r = client.get(res["download"])
+    assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
+    with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+        assert zf.namelist() == ["p001.png", "p002.png", "p003.png"]
+        assert Image.open(io.BytesIO(zf.read("p002.png"))).getpixel((5, 5)) == (255, 0, 0)
+
+    res = app_mod._export_book_task(_FakeJob(), wdir, wid, "zip", "skip")
+    with zipfile.ZipFile(io.BytesIO(client.get(res["download"]).content)) as zf:
+        assert zf.namelist() == ["p002.png"]
+    assert "略過 2 頁" in res["text"]
+
+    res = app_mod._export_book_task(_FakeJob(), wdir, wid, "pdf", "original")
+    pdf = client.get(res["download"]).content
+    import re
+    assert pdf.startswith(b"%PDF") and re.findall(rb"/Count (\d+)", pdf)[-1] == b"3"   # 逐頁附加，最後的頁面樹有 3 頁
+
+    # API：格式檢查、未匯出過的格式回 404
+    assert client.post("/api/task/export_book", headers=headers, json={"work_id": wid, "format": "rar"}).status_code == 400
+    assert client.get(f"/api/works/{wid}/export/book/file?format=pdf").status_code == 200
+    import shutil
+    shutil.rmtree(workspace.work_dir(wdir, wid) / "exports")
+    assert client.get(f"/api/works/{wid}/export/book/file?format=cbz").status_code == 404
+    # 全部略過又沒成品圖 → 明確錯誤
+    ren.unlink()
+    with pytest.raises(app_mod.JobError):
+        app_mod._export_book_task(_FakeJob(), wdir, wid, "cbz", "skip")

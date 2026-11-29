@@ -735,6 +735,91 @@ def api_export_cbz(work_id: str, use_clean: bool = True):
     )
 
 
+def _book_entries(wdir, work_id):
+    meta, pages = workspace.all_pages_ocr(wdir, work_id)
+    entries = []
+    for p in pages:
+        pno = int(p["page"])
+        base, is_clean = workspace.page_base_image_path(wdir, work_id, pno, use_clean=True)
+        entries.append({
+            "page": pno, "ocr": p, "base": str(base), "is_clean": is_clean,
+            "original": str(workspace.page_image_path(wdir, work_id, pno)),
+            "rendered": str(workspace.page_rendered_path(wdir, work_id, pno)),
+        })
+    return meta, entries
+
+
+def _export_name(meta, work_id, fmt):
+    title = str(meta.get("title") or work_id)
+    safe = "".join("_" if ch in '\\/:*?"<>|' or ord(ch) < 32 else ch for ch in title).strip(" .") or work_id
+    return "%s_翻譯.%s" % (safe[:80], fmt)
+
+
+def _export_book_task(job, wdir, work_id, fmt, missing):
+    try:
+        meta, entries = _book_entries(wdir, work_id)
+        sources = export.book_page_sources(entries, missing)
+    except (workspace.WorkspaceError, ValueError) as err:
+        raise JobError(str(err))
+    if not sources:
+        raise JobError("沒有可匯出的頁面（還沒有任何成品圖，請改選「沒有成品圖的頁：放原圖」）")
+    counts = {k: sum(1 for s in sources if s[1] == k) for k in ("rendered", "original", "render")}
+    out = workspace.work_dir(wdir, work_id) / "exports" / ("book.%s" % fmt)
+    job.set(progress=(0, len(sources)), note="打包 %d 頁…" % len(sources))
+    try:
+        export.write_book(meta, sources, out, fmt,
+                          on_page=lambda i, n, pno: job.set(progress=(i, n), note="第 %d 頁（%d/%d）" % (pno, i, n)),
+                          should_stop=lambda: job.stopping)
+    except InterruptedError:
+        job.checkpoint()
+        raise JobError("已取消")
+    except (ValueError, OSError, typeset.TypesetError) as err:
+        raise JobError("匯出失敗：%s" % err)
+    parts = ["成品圖 %d 頁" % counts["rendered"]]
+    if counts["original"]:
+        parts.append("原圖 %d 頁" % counts["original"])
+    if counts["render"]:
+        parts.append("當場嵌字 %d 頁" % counts["render"])
+    skipped = len(entries) - len(sources)
+    if skipped:
+        parts.append("略過 %d 頁" % skipped)
+    size_mb = out.stat().st_size / 1048576
+    return {
+        "text": "已匯出 %s（%s，%.1f MB），開始下載。" % (fmt.upper(), "、".join(parts), size_mb),
+        "download": "/api/works/%s/export/book/file?format=%s" % (work_id, fmt),
+        "work_id": work_id,
+    }
+
+
+@app.post("/api/task/export_book")
+def api_start_export_book(body: dict = Body(...)):
+    """整本匯出：{"work_id", "format": cbz|zip|pdf, "missing": original|skip|render}。"""
+    work_id = str(body.get("work_id") or "").strip()
+    fmt = str(body.get("format") or "cbz").lower()
+    missing = str(body.get("missing") or "original")
+    if not work_id:
+        raise ApiError(400, "缺少 work_id", "bad_request")
+    if fmt not in export.BOOK_FORMATS:
+        raise ApiError(400, "不支援的格式：%s" % fmt, "bad_request")
+    if missing not in export.MISSING_MODES:
+        raise ApiError(400, "未知的缺頁處理方式：%s" % missing, "bad_request")
+    _work_root(work_id)
+    return runner.start(_export_book_task, str(works_dir()), work_id, fmt, missing,
+                        kind="export_book", title="匯出整本（%s）：%s" % (fmt.upper(), work_id)).summary()
+
+
+@app.get("/api/works/{work_id}/export/book/file")
+def api_export_book_file(work_id: str, fmt: str = Query("cbz", alias="format")):
+    fmt = fmt.lower()
+    if fmt not in export.BOOK_FORMATS:
+        raise ApiError(400, "不支援的格式：%s" % fmt, "bad_request")
+    path = _work_root(work_id) / "exports" / ("book.%s" % fmt)
+    if not path.is_file():
+        raise ApiError(404, "還沒有匯出過這個格式", "not_found")
+    meta = workspace.read_work(works_dir(), work_id)
+    return FileResponse(path, media_type=export.BOOK_FORMATS[fmt], filename=_export_name(meta, work_id, fmt))
+
+
 # ---- 本機視覺引擎：CTD 漫畫文字偵測 ＋ LaMa 無痕擦字 -------------------------------------
 
 @app.get("/api/vision/models")
