@@ -984,3 +984,28 @@ def test_settings_accepts_magi_section(tmp_path):
     target.write_text('{"magi": {"python": "", "threads": 4}}', encoding="utf-8")
     saved = settings.save({"magi": {"python": "py.exe"}}, path=target)
     assert saved["magi"] == {"python": "py.exe", "threads": 4}
+
+
+def test_cast_average_linkage_resists_chaining_and_respects_cannot_link():
+    import time
+    import numpy as np
+    from c2t import cast
+    # 一串漸變的臉：相鄰很像、頭尾很不像 → 不該全部併成一組
+    t = np.linspace(0, np.pi / 2, 30)
+    chain = np.stack([np.cos(t), np.sin(t)] + [np.zeros_like(t)] * 6, axis=1).astype(np.float32)
+    labels = cast.cluster(chain, 0.9)
+    assert len(set(labels)) > 2
+    # 兩張幾乎一樣的臉，但同頁不同人 → 不能同組
+    a = np.array([[1, 0, 0], [0.999, 0.04, 0], [0, 1, 0]], dtype=np.float32)
+    a /= np.linalg.norm(a, axis=1, keepdims=True)
+    assert len(set(cast.cluster(a, 0.8))) == 2
+    assert len(set(cast.cluster(a, 0.8, np.array([[0, 1]])))) == 3
+    data = {"pages": {"1": {"page_clusters": [0, 1]}, "2": {"page_clusters": [0, 0]}}}
+    assert cast.cannot_link(["1:0", "1:1", "2:0", "2:1"], data).tolist() == [[0, 1]]
+    # 整本書規模（約 1500 張臉）要在幾秒內分完
+    rng = np.random.default_rng(0)
+    big = _fake_faces(rng, [c / np.linalg.norm(c) for c in rng.normal(0, 1, (30, 64))], 50, noise=0.04)
+    t0 = time.perf_counter()
+    got = cast.cluster(big, cast.threshold_for(big, "normal"))
+    assert time.perf_counter() - t0 < 10
+    assert 25 <= len(set(got)) <= 40

@@ -431,11 +431,9 @@ def _cast_autofill(wdir, work_id, pnos, overwrite=False, dry=False, strictness=N
     root = workspace.work_dir(wdir, work_id)
     strictness = strictness or cast.load_prefs(root).get("strictness") or "normal"
     data = cast.load_detections(root)
-    keys, mat = cast.load_embeddings(root, data)
+    keys, mat, groups, thr = cast.group_faces(root, data, strictness)
     if not keys:
         return 0, 0, []
-    thr = cast.STRICTNESS.get(strictness, cast.DEFAULT_THRESHOLD)
-    groups = cast.build_groups(keys, mat, cast.cluster(mat, thr), cast.load_labels(root), thr)
     if not any(g["name"] and g["name"] != cast.SKIP for g in groups):
         return 0, 0, []
     names = cast.assign_names(keys, mat, groups, thr)
@@ -521,10 +519,7 @@ def api_start_magi_detect(body: dict = Body(...)):
 def _cast_state(work_id, strictness="normal"):
     root = _work_root(work_id)
     data = cast.load_detections(root)
-    keys, mat = cast.load_embeddings(root, data)
-    labels = cast.load_labels(root)
-    thr = cast.STRICTNESS.get(strictness, cast.DEFAULT_THRESHOLD)
-    groups = cast.build_groups(keys, mat, cast.cluster(mat, thr), labels, thr) if keys else []
+    keys, mat, groups, thr = cast.group_faces(root, data, strictness)
     return root, data, keys, mat, groups, thr
 
 

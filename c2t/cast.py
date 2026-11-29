@@ -18,7 +18,10 @@ from . import speaker_match, typeset
 
 SKIP = "__skip__"
 DEFAULT_THRESHOLD = 0.72
-STRICTNESS = {"strict": 0.80, "normal": DEFAULT_THRESHOLD, "loose": 0.64}
+STRICTNESS = {"strict": 0.80, "normal": DEFAULT_THRESHOLD, "loose": 0.64}   # 門檻下限
+QUANTILE = {"strict": 0.97, "normal": 0.94, "loose": 0.90}                   # 依本書相似度分佈自動拉高
+EMBED_KIND = "both"
+FULL_WEIGHT = 0.7   # 合併特徵時整框特徵的權重（頭部為 1）
 
 
 def magi_dir(work_root):
@@ -80,27 +83,76 @@ def save_prefs(work_root, prefs):
     (d / "prefs.json").write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
 
 
-def load_embeddings(work_root, data=None):
-    """回傳 (keys, 矩陣)：keys 為 "頁:角色索引"，矩陣每列一張臉（已 L2 正規化）。"""
+def _page_vectors(work_root, pkey, n, kind):
+    d = magi_dir(work_root)
+    full_p, head_p = d / ("emb_p%03d.npy" % int(pkey)), d / ("head_p%03d.npy" % int(pkey))
+    if kind == "full" or not head_p.is_file():
+        return np.load(full_p)[:n] if full_p.is_file() else None
+    head = np.load(head_p)[:n]
+    if kind == "head" or not full_p.is_file():
+        return head
+    full = np.load(full_p)[:n]
+    m = min(len(head), len(full))
+    return np.concatenate([head[:m], full[:m] * FULL_WEIGHT], axis=1)
+
+
+def load_embeddings(work_root, data=None, kind=None):
+    """回傳 (keys, 矩陣)：keys 為 "頁:角色索引"，矩陣每列一張臉（已 L2 正規化）。
+
+    kind："head"＝只用頭部裁切的特徵、"full"＝整個角色框、"both"（預設）＝兩者合併；舊資料沒有頭部特徵就用整框。"""
     data = data or load_detections(work_root)
+    kind = kind or EMBED_KIND
     keys, rows = [], []
     for pkey in sorted(data["pages"], key=int):
-        p = magi_dir(work_root) / ("emb_p%03d.npy" % int(pkey))
-        if not p.is_file():
-            continue
-        emb = np.load(p)
         n = len(data["pages"][pkey].get("characters") or [])
+        emb = _page_vectors(work_root, pkey, n, kind)
+        if emb is None:
+            continue
         for ci in range(min(n, len(emb))):
             keys.append("%s:%d" % (int(pkey), ci))
             rows.append(emb[ci])
     if not rows:
         return [], np.zeros((0, 1), dtype=np.float32)
+    dims = {len(r) for r in rows}
+    if len(dims) > 1:   # 有些頁有頭部特徵、有些沒有：退回整框
+        return load_embeddings(work_root, data, "full") if kind != "full" else ([], np.zeros((0, 1), dtype=np.float32))
     mat = np.asarray(rows, dtype=np.float32)
     mat /= np.maximum(np.linalg.norm(mat, axis=1, keepdims=True), 1e-6)
     return keys, mat
 
 
-def cluster(mat, threshold=DEFAULT_THRESHOLD, passes=3):
+def cannot_link(keys, data):
+    """同一頁、Magi 判定為不同人的兩張臉不能分在同一組：回傳 (i, j) 索引陣列。"""
+    by_page = {}
+    for idx, k in enumerate(keys):
+        p, c = k.split(":")
+        by_page.setdefault(p, []).append((idx, int(c)))
+    pairs = []
+    for p, lst in by_page.items():
+        pc = (data["pages"].get(p) or {}).get("page_clusters") or []
+        for x in range(len(lst)):
+            for y in range(x + 1, len(lst)):
+                (i, ci), (j, cj) = lst[x], lst[y]
+                if ci < len(pc) and cj < len(pc) and pc[ci] == pc[cj]:
+                    continue
+                pairs.append((i, j))
+    return np.asarray(pairs, dtype=int).reshape(-1, 2)
+
+
+def threshold_for(mat, strictness="normal"):
+    """門檻＝固定下限與「這本書所有臉兩兩相似度的高分位」取大者：畫風越統一（整體越像）門檻自動越高。"""
+    base = STRICTNESS.get(strictness, DEFAULT_THRESHOLD)
+    n = len(mat)
+    if n < 20:
+        return base
+    rng = np.random.default_rng(0)
+    idx = rng.choice(n, size=min(n, 1500), replace=False)
+    sims = mat[idx] @ mat[idx].T
+    tri = sims[np.triu_indices(len(idx), 1)]
+    return float(max(base, np.quantile(tri, QUANTILE.get(strictness, 0.9))))
+
+
+def _cluster_leader(mat, threshold=DEFAULT_THRESHOLD, passes=3):
     """依餘弦相似度分組：先逐一歸到最像的組（不夠像就開新組），再重算中心重新分配幾輪，
     最後把中心夠像的組合併。回傳每張臉的組別編號（0 起算，依組大小由大到小排）。"""
     n = len(mat)
@@ -164,6 +216,74 @@ def cluster(mat, threshold=DEFAULT_THRESHOLD, passes=3):
     return rank[labels]
 
 
+def _rank_labels(labels):
+    labels = np.asarray(labels, dtype=int)
+    if not len(labels):
+        return labels
+    uniq, inv = np.unique(labels, return_inverse=True)
+    sizes = np.bincount(inv)
+    order = np.argsort(-sizes, kind="stable")
+    rank = np.empty_like(order)
+    rank[order] = np.arange(len(order))
+    return rank[inv]
+
+
+def cluster(mat, threshold=DEFAULT_THRESHOLD, cannot=None, method="average"):
+    """依餘弦相似度分組（平均連結階層式分群）：兩組「所有成員兩兩相似度的平均」≥ 門檻才合併，
+    不會像以中心點逐一吸收那樣越滾越大。cannot＝不能同組的 (i, j)（同頁不同人）。
+    回傳每張臉的組別編號（0 起算，依組大小由大到小排）。"""
+    n = len(mat)
+    if n == 0:
+        return np.zeros(0, dtype=int)
+    if method == "leader":
+        return _cluster_leader(mat, threshold)
+    S = (mat @ mat.T).astype(np.float64)
+    if cannot is not None and len(cannot):
+        S[cannot[:, 0], cannot[:, 1]] = -1.0
+        S[cannot[:, 1], cannot[:, 0]] = -1.0
+    np.fill_diagonal(S, -np.inf)
+    size = np.ones(n)
+    active = np.ones(n, dtype=bool)
+    parent = np.arange(n)
+    chain = []
+    # 最近鄰鏈（NN-chain）：平均連結可約化，總成本約 O(n²)
+    while True:
+        if not chain:
+            rest = np.flatnonzero(active)
+            if len(rest) < 2:
+                break
+            chain = [int(rest[0])]
+        a = chain[-1]
+        row = np.where(active, S[a], -np.inf)
+        row[a] = -np.inf
+        b = int(row.argmax())
+        if row[b] < threshold:
+            active[a] = False        # 再也不會和任何組合併
+            chain.pop()
+            continue
+        if len(chain) >= 2 and row[chain[-2]] >= row[b]:
+            b = chain[-2]
+            chain.pop()
+            chain.pop()
+            na, nb = size[a], size[b]
+            merged = (na * S[a] + nb * S[b]) / (na + nb)
+            S[a], S[:, a] = merged, merged
+            S[a, a] = -np.inf
+            S[b], S[:, b] = -np.inf, -np.inf
+            size[a] = na + nb
+            active[b] = False
+            parent[b] = a
+        else:
+            chain.append(b)
+    root = np.arange(n)
+    for i in range(n):
+        r = i
+        while parent[r] != r:
+            r = parent[r]
+        root[i] = r
+    return _rank_labels(root)
+
+
 def build_groups(keys, mat, labels, user_labels, threshold=DEFAULT_THRESHOLD):
     """整理成畫面用的分組：每組的成員、名字（成員中多數的命名）、中心向量。
     同名的組會合併成一組；使用者標成「略過」的組 name 為 SKIP。"""
@@ -195,6 +315,18 @@ def build_groups(keys, mat, labels, user_labels, threshold=DEFAULT_THRESHOLD):
         g["pages"] = sorted({int(k.split(":")[0]) for k in g["keys"]})
     final.sort(key=lambda g: (g["name"] in ("", SKIP), -len(g["members"])))
     return final
+
+
+def group_faces(work_root, data=None, strictness="normal", labels=None):
+    """讀特徵、決定門檻、分組並套上使用者命名。回傳 (keys, mat, groups, threshold)。"""
+    data = data or load_detections(work_root)
+    keys, mat = load_embeddings(work_root, data)
+    if not keys:
+        return keys, mat, [], STRICTNESS.get(strictness, DEFAULT_THRESHOLD)
+    thr = threshold_for(mat, strictness)
+    labels = load_labels(work_root) if labels is None else labels
+    groups = build_groups(keys, mat, cluster(mat, thr, cannot_link(keys, data)), labels, thr)
+    return keys, mat, groups, thr
 
 
 def assign_names(keys, mat, groups, threshold=DEFAULT_THRESHOLD):
