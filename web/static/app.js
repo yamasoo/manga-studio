@@ -294,10 +294,11 @@
               h("select", { onchange: (e) => { item.kind = e.target.value; } },
                 KINDS.map(([k, lbl]) => h("option", { value: k, selected: item.kind === k }, lbl))),
               h("input", { type: "text", value: item.speaker || "", placeholder: "說話者（旁白／狀聲詞留空）", style: "width:150px", oninput: (e) => { item.speaker = e.target.value; } }),
+              item.review ? h("span", { class: "c2t-small", style: "color:var(--danger, #c0392b)", title: "機器翻譯輸出異常，已保留原文，請人工校對" }, "⚠ 待校對") : null,
               h("span", { class: "grow" }),
               h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => { panel.items.splice(ii, 1); drawPanels(); } }, "刪除")),
             h("textarea", { rows: 2, placeholder: "原文（OCR）", oninput: (e) => { item.original = e.target.value; } }, item.original || ""),
-            h("textarea", { rows: 2, placeholder: "繁體中文翻譯", oninput: (e) => { item.translation = e.target.value; } }, item.translation || ""))))));
+            h("textarea", { rows: 2, placeholder: "繁體中文翻譯", oninput: (e) => { item.translation = e.target.value; delete item.review; } }, item.translation || ""))))));
     };
     drawPanels();
 
@@ -763,7 +764,7 @@
               ? h("textarea", {
                   rows: 2,
                   placeholder: "譯文（修改後即時更新預覽）",
-                  oninput: (e) => { it.translation = e.target.value; schedulePreview(); },
+                  oninput: (e) => { it.translation = e.target.value; delete it.review; schedulePreview(); },
                 }, it.translation || "")
               : h("div", { class: "muted c2t-small" }, "純白遮罩框（遮蓋原圖殘字用；用 ↑↓ 可調到文字框下方）"),
             hasBox ? h("div", { class: "row c2t-tight", style: "flex-wrap:wrap" },

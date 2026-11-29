@@ -535,3 +535,77 @@ def test_detect_comic_text_reuses_result_for_same_image(tmp_path, monkeypatch):
     vision_local.detect_comic_text(img, tmp_path / "models", reading="ltr")
     assert len(calls) == 2
     vision_local.clear_detect_cache()
+
+
+def test_is_degenerate_detects_runaway_repetition():
+    assert ocr.is_degenerate("おはよう", "早安") is False
+    assert ocr.is_degenerate("ドドドドドド", "轟轟轟轟轟轟") is False
+    assert ocr.is_degenerate("おはよう", "早安早安早安早安早安早安早安早安早安早安早安早安早安") is True
+    assert ocr.is_degenerate("おはよう", "") is True
+
+
+def _sakura_mock(reply_fn):
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            req = json.loads(self.rfile.read(length).decode("utf-8"))
+            text = req["messages"][-1]["content"].split("：\n", 1)[1]
+            requests.append(text)
+            raw = json.dumps({"choices": [{"message": {"content": reply_fn(text)}}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    prov = {"id": "local", "type": "local_ocr", "base_url": f"http://127.0.0.1:{srv.server_address[1]}/v1",
+            "model": "sakura-1.5b", "key_env": ""}
+    return srv, prov, requests
+
+
+_SAKURA_BLOCKS = [
+    {"bbox": [10, 10, 100, 100], "text": "おはよう"},
+    {"bbox": [200, 10, 300, 100], "text": "元気？"},
+    {"bbox": [400, 10, 500, 100], "text": "うん"},
+]
+
+
+def test_sakura_translates_whole_page_in_one_request():
+    table = {"おはよう": "早安", "元気？": "還好嗎？", "うん": "嗯"}
+    srv, prov, requests = _sakura_mock(lambda t: "\n".join(table[x] for x in t.split("\n")))
+    try:
+        res = ocr._translate_blocks_line_by_line(prov, _SAKURA_BLOCKS, 1)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert len(requests) == 1
+    items = res["panels"][0]["items"]
+    assert [i["translation"] for i in items] == ["早安", "還好嗎？", "嗯"]
+    assert [i["bbox"] for i in items] == [b["bbox"] for b in _SAKURA_BLOCKS]
+
+
+def test_sakura_falls_back_per_box_and_flags_degenerate_output():
+    def reply(text):
+        if "\n" in text:
+            return "早安還好嗎？嗯"  # 行數對不上 → 退回逐框
+        if text == "うん":
+            return "嗯" * 40  # 退化輸出 → 保留原文並標記
+        return {"おはよう": "早安", "元気？": "還好嗎？"}[text]
+
+    srv, prov, requests = _sakura_mock(reply)
+    try:
+        res = ocr._translate_blocks_line_by_line(prov, _SAKURA_BLOCKS, 1)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    items = res["panels"][0]["items"]
+    assert [i["translation"] for i in items] == ["早安", "還好嗎？", "うん"]
+    assert items[2]["review"] is True and "review" not in items[0]
+    assert len(requests) == 1 + 2 + 2  # 1 次整頁 + 2 框各 1 次 + 退化框重試 2 次

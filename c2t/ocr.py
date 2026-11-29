@@ -1,4 +1,5 @@
 """漫畫單頁 OCR ＋ 翻譯 ＋ 劇本結構抽取（支援本機 CTD+manga-ocr+llama.cpp 與 VLM）。"""
+import re
 from pathlib import Path
 
 from . import vision_local, vlm
@@ -208,6 +209,8 @@ def normalize_page_result(raw, page_no):
             layout = _norm_layout(it.get("layout"))
             if layout:
                 entry["layout"] = layout
+            if it.get("review") is True:
+                entry["review"] = True  # 機器翻譯失敗、需人工校對
             items_out.append(entry)
         panels_out.append({
             "slot": slot,
@@ -253,24 +256,99 @@ LOCAL_TRANSLATE_SYSTEM = """你是專業的漫畫編輯、日漫／美漫閱讀�
 SAKURA_SYSTEM = "你是一个轻小说翻译模型，可以流畅通顺地以日本轻小说的风格将日文翻译成繁体中文，并联系上下文正确使用人称代词，不擅自添加原文中没有的代词。只输出译文，不要加任何解释。"
 
 
+SAKURA_BATCH_LINES = 20
+
+
+def _max_repeat(text):
+    """回傳字串中最長的「同一小段連續重複」次數（例如「啊啊啊啊」→ 4）。"""
+    best = 1
+    for m in re.finditer(r"(.{1,8}?)\1+", text or "", flags=re.S):
+        unit = m.group(1)
+        if unit:
+            best = max(best, len(m.group(0)) // len(unit))
+    return best
+
+
+def is_degenerate(source, output, threshold=12):
+    """小模型常見的退化輸出：同一小段重複遠超過原文（例如「。。。。」或同一句跑十幾次）。"""
+    out = str(output or "")
+    if not out.strip():
+        return True
+    src_rep = _max_repeat(source)
+    out_rep = _max_repeat(out)
+    if out_rep >= max(threshold, src_rep * 2 + 4):
+        return True
+    # 輸出長度暴增（原文 1 行，譯文卻是原文 8 倍以上且超過 200 字）
+    src_len = len(str(source or ""))
+    return src_len > 0 and len(out) > max(200, src_len * 8)
+
+
+def _sakura_translate_one(prov, text, *, target_lang, root=None, should_stop=None, attempts=2):
+    prompt = "将下面的日文文本翻译成%s：\n%s" % (target_lang or "繁體中文", text)
+    for _ in range(max(1, attempts)):
+        tr = vlm.chat_text(prov, SAKURA_SYSTEM, prompt, root=root, should_stop=should_stop, force_json=False).strip()
+        if not is_degenerate(text, tr):
+            return tr, False
+    return text, True
+
+
+def _sakura_translate_batch(prov, texts, *, target_lang, root=None, should_stop=None):
+    """多行一次送出；行數對不上或輸出退化就回傳 None，由呼叫端退回逐框。"""
+    joined = "\n".join(texts)
+    prompt = "将下面的日文文本翻译成%s：\n%s" % (target_lang or "繁體中文", joined)
+    tr = vlm.chat_text(prov, SAKURA_SYSTEM, prompt, root=root, should_stop=should_stop, force_json=False)
+    lines = [ln.strip() for ln in str(tr or "").strip().split("\n") if ln.strip()]
+    if len(lines) != len(texts):
+        return None
+    if any(is_degenerate(src, out) for src, out in zip(texts, lines)):
+        return None
+    return lines
+
+
 def _translate_blocks_line_by_line(prov, blocks, page_no, *, target_lang="繁體中文（台灣用語）", root=None, should_stop=None):
-    """SakuraLLM 等輕量翻譯模型專用逐框翻譯：保留 100% 原始 bbox，不依賴複雜 JSON 輸出。"""
-    items = []
+    """SakuraLLM 等輕量翻譯模型專用翻譯：保留 100% 原始 bbox，不依賴複雜 JSON 輸出。
+
+    同一頁的台詞每 SAKURA_BATCH_LINES 行合併成一次請求（讓模型看得到前後句、也少很多往返），
+    回傳行數對不上或出現重複退化時，自動退回逐框翻譯；逐框仍退化則保留原文並標記待校對。
+    """
+    entries = []
     for blk in blocks:
+        orig = " ".join(str(blk.get("text") or "").split())
+        if orig:
+            entries.append((orig, blk.get("bbox")))
+
+    translations = [None] * len(entries)
+    review = [False] * len(entries)
+    for start in range(0, len(entries), SAKURA_BATCH_LINES):
         if should_stop and should_stop():
             raise vlm.VLMError("已取消")
-        orig = str(blk.get("text") or "").strip()
-        if not orig:
-            continue
-        prompt = "将下面的日文文本翻译成%s：\n%s" % (target_lang or "繁體中文", orig)
-        tr = vlm.chat_text(prov, SAKURA_SYSTEM, prompt, root=root, should_stop=should_stop, force_json=False)
-        items.append({
+        chunk = [e[0] for e in entries[start:start + SAKURA_BATCH_LINES]]
+        got = None
+        if len(chunk) > 1:
+            got = _sakura_translate_batch(prov, chunk, target_lang=target_lang, root=root, should_stop=should_stop)
+        if got is None:
+            got = []
+            for text in chunk:
+                if should_stop and should_stop():
+                    raise vlm.VLMError("已取消")
+                tr, bad = _sakura_translate_one(prov, text, target_lang=target_lang, root=root, should_stop=should_stop)
+                got.append(tr)
+                review[start + len(got) - 1] = bad
+        for i, tr in enumerate(got):
+            translations[start + i] = tr
+
+    items = []
+    for (orig, bbox), tr, bad in zip(entries, translations, review):
+        item = {
             "kind": "speech",
             "speaker": "",
             "original": orig,
-            "translation": tr.strip(),
-            "bbox": blk.get("bbox"),
-        })
+            "translation": tr or "",
+            "bbox": bbox,
+        }
+        if bad:
+            item["review"] = True
+        items.append(item)
     return normalize_page_result({
         "scene": "",
         "panels": [{"slot": 1, "scene": "", "items": items}] if items else [],
