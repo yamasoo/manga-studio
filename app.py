@@ -456,64 +456,6 @@ def api_export_cbz(work_id: str, use_clean: bool = True):
     )
 
 
-def _parse_page_range(spec, all_pages):
-    """「1-5,8,10-12」→ 頁碼清單；空字串＝全部。"""
-    spec = str(spec or "").replace("，", ",").replace(" ", "")
-    if not spec:
-        return list(all_pages)
-    wanted = set()
-    for part in spec.split(","):
-        if not part:
-            continue
-        if "-" in part:
-            a, _, b = part.partition("-")
-            lo, hi = int(a), int(b)
-            wanted.update(range(min(lo, hi), max(lo, hi) + 1))
-        else:
-            wanted.add(int(part))
-    return [p for p in all_pages if p in wanted]
-
-
-def _psd_entry(work_id, pno):
-    orig = workspace.page_image_path(works_dir(), work_id, pno)
-    clean = workspace.page_clean_path(works_dir(), work_id, pno)
-    return pno, orig, workspace.read_page_ocr(works_dir(), work_id, pno), clean
-
-
-@app.get("/api/works/{work_id}/page/{page_no}/psd")
-def api_page_psd(work_id: str, page_no: int):
-    """單頁分層 PSD（原圖／無字底圖／每個文字框各一層）。"""
-    try:
-        meta = workspace.read_work(works_dir(), work_id)
-        pno, orig, doc, clean = _psd_entry(work_id, page_no)
-        data = export.page_psd_bytes(meta, orig, doc, clean_path=clean)
-    except (workspace.WorkspaceError, typeset.TypesetError) as err:
-        raise ApiError(404, str(err), "export_failed")
-    fname = "%s_p%03d.psd" % (meta.get("id") or work_id, int(page_no))
-    return Response(data, media_type="image/vnd.adobe.photoshop",
-                    headers={"Content-Disposition": 'attachment; filename="%s"' % fname})
-
-
-@app.get("/api/works/{work_id}/export/psd")
-def api_export_psd(work_id: str, pages: str = ""):
-    """多頁 PSD 打包成 ZIP；pages 例如「1-5,8」，留空＝全書（206 頁約需數分鐘、數 GB）。"""
-    try:
-        meta = workspace.read_work(works_dir(), work_id)
-        all_pages = [int(p["page"]) for p in meta.get("pages") or []]
-        try:
-            targets = _parse_page_range(pages, all_pages)
-        except ValueError:
-            raise ApiError(400, "頁碼範圍格式不對，例如：1-5,8", "bad_request")
-        if not targets:
-            raise ApiError(400, "沒有符合的頁面", "bad_request")
-        raw = export.to_psd_zip_bytes(meta, [_psd_entry(work_id, pno) for pno in targets])
-    except (workspace.WorkspaceError, typeset.TypesetError) as err:
-        raise ApiError(404, str(err), "export_failed")
-    fname = "%s_psd.zip" % (meta.get("id") or work_id)
-    return Response(raw, media_type="application/zip",
-                    headers={"Content-Disposition": 'attachment; filename="%s"' % fname})
-
-
 # ---- 本機視覺引擎：CTD 漫畫文字偵測 ＋ LaMa 無痕擦字 -------------------------------------
 
 @app.get("/api/vision/models")
@@ -539,17 +481,14 @@ def api_llama_stop():
     return llama_mgr.stop()
 
 
-def _download_vision_task(job, mdir, keys, force=False, explicit=()):
-    explicit = set(explicit or ())
+def _download_vision_task(job, mdir, keys, force=False):
     st = vision_local.models_status(mdir)["models"]
     job.set(progress=(0, len(keys)))
     for idx, key in enumerate(keys, 1):
         job.checkpoint()
         info = vision_local.MODELS.get(key)
-        if not info or not info.get("url"):
+        if not info:
             continue
-        if info.get("optional") and key not in explicit:
-            continue  # 選配模型只在明確指定時下載
         if not force and st.get(key, {}).get("exists"):
             job.say("已存在 %s，略過" % info["filename"], "dim")
             job.set(progress=(idx, len(keys)))
@@ -577,7 +516,7 @@ def api_start_vision_download(body: dict = Body(default={})):
     if not keys:
         raise ApiError(400, "沒有指定要下載的模型", "bad_request")
     return runner.start(
-        _download_vision_task, str(MODELS), keys, force, list(req_keys or []),
+        _download_vision_task, str(MODELS), keys, force,
         kind="vision_download", title="下載本機漫畫視覺與 OCR 模型",
     ).summary()
 

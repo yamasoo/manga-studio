@@ -145,7 +145,6 @@
       { label: work.title },
     ]);
 
-    const psdRange = h("input", { type: "text", value: "1-10", placeholder: "頁碼，如 1-10,15", "aria-label": "PSD 頁碼範圍", style: "width:110px; padding:3px 8px; font-size:13px; min-height:0" });
     const badge = (ok, yesText, noText) => h("span", { class: ok ? "c2t-badge c2t-badge-ok" : "c2t-badge" }, ok ? yesText : noText);
 
     const convertAll = async (mode, label) => {
@@ -178,20 +177,6 @@
         h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/terms` }, "術語表／尋找取代"),
         h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/export` }, "匯出全書劇本"),
         h("a", { class: "btn btn-sm", href: `/api/works/${encodeURIComponent(workId)}/export/cbz`, download: "" }, "下載翻譯漫畫（.cbz）"),
-        h("span", { class: "row c2t-tight" },
-          psdRange,
-          h("button", {
-            class: "btn btn-sm",
-            type: "button",
-            title: "指定頁碼範圍打包分層 PSD（每頁約 10–30 MB；留空＝全書，頁數多會很久）",
-            onclick: () => {
-              const a = h("a", { href: `/api/works/${encodeURIComponent(workId)}/export/psd?pages=${encodeURIComponent(psdRange.value.trim())}`, download: "" });
-              document.body.appendChild(a);
-              a.click();
-              a.remove();
-              FE.toast("PSD 打包中，完成後瀏覽器會開始下載", "info");
-            },
-          }, "匯出分層 PSD")),
         h("span", { class: "grow" }),
         h("button", { class: "btn btn-sm", type: "button", onclick: () => convertAll("tw", "繁體中文（台灣用語）") }, "全書轉繁中"),
         h("button", { class: "btn btn-sm", type: "button", onclick: () => convertAll("sc", "簡體中文") }, "全書轉簡中")),
@@ -232,13 +217,7 @@
                     class: "btn btn-sm btn-ghost",
                     href: `/api/works/${encodeURIComponent(workId)}/page/${pno}/typeset`,
                     download: `${workId}_p${String(pno).padStart(3, "0")}.png`,
-                  }, "下載 PNG"),
-                  h("a", {
-                    class: "btn btn-sm btn-ghost",
-                    href: `/api/works/${encodeURIComponent(workId)}/page/${pno}/psd`,
-                    download: `${workId}_p${String(pno).padStart(3, "0")}.psd`,
-                    title: "分層 PSD：原圖／無字底圖／每個文字框各一層",
-                  }, "下載 PSD"))));
+                  }, "下載 PNG"))));
           }))))));
   };
 
@@ -1313,7 +1292,7 @@
             : "⚠ 未安裝 onnxruntime / opencv-python-headless，請先執行 pip install -r requirements.txt"),
         ...Object.values(vstat.models || {}).map((m) => h("div", { class: "row c2t-small" },
           h("b", { class: "grow" }, m.name),
-          h("span", { class: "muted" }, m.exists ? `✓ 已下載（${m.size_mb} MB）` : (m.optional ? "選配：未安裝（不影響使用）" : `⚠ 未下載（約 ${m.expected_mb} MB）`))))),
+          h("span", { class: "muted" }, m.exists ? `✓ 已下載（${m.size_mb} MB）` : `⚠ 未下載（約 ${m.expected_mb} MB）`)))),
       h("section", { class: "card stack" },
         h("h2", { class: "card-title" }, "辨識、繁簡轉換與圖片縮放"),
         h("div", { class: "row", style: "flex-wrap:wrap" },
