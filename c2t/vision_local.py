@@ -253,12 +253,13 @@ def detect_comic_text(image_path, models_dir, *, reading="rtl", conf_thr=0.4, ma
     if key is not None and key in _DETECT_CACHE:
         _DETECT_CACHE.move_to_end(key)
         hit = _DETECT_CACHE[key]
-        return {"boxes": [list(b) for b in hit["boxes"]], "mask": hit["mask"].copy()}
+        return {"boxes": [list(b) for b in hit["boxes"]], "mask": hit["mask"].copy(), "joined": list(hit.get("joined") or [])}
     res = _detect_comic_text_uncached(
         image_path, models_dir, reading=reading, conf_thr=conf_thr, mask_thr=mask_thr, dilate_px=dilate_px,
     )
     if key is not None:
-        _DETECT_CACHE[key] = {"boxes": [list(b) for b in res["boxes"]], "mask": res["mask"].copy()}
+        _DETECT_CACHE[key] = {"boxes": [list(b) for b in res["boxes"]], "mask": res["mask"].copy(),
+                              "joined": list(res.get("joined") or [])}
         while len(_DETECT_CACHE) > _DETECT_CACHE_MAX:
             _DETECT_CACHE.popitem(last=False)
     return res
@@ -338,9 +339,17 @@ def _detect_comic_text_uncached(image_path, models_dir, *, reading="rtl", conf_t
                 max(0, min(1000, int(round((x + w) * 1000.0 / orig_w)))),
             ])
 
+    # 連體對話框：CTD 常把兩個連在一起的泡泡當成一框，沿細腰拆開（見 joined.py）
+    joined_boxes = []
+    if boxes_1000 and np.any(mask_u8 > 0):
+        from . import joined as joined_mod
+        gray = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2GRAY)
+        boxes_1000, joined_boxes = joined_mod.split_boxes_1000(gray, mask_u8, boxes_1000)
+
     return {
         "boxes": _sort_reading_order(boxes_1000, reading=reading),
         "mask": Image.fromarray(mask_u8, mode="L"),
+        "joined": joined_boxes,
     }
 
 
@@ -434,10 +443,22 @@ def _save_png(img, out_path):
     tmp.replace(out_path)
 
 
-def align_boxes_to_ocr(ocr_data, ctd_boxes):
-    """將 CTD 偵測到的精準框對齊回既有 OCR 台詞（若有），並標記為透明無底（搭配無字底圖）。"""
+def _iou(a, b):
+    y0, x0 = max(a[0], b[0]), max(a[1], b[1])
+    y1, x1 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0, y1 - y0) * max(0, x1 - x0)
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def align_boxes_to_ocr(ocr_data, ctd_boxes, joined=None):
+    """將 CTD 偵測到的精準框對齊回既有 OCR 台詞（若有），並標記為透明無底（搭配無字底圖）。
+
+    joined＝偵測時自動拆開的連體對話框 [(原框, [拆出的框...])]。既有台詞還是「一句蓋兩個泡泡」的舊框時
+    （和原框幾乎重疊），保留它原本的框，不要被對到其中一半而擠進半個泡泡。"""
     if not ctd_boxes:
         return ocr_data
+    joined = joined or []
     panels = ocr_data.get("panels") or []
     items = []
     for p in panels:
@@ -463,6 +484,10 @@ def align_boxes_to_ocr(ocr_data, ctd_boxes):
     for it in items:
         ob = it.get("bbox")
         if not (isinstance(ob, (list, tuple)) and len(ob) == 4):
+            continue
+        whole = next((kids for orig, kids in joined if _iou(ob, orig) >= 0.6), None)
+        if whole is not None:
+            used.update(i for i, cb in enumerate(ctd_boxes) if list(cb) in [list(k) for k in whole])
             continue
         oy, ox = (ob[0] + ob[2]) / 2.0, (ob[1] + ob[3]) / 2.0
         best_i, best_score = None, 1e9

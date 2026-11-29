@@ -982,7 +982,7 @@ def _clean_task(job, wdir, mdir, work_id, page_no=None, force=False, align_ocr=T
             vision_local.inpaint_comic_page(img_path, det["mask"], mdir, out_path=clean_path)
             if align_ocr and det["boxes"]:
                 existing = workspace.read_page_ocr(wdir, work_id, pno)
-                updated = vision_local.align_boxes_to_ocr(existing, det["boxes"])
+                updated = vision_local.align_boxes_to_ocr(existing, det["boxes"], det.get("joined"))
                 workspace.save_page_ocr(wdir, work_id, pno, updated)
         except vision_local.VisionLocalError as err:
             raise JobError("第 %d 頁無痕擦字失敗：%s" % (pno, err))
@@ -1066,7 +1066,7 @@ def _run_one_page_auto(job, cfg, prov, meta, wdir, mdir, work_id, pno, llama_mod
             det["mask"].save(mask_path, format="PNG")
             vision_local.inpaint_comic_page(img_path, det["mask"], mdir, out_path=clean_path)
             if det["boxes"]:
-                final_ocr = vision_local.align_boxes_to_ocr(result, det["boxes"])
+                final_ocr = vision_local.align_boxes_to_ocr(result, det["boxes"], det.get("joined"))
                 workspace.save_page_ocr(wdir, work_id, pno, final_ocr)
             base_img, is_clean = clean_path, True
         except vision_local.VisionLocalError as err:

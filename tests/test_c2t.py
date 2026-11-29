@@ -1232,3 +1232,57 @@ def test_text_stays_in_its_box_when_white_area_leaks_into_a_bigger_white_shape()
     b2 = typeset.find_bubble(np.asarray(ok.convert("L")), (160, 130, 240, 270))
     r1, r2 = typeset.bubble_region(b2), typeset.anchored_region(b2, (160, 130, 240, 270))
     assert (r1.ox, r1.oy, r1.w, r1.h) == (r2.ox, r2.oy, r2.w, r2.h)
+
+
+def _joined_page(joined=True):
+    import numpy as np
+    from PIL import ImageDraw
+    img = Image.new("L", (600, 700), 120)
+    d = ImageDraw.Draw(img)
+    circles = [(240, 60, 540, 360), (80, 260, 380, 620)] if joined else [(120, 120, 480, 600)]
+    for c in circles:
+        d.ellipse(c, fill=255, outline=0, width=5)
+    for x0, y0, x1, y1 in circles:          # 擦掉重疊處的框線，變成一個連體泡泡
+        d.ellipse((x0 + 6, y0 + 6, x1 - 6, y1 - 6), fill=255)
+    mask = Image.new("L", img.size, 0)
+    md = ImageDraw.Draw(mask)
+    cols = [(370, 120, 430, 300), (180, 360, 260, 560)] if joined else [(240, 200, 290, 520), (310, 200, 360, 520)]
+    for c in cols:
+        md.rectangle(c, fill=255)
+        d.rectangle(c, fill=30)              # 原稿上的字是深色的
+    return np.asarray(img), np.asarray(mask), cols
+
+
+def test_joined_bubble_box_is_split_but_single_bubble_is_kept():
+    from c2t import joined
+
+    gray, mask, cols = _joined_page(joined=True)
+    merged = (180, 120, 430, 560)
+    parts = joined.split_box(gray, mask, merged)
+    assert len(parts) == 2
+    for (x0, y0, x1, y1), (cx0, cy0, cx1, cy1) in zip(sorted(parts), sorted(cols)):
+        assert abs(x0 - cx0) <= 2 and abs(y0 - cy0) <= 2 and abs(x1 - cx1) <= 2 and abs(y1 - cy1) <= 2
+    # 一般的單一橢圓泡泡，就算裡面有兩欄字也不拆
+    gray, mask, cols = _joined_page(joined=False)
+    assert joined.split_box(gray, mask, (240, 200, 360, 520)) == [(240, 200, 360, 520)]
+    # 0–1000 座標版本會回報拆了哪個框
+    gray, mask, _cols = _joined_page(joined=True)
+    h, w = gray.shape
+    box = [round(120 * 1000 / h), round(180 * 1000 / w), round(560 * 1000 / h), round(430 * 1000 / w)]
+    boxes, info = joined.split_boxes_1000(gray, mask, [box])
+    assert len(boxes) == 2 and info == [(box, boxes)]
+
+
+def test_align_keeps_old_box_that_covers_a_split_joined_bubble():
+    orig = [100, 100, 600, 600]
+    kids = [[100, 350, 300, 600], [400, 100, 600, 350]]
+    doc = {"panels": [{"items": [{"kind": "speech", "original": "あ", "translation": "啊", "bbox": list(orig)}]}]}
+    out = app_mod.vision_local.align_boxes_to_ocr(doc, kids, [(orig, kids)])
+    assert out["panels"][0]["items"][0]["bbox"] == orig
+    # 已經手動拆好的兩句，各自對到一半
+    doc = {"panels": [{"items": [
+        {"kind": "speech", "original": "あ", "translation": "啊", "bbox": [110, 360, 290, 590]},
+        {"kind": "speech", "original": "い", "translation": "咿", "bbox": [410, 110, 590, 340]},
+    ]}]}
+    out = app_mod.vision_local.align_boxes_to_ocr(doc, kids, [(orig, kids)])
+    assert [it["bbox"] for it in out["panels"][0]["items"]] == kids
