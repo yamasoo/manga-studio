@@ -5,7 +5,7 @@
 
 job.json：{"out_dir": ".../works/<作品>/magi", "pages": [{"page": 6, "image": ".../pages/p006.png"}, ...]}
 每處理完一頁輸出一行 JSON 進度（{"page": 6, "done": 1, "total": 20}），結果寫入 out_dir：
-    detections.json（合併既有頁面）、emb_p006.npy（角色臉特徵 N×768，已正規化）、faces/p006_c0.jpg（臉部裁切圖）
+    detections.json（合併既有頁面）、emb_p006.npy／head_p006.npy（整個角色框／頭部的特徵 N×768，已正規化）、faces/p006_c0.jpg（臉部裁切圖）
 
 Magi v2（ragavsachdeva/magiv2）授權僅限個人、研究、非商業用途。
 """
@@ -34,6 +34,24 @@ def clamp_box(b, w, h):
     x0, x1 = max(0.0, min(x0, w)), max(0.0, min(x1, w))
     y0, y1 = max(0.0, min(y0, h)), max(0.0, min(y1, h))
     return [round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1)]
+
+
+def head_box(b):
+    """角色框上方的正方形（頭部＋肩膀），讓同一角色不同姿勢、不同構圖的特徵比較一致。"""
+    x0, y0, x1, y1 = [float(v) for v in b[:4]]
+    w, h = x1 - x0, y1 - y0
+    side = min(w, h)
+    cx = (x0 + x1) / 2
+    return [cx - side / 2, y0, cx + side / 2, y0 + side]
+
+
+def to_vecs(emb, n):
+    import numpy as np
+    vec = np.asarray(emb.cpu().numpy() if hasattr(emb, "cpu") else emb, dtype=np.float32).reshape(n, -1) \
+        if n else np.zeros((0, 768), dtype=np.float32)
+    if len(vec):
+        vec /= np.maximum(np.linalg.norm(vec, axis=1, keepdims=True), 1e-6)
+    return vec
 
 
 def main():
@@ -69,16 +87,16 @@ def main():
         with torch.no_grad():
             results = model.predict_detections_and_associations(imgs)
             char_boxes = [r.get("characters") or [] for r in results]
-            embs = model.predict_crop_embeddings(imgs, char_boxes) if any(len(b) for b in char_boxes) else [[] for _ in imgs]
-        for p, img, res, emb in zip(chunk, imgs, results, embs):
+            has = any(len(b) for b in char_boxes)
+            embs = model.predict_crop_embeddings(imgs, char_boxes) if has else [[] for _ in imgs]
+            heads = model.predict_crop_embeddings(imgs, [[head_box(b) for b in bs] for bs in char_boxes]) \
+                if has else [[] for _ in imgs]
+        for p, img, res, emb, hemb in zip(chunk, imgs, results, embs, heads):
             h, w = img.shape[:2]
             pno = int(p["page"])
             chars = [clamp_box(b, w, h) for b in res.get("characters") or []]
-            vec = np.asarray(emb.cpu().numpy() if hasattr(emb, "cpu") else emb, dtype=np.float32).reshape(len(chars), -1) \
-                if len(chars) else np.zeros((0, 768), dtype=np.float32)
-            if len(vec):
-                vec /= np.maximum(np.linalg.norm(vec, axis=1, keepdims=True), 1e-6)
-            np.save(out_dir / ("emb_p%03d.npy" % pno), vec)
+            np.save(out_dir / ("emb_p%03d.npy" % pno), to_vecs(emb, len(chars)))
+            np.save(out_dir / ("head_p%03d.npy" % pno), to_vecs(hemb, len(chars)))
             for ci, (x0, y0, x1, y1) in enumerate(chars):
                 x0, y0 = int(x0), int(y0)
                 x1, y1 = max(x0 + 10, int(x1)), max(y0 + 10, int(y1))

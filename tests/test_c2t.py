@@ -950,6 +950,13 @@ def test_cast_api_detect_label_and_apply_speakers(tmp_path, monkeypatch):
     changed, _flagged, pages = app_mod._cast_autofill(wdir, wid, [2])
     assert changed >= 1 and [p["page"] for p in pages] == [2]
 
+    # 評估工具：拿已填的說話者當答案，跑得完、輸出表格
+    import subprocess
+    out = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / "tools" / "cast_eval.py"), str(root)],
+                         capture_output=True, text=True, encoding="utf-8")
+    assert out.returncode == 0, out.stderr
+    assert "| full | average+同頁 | normal |" in out.stdout
+
 
 def test_magi_env_install_steps_and_status(tmp_path, monkeypatch):
     from c2t import magi_env
