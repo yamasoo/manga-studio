@@ -784,3 +784,59 @@ def test_ocr_crops_falls_back_when_kv_decoder_breaks(tmp_path, monkeypatch):
     assert sessions["dec"].calls > 0
     with pytest.raises(RuntimeError):
         vision_local.ocr_manga_crops(crops, tmp_path, use_kv=True)
+
+
+def test_psd_export_layers_and_page_range(tmp_path, monkeypatch):
+    import struct
+    monkeypatch.setattr(app_mod, "WORKS", tmp_path / "works")
+    client = TestClient(app_mod.app, base_url="http://127.0.0.1")
+    headers = {"X-FE-Token": app_mod.fe.token}
+    wid = client.post("/api/works/import", headers=headers, json={
+        "source_path": str(_make_cbz(tmp_path / "psd.cbz")), "title": "PSD 測試",
+    }).json()["work"]["id"]
+    client.post(f"/api/works/{wid}/page/1/ocr", headers=headers, json={"panels": [{"items": [
+        {"kind": "speech", "translation": "你好", "bbox": [100, 100, 400, 500], "layout": {"bg": "white_rect"}},
+        {"kind": "speech", "translation": "略過", "bbox": [600, 100, 900, 500], "layout": {"skip": True}},
+    ]}]})
+    r = client.get(f"/api/works/{wid}/page/1/psd")
+    assert r.status_code == 200
+    data = r.content
+    assert data[:4] == b"8BPS"
+    _ch, h, w = struct.unpack(">HII", data[12:22])
+    assert (w, h) == (64, 96)
+    lmi_off = 26 + 4 + 4  # header + color mode + image resources
+    layer_count = struct.unpack(">h", data[lmi_off + 8:lmi_off + 10])[0]
+    assert layer_count == 2  # 原圖 + 1 個文字框（略過的那個不出圖層）
+    assert "#1 你好".encode("utf-16-be") in data
+
+    r = client.get(f"/api/works/{wid}/export/psd", params={"pages": "1,3-9"})
+    with zipfile.ZipFile(BytesIO(r.content)) as zf:
+        assert zf.namelist() == ["p001.psd", "p003.psd"]
+    assert client.get(f"/api/works/{wid}/export/psd", params={"pages": "50"}).status_code == 400
+    assert client.get(f"/api/works/{wid}/export/psd", params={"pages": "a-b"}).status_code == 400
+
+
+def test_packbits_roundtrip():
+    import numpy as np
+    from c2t import psd
+
+    def unpack(buf, n):
+        out, i = bytearray(), 0
+        while len(out) < n:
+            c = buf[i]; i += 1
+            if c < 128:
+                out += buf[i:i + c + 1]; i += c + 1
+            elif c > 128:
+                out += bytes([buf[i]]) * (257 - c); i += 1
+        return bytes(out)
+
+    rng = np.random.default_rng(1)
+    rows = [bytes(300), bytes(rng.integers(0, 3, 500, dtype=np.uint8)), b"ab" * 200 + b"c" * 300, b"x"]
+    for row in rows:
+        assert unpack(psd._packbits_row(row), len(row)) == row
+    arr = np.vstack([np.full(257, 7, np.uint8), rng.integers(0, 2, 257, dtype=np.uint8)])
+    counts, data = psd._rle_channel(arr)
+    import struct
+    n0, n1 = struct.unpack(">2H", counts)
+    assert unpack(data[:n0], 257) == arr[0].tobytes()  # 整列同值的快速路徑
+    assert unpack(data[n0:n0 + n1], 257) == arr[1].tobytes()

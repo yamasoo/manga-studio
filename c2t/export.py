@@ -127,3 +127,57 @@ def to_cbz_bytes(meta, page_pairs):
                 data = img_path.read_bytes()
             zf.writestr("p%03d.png" % int(pno), data)
     return buf.getvalue()
+
+
+def _item_label(idx, item):
+    text = str(item.get("translation") or item.get("original") or "").replace("\n", " ").strip()
+    kind = str(item.get("kind") or "speech")
+    if kind == "mask":
+        return "#%d 白色遮罩" % idx
+    return "#%d %s" % (idx, text[:16] or kind)
+
+
+def page_psd_bytes(meta, orig_path, ocr_data, *, clean_path=None):
+    """單頁分層 PSD：原圖（有無字底圖時預設隱藏）→ 無字底圖 → 每個文字框各一層。
+
+    文字層是點陣圖（在 Photoshop 裡可以移動、調整、遮罩，但不是可編輯文字）。
+    """
+    import numpy as np
+
+    from . import psd
+
+    reading = meta.get("reading", "rtl")
+    orig = psd.open_rgb(orig_path)
+    has_clean = bool(clean_path) and clean_path.is_file()
+    base_path = clean_path if has_clean else orig_path
+    base = psd.open_rgb(base_path) if has_clean else orig
+    if base.size != orig.size:
+        base = base.resize(orig.size)
+
+    layers = [psd.image_to_layer(orig, "原圖", visible=not has_clean)]
+    if has_clean:
+        layers.append(psd.image_to_layer(base, "無字底圖"))
+    idx = 0
+    for _pi, _ii, item in typeset.iter_items(ocr_data):
+        bbox = item.get("bbox")
+        if not (isinstance(bbox, (list, tuple)) and len(bbox) == 4) or (item.get("layout") or {}).get("skip"):
+            continue
+        idx += 1
+        single = {"page": ocr_data.get("page", 1), "panels": [{"slot": 1, "items": [item]}]}
+        rendered = typeset.render_page(base_path, single, reading=reading, clean_base=has_clean)
+        got = psd.layer_from_diff(base, rendered, np)
+        if got is None:
+            continue
+        rgba, (top, left, _b, _r) = got
+        layers.append({"name": _item_label(idx, item), "rgba": rgba, "top": top, "left": left, "visible": True})
+    composite = typeset.render_page(base_path, ocr_data, reading=reading, clean_base=has_clean)
+    return psd.write_psd(orig.size, layers, composite)
+
+
+def to_psd_zip_bytes(meta, page_entries):
+    """多頁 PSD 打包成 ZIP；page_entries 為 [(page_no, orig_path, ocr_data, clean_path), ...]。"""
+    buf = BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        for pno, orig_path, ocr_data, clean_path in page_entries:
+            zf.writestr("p%03d.psd" % int(pno), page_psd_bytes(meta, orig_path, ocr_data, clean_path=clean_path))
+    return buf.getvalue()
