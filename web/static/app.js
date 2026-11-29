@@ -253,7 +253,7 @@
         h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/terms` }, "術語表／尋找取代／說話者"),
         h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/cast` }, "角色圖鑑（自動說話者）"),
         h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/export` }, "匯出全書劇本"),
-        h("button", { class: "btn btn-sm", type: "button", onclick: () => exportBookDialog(workSummary(workId, work)) }, "匯出整本漫畫（CBZ／ZIP／PDF）"),
+        h("button", { class: "btn btn-sm", type: "button", onclick: () => exportBookDialog(workSummary(workId, work)) }, "匯出整本漫畫（CBZ／ZIP／PDF／分層 PSD）"),
         h("span", { class: "grow" }),
         h("button", { class: "btn btn-sm", type: "button", onclick: () => convertAll("tw", "繁體中文（台灣用語）") }, "全書轉繁中"),
         h("button", { class: "btn btn-sm", type: "button", onclick: () => convertAll("sc", "簡體中文") }, "全書轉簡中")),
@@ -780,7 +780,7 @@
         h("div", { class: "row" },
           fmtSel,
           dlLink,
-          h("button", { class: "btn btn-sm", type: "button", onclick: () => exportBookDialog(workSummary(workId, work)) }, "匯出整本漫畫（CBZ／ZIP／PDF）"),
+          h("button", { class: "btn btn-sm", type: "button", onclick: () => exportBookDialog(workSummary(workId, work)) }, "匯出整本漫畫（CBZ／ZIP／PDF／分層 PSD）"),
           h("button", { class: "btn btn-sm", type: "button", onclick: async () => {
             await navigator.clipboard.writeText(preview.value);
             FE.toast("已複製到剪貼簿", "ok");

@@ -1196,3 +1196,13 @@ def test_layered_psd_export_single_page_and_range_zip(tmp_path, monkeypatch):
         assert [n for n, _v, _b in _psd_layers(zf.read("p003.psd"))[2]] == ["原圖"]   # 沒譯文、沒底圖：只有原圖層
     assert client.post("/api/task/export_book", headers=headers,
                        json={"work_id": wid, "format": "psd", "start": "x"}).status_code == 400
+
+
+def test_index_versions_static_assets_so_updates_skip_browser_cache():
+    client = TestClient(app_mod.app, base_url="http://127.0.0.1")
+    r = client.get("/")
+    assert r.status_code == 200 and "no-store" in r.headers["cache-control"]
+    import re
+    js = re.findall(r'src="(/static/app\.js\?v=\d+)"', r.text)
+    assert js and client.get(js[0]).status_code == 200
+    assert re.search(r'href="/fekit/css/base\.css\?v=\d+"', r.text)
