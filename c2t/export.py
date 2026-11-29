@@ -130,7 +130,8 @@ def to_cbz_bytes(meta, page_pairs):
     return buf.getvalue()
 
 
-BOOK_FORMATS = {"cbz": "application/vnd.comicbook+zip", "zip": "application/zip", "pdf": "application/pdf"}
+BOOK_FORMATS = {"cbz": "application/vnd.comicbook+zip", "zip": "application/zip", "pdf": "application/pdf",
+                "psd": "application/zip"}   # psd＝每頁一個分層 .psd，打包成 ZIP
 MISSING_MODES = ("original", "skip", "render")
 
 
@@ -210,3 +211,52 @@ def write_book(meta, sources, out_path, fmt="cbz", on_page=None, should_stop=Non
         if tmp.exists():
             tmp.unlink()
     return len(sources)
+
+
+def page_psd_bytes(meta, entry):
+    """一頁的分層 PSD：原圖、無字底圖（有的話）、每個文字框各一層，最上面是嵌好字的合成結果。"""
+    from PIL import Image
+
+    from . import psd
+
+    reading = meta.get("reading", "rtl")
+    with Image.open(entry["original"]) as im:
+        original = im.convert("RGBA")
+    layers = [{"name": "原圖", "image": original, "left": 0, "top": 0, "visible": not entry.get("is_clean")}]
+    if entry.get("is_clean"):
+        with Image.open(entry["base"]) as im:
+            clean = im.convert("RGBA")
+        if clean.size != original.size:
+            clean = clean.resize(original.size)
+        layers.append({"name": "無字底圖", "image": clean, "left": 0, "top": 0})
+    text_layers = []
+    composite = typeset.render_page(Path(entry["base"]), entry.get("ocr") or {}, reading=reading,
+                                    clean_base=bool(entry.get("is_clean")), layers=text_layers)
+    if composite.size != original.size:
+        composite = composite.resize(original.size)
+    layers.extend(text_layers)
+    buf = BytesIO()
+    psd.write_psd(buf, composite, layers)
+    return buf.getvalue()
+
+
+def write_psd_zip(meta, entries, out_path, on_page=None, should_stop=None):
+    """多頁分層 PSD 打包成一個 ZIP（每頁一個 pNNN.psd）。回傳頁數。"""
+    if not entries:
+        raise ValueError("沒有可匯出的頁面")
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_path.with_name(out_path.name + ".part")
+    try:
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            for idx, entry in enumerate(entries, 1):
+                if should_stop and should_stop():
+                    raise InterruptedError("已取消")
+                zf.writestr("p%03d.psd" % int(entry["page"]), page_psd_bytes(meta, entry))
+                if on_page:
+                    on_page(idx, len(entries), int(entry["page"]))
+        tmp.replace(out_path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+    return len(entries)

@@ -96,10 +96,16 @@ TCY_PAIRS = {"!!", "?!", "!?", "??", "！！", "？！", "！？", "？？"}
 CENTER_PUNCT = set("，。、！？；：")
 ROTATE = set("—–…‥⋯～~（）()「」『』【】《》〈〉〔〕—")
 RUNS = set("—…⋯～")
-NO_START = set("，。、！？；：」』）)】》〉…‥⋯—～")
+NO_START = set("，。、！？；：」』）)】》〉…‥⋯—～♪♡☆★♥❤")
 NO_END = set("「『（(【《〈")
 BREAK_AFTER = set("，。、！？；：…‥⋯—」』）")
 ASCII_RUN = re.compile(r"[A-Za-z0-9!?.,:;+-]+")
+# 嵌字規則：行尾的逗號、句號（含頓號）不印，換行本身就是停頓
+DROP_AT_LINE_END = set("，。、,.．")
+# 這些字黏著前一個字，不適合當一行的開頭（換行成本高）
+CLING_START = set("的了嗎呢吧啊喔呀啦著過們地得嘛哦唷囉喲咧耶♪♡☆★♥❤")
+# 直排時要把字形「墨跡」放在欄正中央的單位（標點與刪節號、破折號、波浪號）
+INK_CENTER = set("，。、！？；：…‥—～")
 
 _FONT_SPEC_CACHE = {}
 _FONT_OBJ_CACHE = {}
@@ -259,6 +265,8 @@ def vertical_punct(text):
 def tokenize(text, vertical=True):
     text = str(text or "").replace("\r\n", "\n").translate(CHAR_NORMALIZE).strip()
     if vertical:
+        text = re.sub(r"\.{3}|。{3}|・{3}", "…", text)   # 「...」「。。。」當作刪節號
+        text = re.sub(r"\.{2}", "‥", text)
         text = vertical_punct(text)
     units, i = [], 0
     while i < len(text):
@@ -500,14 +508,190 @@ class TextRegion:
 
 
 class TextLayout:
-    def __init__(self, cell, lines, slots, region, vertical, fits=True):
+    """排好的一段字：cell＝字級，lines＝每欄（行）的單位，slots＝每欄（行）的中線與可用範圍，
+    starts＝每欄（行）第一個字的起點（區域內座標；直排為上緣、橫排為左緣，所有欄共用同一個起點）。"""
+
+    def __init__(self, cell, lines, slots, region, vertical, fits=True, starts=None, cost=0.0):
         self.cell, self.lines, self.slots = cell, lines, slots
         self.region, self.vertical, self.fits = region, vertical, fits
         self.widow = has_widow(lines)
+        self.cost = cost
+        self.starts = starts if starts is not None else _aligned_starts(lines, slots, cell, region, vertical)
+
+
+def _aligned_starts(lines, slots, cell, region, vertical):
+    """所有欄（行）對齊同一個起點：整塊盡量置中，但不能超出任何一欄的可用範圍。"""
+    if not slots:
+        return []
+    spans = [_span(line) * cell for line in lines]
+    longest = max(spans, default=0.0)
+    lo = max(s for _c, s, _e in slots)
+    hi = min(e - sp for (_c, _s, e), sp in zip(slots, spans))
+    center = region.cy if vertical else region.cx
+    start = center - longest / 2.0
+    if hi >= lo:
+        start = min(max(start, lo), hi)
+    return [start] * len(lines)
+
+
+def _visible(line):
+    """去掉行尾不印的逗號、句號、頓號。"""
+    end = len(line)
+    while end > 0 and line[end - 1][0] == "p" and line[end - 1][1] in DROP_AT_LINE_END:
+        end -= 1
+    return line[:end]
+
+
+def _break_cost(prev, nxt):
+    """在 prev 與 nxt 之間換行的成本；None＝禁止（禁則）。越小越像自然的語意停頓。"""
+    p, n = prev[1][-1:], nxt[1][:1]
+    if n in NO_START or p in NO_END:
+        return None
+    if p in DROP_AT_LINE_END:
+        return -3.0                 # 逗號、句號後面：最自然的斷點
+    if prev[0] == "t" or p in BREAK_AFTER or p in "！？!?♪♡☆★♥❤":
+        return 0.0
+    cost = 4.0                      # 一般兩個字之間：可能切斷詞
+    if n in CLING_START:
+        cost += 5.0
+    if p in CLING_START:
+        cost -= 1.5                 # 語助詞之後換行比較自然
+    if ord(p or " ") < 0x80 and ord(n or " ") < 0x80:
+        cost += 10.0
+    return cost
+
+
+_WORDS = None
+
+
+def _zh_words():
+    """常用詞表（2～4 字，繁簡都有），用來避免把一個詞拆到兩行。取自 jieba 詞典（MIT），見 c2t/data/README。"""
+    global _WORDS
+    if _WORDS is None:
+        import gzip
+        path = Path(__file__).with_name("data") / "zh_words.txt.gz"
+        try:
+            with gzip.open(path, "rt", encoding="utf-8") as fh:
+                _WORDS = frozenset(fh.read().split())
+        except OSError:
+            _WORDS = frozenset()
+    return _WORDS
+
+
+def _inside_word(text, pos):
+    """在 text[pos] 前面換行會不會切開一個常用詞。"""
+    words = _zh_words()
+    if not words or pos <= 0 or pos >= len(text):
+        return False
+    for a in range(max(0, pos - 3), pos):
+        for b in range(pos + 1, min(len(text), a + 4) + 1):
+            if text[a:b] in words:
+                return True
+    return False
+
+
+WORD_SPLIT_COST = 6.0
+
+
+def _weight(line):
+    return sum(_unit_weight(u) for u in line)
+
+
+def break_semantic(units, caps):
+    """把 units 斷成恰好 len(caps) 行（欄），每行不超過 caps[i] 個字（行尾不印的逗號句號不算）。
+
+    硬性條件：禁則、手動換行、最後一行不能只有一個字（整段很短時除外）。
+    在此之上挑成本最低的：在逗號句號等語意停頓處斷、不切開語助詞、各行長度平均。
+    回傳 (lines, cost)；排不下回傳 (None, None)。"""
+    n = len(caps)
+    if n < 1:
+        return None, None
+    forced, seq = set(), []
+    for u in units:
+        if u[0] == "br":
+            if seq:
+                forced.add(len(seq))
+            continue
+        seq.append(u)
+    N = len(seq)
+    if N == 0:
+        return [[] for _ in range(n)], 0.0
+    if N < n:
+        return None, None
+    bcost = [None] * (N + 1)
+    flat, offs = "", []
+    for u in seq:
+        offs.append(len(flat))
+        flat += u[1]
+    for k in range(1, N):
+        if k in forced:
+            bcost[k] = 0.0
+            continue
+        c = _break_cost(seq[k - 1], seq[k])
+        if c is not None and c > 0 and _inside_word(flat, offs[k]):
+            c += WORD_SPLIT_COST
+        bcost[k] = c
+    total_w = _weight(seq)
+    total_span = sum(_span(_visible([u])) if u[0] != "p" else u[2] for u in seq)
+    mean = total_span / n
+    forced_sorted = sorted(forced)
+    INF = float("inf")
+    best = [[INF] * (n + 1) for _ in range(N + 1)]
+    back = [[-1] * (n + 1) for _ in range(N + 1)]
+    best[0][0] = 0.0
+    for m in range(1, n + 1):
+        last = m == n
+        cap = caps[m - 1] + 1e-6
+        for j in range(1, N + 1):
+            if j < N and (bcost[j] is None):
+                continue
+            if last and j != N:
+                continue
+            for i in range(j - 1, -1, -1):
+                if best[i][m - 1] == INF:
+                    if any(i < f < j for f in forced_sorted):
+                        break
+                    continue
+                if any(i < f < j for f in forced_sorted):
+                    break       # 不能跨過手動換行
+                line = seq[i:j]
+                vis = _visible(line)
+                sp = _span(vis)
+                if sp > cap:
+                    break       # 再往前只會更長
+                if not vis:
+                    continue
+                w = _weight(vis)
+                cost = best[i][m - 1] + (bcost[j] if j < N else 0.0)
+                if last:
+                    if n > 1 and w <= 1.0 and total_w > 2.0:
+                        continue          # 末行至少要兩個字
+                    cost += BALANCE * max(0.0, sp - mean) ** 2
+                else:
+                    cost += BALANCE * (sp - mean) ** 2
+                    if w <= 1.0 and total_w > 2.0:
+                        cost += 8.0
+                if cost < best[j][m]:
+                    best[j][m] = cost
+                    back[j][m] = i
+    if best[N][n] == INF:
+        return None, None
+    lines, j = [], N
+    for m in range(n, 0, -1):
+        i = back[j][m]
+        lines.append(_visible(seq[i:j]))
+        j = i
+    return lines[::-1], best[N][n]
+
+
+def _aligned_caps(slots, cell):
+    """各欄對齊同一個起點時，每欄最多放幾個字。"""
+    lo = max(s for _c, s, _e in slots)
+    return [max(0.0, (e - lo) / cell) for _c, _s, e in slots]
 
 
 def _layouts_at(units, region, cell, vertical, total_span):
-    """固定字級下所有放得進去的排法（每種欄數取最平均的斷法）。"""
+    """固定字級下每種欄（行）數的最佳排法。"""
     found = []
     extent = region.w if vertical else region.h
     gap = COL_GAP if vertical else ROW_GAP
@@ -516,106 +700,71 @@ def _layouts_at(units, region, cell, vertical, total_span):
         slots = region.slots(cell, n, vertical)
         if slots is None:
             continue
-        caps = [int((e - s) / cell + 1e-6) for _c, s, e in slots]
-        if min(caps) < 1 or sum(caps) + 1.0 < total_span:
+        caps = _aligned_caps(slots, cell)
+        if min(caps) < 1 or sum(caps) + 1.0 < total_span * 0.8:
             continue
-        def fits(lines):
-            return len(lines) == n and all(_span(line) * cell <= (e - s) + 0.5 for line, (_c, s, e) in zip(lines, slots))
-
-        first = None
-        for k in range(max(1, int(math.ceil(total_span / n - 1e-6))), max(caps) + 1):
-            limits = [min(c, k) for c in caps]
-            lines = break_lines(units, limits)
-            if not fits(lines):
-                continue
-            lay = TextLayout(cell, lines, slots, region, vertical)
-            if lay.widow:
-                fixed = _fix_widow(units, lines, limits, fits)
-                if fixed is not None:
-                    lay = TextLayout(cell, fixed, slots, region, vertical)
-            if first is None:
-                first = lay
-                found.append(lay)
-            if not lay.widow:
-                if lay is not first:
-                    found.append(lay)
-                break
-        if found and n > found[0].lines.__len__() + 1:
-            break
+        lines, cost = break_semantic(units, caps)
+        if lines is None:
+            continue
+        found.append(TextLayout(cell, lines, slots, region, vertical, cost=cost))
     return found
 
 
-def _fix_widow(units, lines, limits, fits):
-    """單字成行時，把前一行的上限減一（讓前一行多帶一個字下來），最多試三次。"""
-    limits = list(limits) + [limits[-1]] * max(0, len(lines) - len(limits))
-    for _ in range(3):
-        weights = [sum(_unit_weight(u) for u in line) for line in lines]
-        bad = next((i for i, w in enumerate(weights) if w <= 1.0 and i > 0), None)
-        if bad is None:
-            return lines
-        prev = int(_span(lines[bad - 1]))
-        if prev <= 2:
-            return None
-        limits[bad - 1] = min(limits[bad - 1], prev - 1)
-        lines = break_lines(units, limits)
-        if not fits(lines):
-            return None
-        if not has_widow(lines):
-            return lines
-    return None
-
-
 def _pick(layouts):
-    """同一字級下：先選沒有單字成行的，再選欄（行）數少的。"""
+    """同一字級下挑成本最低的排法（成本相同時欄數少的優先）。"""
     if not layouts:
         return None
-    return min(layouts, key=lambda l: (l.widow, len(l.lines)))
+    return min(layouts, key=lambda l: (l.cost + 0.3 * len(l.lines), len(l.lines)))
 
 
 def _forced_layout(units, region, cell, vertical):
-    """字級已固定（例如使用者放大）而放不下時，仍給一個置中的排法，允許超出。"""
+    """字級已固定（例如使用者放大）而放不下時，仍給一個排法，允許超出。"""
     lines = None
     for n in range(1, 200):
         slots = region.slots(cell, n, vertical, strict=False)
         caps = [max(1, int((e - s) / cell + 1e-6)) for _c, s, e in slots]
-        lines = break_lines(units, caps)
+        lines = [_visible(line) or line for line in break_lines(units, caps)]
         if len(lines) <= n:
             slots = region.slots(cell, len(lines), vertical, strict=False)
             return TextLayout(cell, lines, slots, region, vertical, fits=False)
     return TextLayout(cell, lines, region.slots(cell, len(lines), vertical, strict=False), region, vertical, fits=False)
 
 
+# 字級與斷行的取捨：字級每縮小 1%，要換到 0.6 分以上的斷行成本才值得（切開一個詞約 10 分），最多縮到 85%
+SIZE_TRADE = 60.0
+BALANCE = 0.15   # 各行長度不平均的成本權重
+SIZE_FLOOR = 0.85
+
+
 def layout_text(text, region, vertical=True, scale=1.0, max_cell=88.0, min_cell=9.0):
-    """在 region 內找「放得下的最大字級」，並避免某一行只剩一個字。回傳 TextLayout。"""
+    """在 region 內找最好的排法。優先順序：放得下與禁則、各欄起點對齊、末行不只一個字（硬性）
+    → 字級盡量大 → 在語意停頓處換行、各行平均。回傳 TextLayout。"""
     units = tokenize(text, vertical=vertical)
     if not units:
         return TextLayout(14.0, [[]], [], region, vertical)
     total = max(1.0, sum(u[2] for u in units if u[0] != "br"))
-    # 字的總面積不可能超過可用面積，用來估字級上限
     upper = min(float(max_cell), math.sqrt(region.area / total), float(max(region.w, region.h)))
     upper = max(upper, min_cell)
-    best, cell = None, upper
+    best, chosen, cell = None, None, upper
     while cell >= min_cell - 1e-6:
         lay = _pick(_layouts_at(units, region, cell, vertical, total))
         if lay is not None:
             if best is None:
-                best = lay
-                if not lay.widow:
-                    break
-            elif not lay.widow:
-                best = lay
-                break
-            if cell < best.cell * 0.85:
-                break
+                best = chosen = lay
+            score = lay.cost + SIZE_TRADE * (1.0 - lay.cell / best.cell)
+            if score < chosen.cost + SIZE_TRADE * (1.0 - chosen.cell / best.cell) - 1e-6:
+                chosen = lay
+        if best is not None and cell < best.cell * SIZE_FLOOR:
+            break
         cell -= max(0.5, cell * 0.015)
-    if best is None:
-        best = _forced_layout(units, region, min_cell, vertical)
+    if chosen is None:
+        chosen = _forced_layout(units, region, min_cell, vertical)
     scale = float(scale or 1.0)
     if abs(scale - 1.0) > 1e-3:
-        target = max(8.0, min(160.0, best.cell * scale))
+        target = max(8.0, min(160.0, chosen.cell * scale))
         lay = _pick(_layouts_at(units, region, target, vertical, total))
-        best = lay if lay is not None else _forced_layout(units, region, target, vertical)
-    return best
+        chosen = lay if lay is not None else _forced_layout(units, region, target, vertical)
+    return chosen
 
 
 def block_size(lines, cell, vertical=True):
@@ -721,6 +870,26 @@ def _draw_rotated_unit(canvas, text, cx, cy, font, fill, halo_color=None, halo_w
     d.text((mid, mid), text, font=font, fill=fill, anchor="mm")
     rot = layer.rotate(-90, resample=Image.Resampling.BICUBIC, expand=False)
     _composite_clipped(canvas, rot, int(round(cx - mid)), int(round(cy - mid)))
+
+
+def _draw_ink_centered(canvas, text, cx, cy, font, fill, halo_color=None, halo_w=0, rotate=False):
+    """把字形實際的墨跡（不是字框）中心放在 (cx, cy)：直排的逗號句號、刪節號、破折號才會在欄正中央。"""
+    pad = max(6, halo_w + 4)
+    fsize = getattr(font, "size", 16)
+    tmp_size = min(2048, max(16, int(fsize * (min(len(text), 20) + 2)) + pad * 2))
+    layer = Image.new("RGBA", (tmp_size, tmp_size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    mid = tmp_size / 2
+    if halo_color and halo_w > 0:
+        d.text((mid, mid), text, font=font, fill=halo_color, anchor="mm", stroke_width=halo_w, stroke_fill=halo_color)
+    d.text((mid, mid), text, font=font, fill=fill, anchor="mm")
+    if rotate:
+        layer = layer.rotate(-90, resample=Image.Resampling.BICUBIC, expand=False)
+    bbox = layer.getchannel("A").getbbox()
+    if not bbox:
+        return
+    ix, iy = (bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0
+    _composite_clipped(canvas, layer, int(round(cx - ix)), int(round(cy - iy)))
 
 
 def shape_region(box_px, bg_mode, fill_ratio=0.90):
@@ -882,12 +1051,16 @@ def draw_text_block(canvas, box_px, text, *, role="dialogue", vertical=True, sca
     ox, oy = region.ox, region.oy
 
     if vertical:
-        for line, (sx, s, e) in zip(lines, lay.slots):
+        for line, (sx, s, e), top in zip(lines, lay.slots, lay.starts):
             x = ox + sx
-            y = oy + (s + e) / 2.0 - (_span(line) * cell) / 2.0
+            y = oy + top
             for kind, txt, span in line:
                 uy = y + span * cell / 2.0
-                if kind == "r":
+                if txt and all(ch in INK_CENTER for ch in txt):
+                    # 標點、刪節號、破折號：字形墨跡放在這一欄的正中央
+                    u_font = pick_font_for_text(role, cell, txt)
+                    _draw_ink_centered(canvas, txt, x, uy, u_font, fill, halo, halo_w, rotate=kind == "r")
+                elif kind == "r":
                     u_font = pick_font_for_text(role, cell, txt)
                     _draw_rotated_unit(canvas, txt, x, uy, u_font, fill, halo, halo_w)
                 elif kind == "t":
@@ -902,13 +1075,13 @@ def draw_text_block(canvas, box_px, text, *, role="dialogue", vertical=True, sca
                     draw.text((x, uy), txt, font=u_font, fill=fill, anchor="mm")
                 y += span * cell
     else:
-        for line, (sy, s, e) in zip(lines, lay.slots):
+        for line, (sy, s, e), left in zip(lines, lay.slots, lay.starts):
             txt = "".join(u[1] for u in line)
-            x, y = ox + (s + e) / 2.0, oy + sy
+            x, y = ox + left, oy + sy
             row_font = pick_font_for_text(role, cell, txt)
             if halo and halo_w > 0:
-                draw.text((x, y), txt, font=row_font, fill=halo, anchor="mm", stroke_width=halo_w, stroke_fill=halo)
-            draw.text((x, y), txt, font=row_font, fill=fill, anchor="mm")
+                draw.text((x, y), txt, font=row_font, fill=halo, anchor="lm", stroke_width=halo_w, stroke_fill=halo)
+            draw.text((x, y), txt, font=row_font, fill=fill, anchor="lm")
     return {"cell": round(cell, 1), "lines": len(lines), "fits": lay.fits, "widow": lay.widow}
 
 
@@ -940,8 +1113,14 @@ def _max_cell_for(item, box_px, page_w):
     return cap
 
 
-def render_page(image_path, ocr_data, *, reading="rtl", out_path=None, clean_base=False):
-    """將一頁 OCR 譯文依各 item 的 bbox 嵌字到圖片上。回傳 PIL Image（RGB）。"""
+KIND_LABEL = {"speech": "對話", "thought": "內心", "narration": "旁白", "sfx": "狀聲詞", "sign": "告示", "mask": "遮罩"}
+
+
+def render_page(image_path, ocr_data, *, reading="rtl", out_path=None, clean_base=False, layers=None):
+    """將一頁 OCR 譯文依各 item 的 bbox 嵌字到圖片上。回傳 PIL Image（RGB）。
+
+    layers 傳入一個 list 時，每個文字框另外畫在自己的透明圖層上並依序加進去
+    （{"name", "image": RGBA, "left", "top"}，只裁出實際有畫的範圍），給分層 PSD 匯出用。"""
     with Image.open(image_path) as src:
         src.load()
         base = src.convert("RGBA")
@@ -993,78 +1172,18 @@ def render_page(image_path, ocr_data, *, reading="rtl", out_path=None, clean_bas
                     regions[j] = reg
 
     for idx, (item, layout, kind, text, (x0, y0, x1, y1)) in enumerate(entries):
-
-        raw_bg = str(layout.get("bg") or "").strip().lower()
-        if raw_bg and raw_bg != "auto":
-            bg_mode = raw_bg
-        elif clean_base and kind != "mask":
-            bg_mode = "outline" if kind in ("sfx", "sign") else "none"
-        else:
-            bg_mode = _default_bg_mode(kind)
-        fg_mode = str(layout.get("fg") or "auto").strip().lower()
-        scale = float(layout.get("scale") or 1.0)
-        angle = float(layout.get("angle") or 0.0)
-        if isinstance(layout.get("vertical"), bool):
-            vertical = layout["vertical"]
-        else:
-            vertical = default_vert if (x1 - x0) <= (y1 - y0) * 1.45 else False
-
-        if bg_mode in ("white_ellipse", "white_rect", "bubble", "box"):
-            bg_rgb = (255, 255, 255)
-        else:
-            bg_rgb = sample_bg_color(rgb_ref, (x0, y0, x1, y1))
-        dark = _is_dark(bg_rgb)
-        if fg_mode == "white":
-            fg_rgb = (248, 248, 248)
-        elif fg_mode == "black":
-            fg_rgb = (18, 18, 18)
-        else:
-            fg_rgb = (248, 248, 248) if dark else (18, 18, 18)
-
-        halo_color, halo_w = None, 0
-        if bg_mode == "outline":
-            halo_color = (18, 18, 18) if fg_rgb[0] > 180 else (255, 255, 255)
-            halo_w = min(6, max(2, int(round(min(x1 - x0, y1 - y0) * 0.06))))
-
-        custom_font = str(layout.get("font") or "").strip().lower()
-        if custom_font and custom_font in FONT_PATTERNS:
-            role = custom_font
-        else:
-            role = "narration" if kind == "narration" else ("sfx" if kind in ("sfx", "sign") else "dialogue")
-        # 透明無底／描邊時底圖已乾淨，盡量貼外框放大字級；橢圓／對話框內則留一點安全邊距
-        fill_ratio = 0.97 if bg_mode in ("none", "outline") else (0.92 if bg_mode in ("rect", "white_rect", "box") else 0.88)
-        max_cell = _max_cell_for(item, (x0, y0, x1, y1), w)
-        if abs(angle) >= 0.1:
-            bw, bh = x1 - x0, y1 - y0
-            diag = int(math.ceil(math.hypot(bw, bh))) + 24
-            layer = Image.new("RGBA", (diag, diag), (0, 0, 0, 0))
-            lx0 = (diag - bw) // 2
-            ly0 = (diag - bh) // 2
-            lbox = (lx0, ly0, lx0 + bw, ly0 + bh)
-            _draw_bg_shape(ImageDraw.Draw(layer), lbox, bg_mode, bg_rgb)
-            if text:
-                draw_text_block(
-                    layer, lbox, text,
-                    role=role, vertical=vertical, scale=scale,
-                    fg=fg_rgb, halo_color=halo_color, halo_w=halo_w, fill_ratio=fill_ratio,
-                    region=shape_region(lbox, bg_mode, fill_ratio), max_cell=max_cell,
-                )
-            rotated = layer.rotate(-angle, resample=Image.Resampling.BICUBIC, expand=False)
-            cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
-            _composite_clipped(base, rotated, int(round(cx - diag / 2.0)), int(round(cy - diag / 2.0)))
-        else:
-            _draw_bg_shape(ImageDraw.Draw(base), (x0, y0, x1, y1), bg_mode, bg_rgb)
-            if text:
-                # 整個對話框當可放字範圍，字可以比原本的日文框大
-                region = regions.get(idx)
-                if region is None:
-                    region = shape_region((x0, y0, x1, y1), bg_mode, fill_ratio)
-                draw_text_block(
-                    base, (x0, y0, x1, y1), text,
-                    role=role, vertical=vertical, scale=scale,
-                    fg=fg_rgb, halo_color=halo_color, halo_w=halo_w, fill_ratio=fill_ratio,
-                    region=region, max_cell=max_cell,
-                )
+        target = base if layers is None else Image.new("RGBA", base.size, (0, 0, 0, 0))
+        _render_item(base, target, rgb_ref, regions, idx, item, layout, kind, text, (x0, y0, x1, y1),
+                     default_vert, clean_base, w)
+        if layers is not None:
+            base.alpha_composite(target)
+            bbox = target.getchannel("A").getbbox()
+            if bbox:
+                label = KIND_LABEL.get(kind, kind)
+                short = text.replace("\n", " ")
+                short = short if len(short) <= 16 else short[:15] + "…"
+                layers.append({"name": "%02d %s：%s" % (len(layers) + 1, label, short or label),
+                               "image": target.crop(bbox), "left": bbox[0], "top": bbox[1]})
 
     result = base.convert("RGB")
     if out_path:
@@ -1075,6 +1194,81 @@ def render_page(image_path, ocr_data, *, reading="rtl", out_path=None, clean_bas
         tmp.replace(out_path)
     return result
 
+
+def _render_item(base, target, rgb_ref, regions, idx, item, layout, kind, text, box, default_vert, clean_base, w):
+    """把一個文字框（含底色形狀）畫到 target（一般就是整頁 base；分層匯出時是獨立的透明圖層）。"""
+    x0, y0, x1, y1 = box
+    raw_bg = str(layout.get("bg") or "").strip().lower()
+    if raw_bg and raw_bg != "auto":
+        bg_mode = raw_bg
+    elif clean_base and kind != "mask":
+        bg_mode = "outline" if kind in ("sfx", "sign") else "none"
+    else:
+        bg_mode = _default_bg_mode(kind)
+    fg_mode = str(layout.get("fg") or "auto").strip().lower()
+    scale = float(layout.get("scale") or 1.0)
+    angle = float(layout.get("angle") or 0.0)
+    if isinstance(layout.get("vertical"), bool):
+        vertical = layout["vertical"]
+    else:
+        vertical = default_vert if (x1 - x0) <= (y1 - y0) * 1.45 else False
+
+    if bg_mode in ("white_ellipse", "white_rect", "bubble", "box"):
+        bg_rgb = (255, 255, 255)
+    else:
+        bg_rgb = sample_bg_color(rgb_ref, (x0, y0, x1, y1))
+    dark = _is_dark(bg_rgb)
+    if fg_mode == "white":
+        fg_rgb = (248, 248, 248)
+    elif fg_mode == "black":
+        fg_rgb = (18, 18, 18)
+    else:
+        fg_rgb = (248, 248, 248) if dark else (18, 18, 18)
+
+    halo_color, halo_w = None, 0
+    if bg_mode == "outline":
+        halo_color = (18, 18, 18) if fg_rgb[0] > 180 else (255, 255, 255)
+        halo_w = min(6, max(2, int(round(min(x1 - x0, y1 - y0) * 0.06))))
+
+    custom_font = str(layout.get("font") or "").strip().lower()
+    if custom_font and custom_font in FONT_PATTERNS:
+        role = custom_font
+    else:
+        role = "narration" if kind == "narration" else ("sfx" if kind in ("sfx", "sign") else "dialogue")
+    # 透明無底／描邊時底圖已乾淨，盡量貼外框放大字級；橢圓／對話框內則留一點安全邊距
+    fill_ratio = 0.97 if bg_mode in ("none", "outline") else (0.92 if bg_mode in ("rect", "white_rect", "box") else 0.88)
+    max_cell = _max_cell_for(item, (x0, y0, x1, y1), w)
+    if abs(angle) >= 0.1:
+        bw, bh = x1 - x0, y1 - y0
+        diag = int(math.ceil(math.hypot(bw, bh))) + 24
+        layer = Image.new("RGBA", (diag, diag), (0, 0, 0, 0))
+        lx0 = (diag - bw) // 2
+        ly0 = (diag - bh) // 2
+        lbox = (lx0, ly0, lx0 + bw, ly0 + bh)
+        _draw_bg_shape(ImageDraw.Draw(layer), lbox, bg_mode, bg_rgb)
+        if text:
+            draw_text_block(
+                layer, lbox, text,
+                role=role, vertical=vertical, scale=scale,
+                fg=fg_rgb, halo_color=halo_color, halo_w=halo_w, fill_ratio=fill_ratio,
+                region=shape_region(lbox, bg_mode, fill_ratio), max_cell=max_cell,
+            )
+        rotated = layer.rotate(-angle, resample=Image.Resampling.BICUBIC, expand=False)
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        _composite_clipped(target, rotated, int(round(cx - diag / 2.0)), int(round(cy - diag / 2.0)))
+    else:
+        _draw_bg_shape(ImageDraw.Draw(target), (x0, y0, x1, y1), bg_mode, bg_rgb)
+        if text:
+            # 整個對話框當可放字範圍，字可以比原本的日文框大
+            region = regions.get(idx)
+            if region is None:
+                region = shape_region((x0, y0, x1, y1), bg_mode, fill_ratio)
+            draw_text_block(
+                target, (x0, y0, x1, y1), text,
+                role=role, vertical=vertical, scale=scale,
+                fg=fg_rgb, halo_color=halo_color, halo_w=halo_w, fill_ratio=fill_ratio,
+                region=region, max_cell=max_cell,
+            )
 
 def render_page_png_bytes(image_path, ocr_data, *, reading="rtl", clean_base=False):
     img = render_page(image_path, ocr_data, reading=reading, clean_base=clean_base)

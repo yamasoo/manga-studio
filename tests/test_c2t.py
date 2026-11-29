@@ -709,17 +709,34 @@ def test_layout_text_stays_inside_region_and_avoids_single_char_line():
         for text in ("所以不是營利性質，所以會費也是實收實付☆", "果然还是……", "是的♪雖然僭越，但由我來擔任主辦"):
             lay = ts.layout_text(text, region, vertical=True, max_cell=80)
             assert lay.fits and not lay.widow, (text, _lines_text(lay.lines))
-            assert "".join(_lines_text(lay.lines)) == ts.vertical_punct(text)
+            drop = str.maketrans("", "", "，。、")
+            assert "".join(_lines_text(lay.lines)).translate(drop) == ts.vertical_punct(text).translate(drop)
+            assert not any(t[-1:] in "，。、" for t in _lines_text(lay.lines))   # 行尾不印逗號句號
             w, _h = ts.block_size(lay.lines, lay.cell, vertical=True)
             assert w <= region.w + 0.5
-            for line, (_x, s, e) in zip(lay.lines, lay.slots):
-                assert ts._span(line) * lay.cell <= (e - s) + 0.5
+            assert len(set(lay.starts)) == 1                                       # 各欄起點對齊
+            for line, (_x, s, e), top in zip(lay.lines, lay.slots, lay.starts):
+                assert top >= s - 0.5 and top + ts._span(line) * lay.cell <= e + 0.5
     # 同樣的方框，新的搜尋找出的字級不小於舊版線性縮小的結果（舊版 120×300、15 字約 28px）
     cell, _lines = ts.fit_text_in_box("是的♪雖然僭越，但由我來擔任主辦", 124, 310, vertical=True, fill_ratio=0.97)
     assert cell >= 30
     # 一個字一行在整段只有兩個字以內時不算
     assert not ts.has_widow([[["c", "嗯", 1.0]], [["c", "。", 1.0]]])
     assert ts.has_widow(ts.break_lines(ts.tokenize("果然还是……", True), 3))
+
+
+def test_semantic_breaks_prefer_commas_and_keep_last_line_longer_than_one():
+    ts = app_mod.typeset
+    units = ts.tokenize("看吧，我們這些主婦不是很容易運動不足嗎？", True)
+    lines, _cost = ts.break_semantic(units, [9, 9, 9])
+    texts = _lines_text(lines)
+    assert texts[0] == "看吧"                         # 在逗號處換行，逗號不印
+    assert all(len(t) >= 2 for t in texts)
+    lines, _cost = ts.break_semantic(ts.tokenize("果然還是……好", True), [6, 6])
+    assert len(_lines_text(lines)[-1]) >= 2           # 末行不只一個字
+    # 語助詞不放在行首
+    lines, _cost = ts.break_semantic(ts.tokenize("我覺得應該能樂在其中繼續下去喔", True), [8, 8])
+    assert not _lines_text(lines)[1].startswith("喔")
 
 
 def _bubble_page(tmp_path, ellipses, boxes, texts):
@@ -1072,3 +1089,110 @@ def test_bootstrap_check_only_runs_without_installing():
     assert "檢查完成" in out.stdout
     bat = (root / "start.bat").read_bytes()
     assert b"\r\n" in bat and b"tools\\bootstrap.py" in bat
+
+
+def test_vertical_ascii_dots_become_ellipsis_and_symbols_stick_to_previous_line():
+    ts = app_mod.typeset
+    texts = [u[1] for u in ts.tokenize("不，沒那樣的...畢竟", True)]
+    assert "…" in texts and "." not in "".join(texts)
+    lines, _c = ts.break_semantic(ts.tokenize("哈啊啊……♡鹹鹹的", True), [6, 6])
+    assert not _lines_text(lines)[1].startswith("♡")
+
+
+def _psd_layers(data):
+    """極簡 PSD 解析（測試用）：回傳 (寬, 高, [(名稱, 是否顯示, (上, 左, 下, 右))])。"""
+    import struct
+    assert data[:4] == b"8BPS"
+    ver, ch, h, w, depth, mode = struct.unpack(">H6xHIIHH", data[4:26])
+    assert (ver, ch, depth, mode) == (1, 3, 8, 3)
+    pos = 26
+    for _ in range(2):                                   # 色彩模式資料、影像資源
+        pos += 4 + struct.unpack(">I", data[pos:pos + 4])[0]
+    pos += 8                                             # 圖層與遮罩區長度、圖層資訊長度
+    count = struct.unpack(">h", data[pos:pos + 2])[0]
+    pos += 2
+    out = []
+    for _ in range(abs(count)):
+        t, l, b, r, nch = struct.unpack(">iiiiH", data[pos:pos + 18])
+        pos += 18 + nch * 6
+        assert data[pos:pos + 8] == b"8BIMnorm"
+        flags = data[pos + 10]
+        pos += 12
+        extra_len = struct.unpack(">I", data[pos:pos + 4])[0]
+        extra = data[pos + 4:pos + 4 + extra_len]
+        pos += 4 + extra_len
+        i = extra.index(b"8BIMluni")
+        n = struct.unpack(">I", extra[i + 12:i + 16])[0]
+        name = extra[i + 16:i + 16 + 2 * n].decode("utf-16-be")
+        out.append((name, not flags & 2, (t, l, b, r)))
+    return w, h, out
+
+
+def test_psd_writer_packbits_roundtrip_and_layer_records():
+    from PIL import Image
+
+    from c2t import psd
+
+    def unpack(buf):
+        out, i = bytearray(), 0
+        while i < len(buf):
+            n = buf[i]
+            i += 1
+            if n < 128:
+                out += buf[i:i + n + 1]
+                i += n + 1
+            elif n > 128:
+                out += bytes([buf[i]]) * (257 - n)
+                i += 1
+        return bytes(out)
+
+    for row in (b"", b"a", b"aaaa", b"ab" * 200, b"\x00" * 1000 + b"xyz" + b"\xff" * 3, bytes(range(256)) * 2):
+        assert unpack(psd._packbits_row(row)) == row
+    comp = Image.new("RGB", (40, 30), (10, 20, 30))
+    layer = Image.new("RGBA", (5, 6), (255, 0, 0, 128))
+    buf = io.BytesIO()
+    psd.write_psd(buf, comp, [
+        {"name": "原圖", "image": comp.convert("RGBA"), "visible": False},
+        {"name": "01 對話：你好", "image": layer, "left": 7, "top": 3},
+    ])
+    w, h, layers = _psd_layers(buf.getvalue())
+    assert (w, h) == (40, 30)
+    assert layers == [("原圖", False, (0, 0, 30, 40)), ("01 對話：你好", True, (3, 7, 9, 12))]
+
+
+def test_layered_psd_export_single_page_and_range_zip(tmp_path, monkeypatch):
+    from PIL import Image
+    monkeypatch.setattr(app_mod, "WORKS", tmp_path / "works")
+    client = TestClient(app_mod.app, base_url="http://127.0.0.1")
+    headers = {"X-FE-Token": app_mod.fe.token}
+    wid = client.post("/api/works/import", headers=headers, json={
+        "source_path": str(_make_cbz(tmp_path / "book.cbz")), "title": "分層",
+    }).json()["work"]["id"]
+    wdir = str(tmp_path / "works")
+    assert client.post(f"/api/works/{wid}/page/2/ocr", headers=headers, json={"panels": [{"slot": 1, "items": [
+        {"kind": "speech", "original": "おはよう", "translation": "早安……今天也要加油", "bbox": [100, 300, 700, 700]},
+        {"kind": "sfx", "original": "ドン", "translation": "咚", "bbox": [750, 100, 950, 400]},
+    ]}]}).status_code == 200
+    clean = workspace.work_dir(wdir, wid) / "clean" / "p002.png"
+    clean.parent.mkdir(parents=True, exist_ok=True)
+    size = Image.open(workspace.page_image_path(wdir, wid, 2)).size
+    Image.new("RGB", size, (250, 250, 250)).save(clean)
+
+    r = client.get(f"/api/works/{wid}/page/2/psd")
+    assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
+    w, h, layers = _psd_layers(r.content)
+    assert (w, h) == size
+    names = [n for n, _v, _b in layers]
+    assert names[:2] == ["原圖", "無字底圖"] and not layers[0][1]          # 有無字底圖時原圖預設隱藏
+    assert len(names) == 4 and names[2].startswith("01 ") and "早安" in names[2] and names[3].startswith("02 ")
+    assert client.get(f"/api/works/{wid}/page/99/psd").status_code == 404
+
+    res = app_mod._export_book_task(_FakeJob(), wdir, wid, "psd", "original", 2, 3)
+    assert "第 2～3 頁共 2 個" in res["text"]
+    r = client.get(res["download"])
+    assert r.status_code == 200 and "%E5%88%86%E5%B1%A4PSD.zip" in r.headers["content-disposition"]
+    with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+        assert zf.namelist() == ["p002.psd", "p003.psd"]
+        assert [n for n, _v, _b in _psd_layers(zf.read("p003.psd"))[2]] == ["原圖"]   # 沒譯文、沒底圖：只有原圖層
+    assert client.post("/api/task/export_book", headers=headers,
+                       json={"work_id": wid, "format": "psd", "start": "x"}).status_code == 400

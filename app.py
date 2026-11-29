@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "vendor" / "fekit" / "py"))
 
+from urllib.parse import quote  # noqa: E402
 from fastapi import Body, FastAPI, Query  # noqa: E402
 from fastapi.responses import FileResponse, PlainTextResponse, Response  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
@@ -755,11 +756,20 @@ def _export_name(meta, work_id, fmt):
     return "%s_翻譯.%s" % (safe[:80], fmt)
 
 
-def _export_book_task(job, wdir, work_id, fmt, missing):
+def _export_book_task(job, wdir, work_id, fmt, missing, start=None, end=None):
     try:
         meta, entries = _book_entries(wdir, work_id)
-        sources = export.book_page_sources(entries, missing)
     except (workspace.WorkspaceError, ValueError) as err:
+        raise JobError(str(err))
+    if start or end:
+        lo, hi = int(start or entries[0]["page"]), int(end or entries[-1]["page"])
+        lo, hi = min(lo, hi), max(lo, hi)
+        entries = [e for e in entries if lo <= e["page"] <= hi]
+    if fmt == "psd":
+        return _export_psd_zip(job, wdir, work_id, meta, entries)
+    try:
+        sources = export.book_page_sources(entries, missing)
+    except ValueError as err:
         raise JobError(str(err))
     if not sources:
         raise JobError("沒有可匯出的頁面（還沒有任何成品圖，請改選「沒有成品圖的頁：放原圖」）")
@@ -791,6 +801,49 @@ def _export_book_task(job, wdir, work_id, fmt, missing):
     }
 
 
+def _export_psd_zip(job, wdir, work_id, meta, entries):
+    if not entries:
+        raise JobError("這個範圍沒有頁面")
+    out = workspace.work_dir(wdir, work_id) / "exports" / "book.psd"
+    job.set(progress=(0, len(entries)), note="產生分層 PSD…")
+    try:
+        export.write_psd_zip(meta, entries, out,
+                             on_page=lambda i, n, pno: job.set(progress=(i, n), note="第 %d 頁（%d/%d）" % (pno, i, n)),
+                             should_stop=lambda: job.stopping)
+    except InterruptedError:
+        job.checkpoint()
+        raise JobError("已取消")
+    except (ValueError, OSError, typeset.TypesetError) as err:
+        raise JobError("匯出失敗：%s" % err)
+    size_mb = out.stat().st_size / 1048576
+    return {
+        "text": "已匯出分層 PSD：第 %d～%d 頁共 %d 個 .psd（ZIP，%.1f MB），開始下載。" % (
+            entries[0]["page"], entries[-1]["page"], len(entries), size_mb),
+        "download": "/api/works/%s/export/book/file?format=psd" % work_id,
+        "work_id": work_id,
+    }
+
+
+@app.get("/api/works/{work_id}/page/{page_no}/psd")
+def api_page_psd(work_id: str, page_no: int):
+    """單頁分層 PSD：原圖、無字底圖、每個文字框各一層。"""
+    try:
+        meta, entries = _book_entries(works_dir(), work_id)
+    except workspace.WorkspaceError as err:
+        raise ApiError(404, str(err), "not_found")
+    entry = next((e for e in entries if e["page"] == int(page_no)), None)
+    if entry is None:
+        raise ApiError(404, "找不到第 %d 頁" % page_no, "not_found")
+    try:
+        data = export.page_psd_bytes(meta, entry)
+    except (OSError, typeset.TypesetError) as err:
+        raise ApiError(500, "產生 PSD 失敗：%s" % err, "export_failed")
+    name = _export_name(meta, work_id, "psd").replace("_翻譯.psd", "_p%03d.psd" % int(page_no))
+    return Response(data, media_type="image/vnd.adobe.photoshop", headers={
+        "Content-Disposition": "attachment; filename=\"p%03d.psd\"; filename*=UTF-8''%s" % (int(page_no), quote(name)),
+    })
+
+
 @app.post("/api/task/export_book")
 def api_start_export_book(body: dict = Body(...)):
     """整本匯出：{"work_id", "format": cbz|zip|pdf, "missing": original|skip|render}。"""
@@ -804,8 +857,14 @@ def api_start_export_book(body: dict = Body(...)):
     if missing not in export.MISSING_MODES:
         raise ApiError(400, "未知的缺頁處理方式：%s" % missing, "bad_request")
     _work_root(work_id)
-    return runner.start(_export_book_task, str(works_dir()), work_id, fmt, missing,
-                        kind="export_book", title="匯出整本（%s）：%s" % (fmt.upper(), work_id)).summary()
+    try:
+        start = int(body["start"]) if body.get("start") not in (None, "") else None
+        end = int(body["end"]) if body.get("end") not in (None, "") else None
+    except (TypeError, ValueError):
+        raise ApiError(400, "頁碼範圍必須是數字", "bad_request")
+    label = "分層 PSD" if fmt == "psd" else fmt.upper()
+    return runner.start(_export_book_task, str(works_dir()), work_id, fmt, missing, start, end,
+                        kind="export_book", title="匯出（%s）：%s" % (label, work_id)).summary()
 
 
 @app.get("/api/works/{work_id}/export/book/file")
@@ -817,7 +876,9 @@ def api_export_book_file(work_id: str, fmt: str = Query("cbz", alias="format")):
     if not path.is_file():
         raise ApiError(404, "還沒有匯出過這個格式", "not_found")
     meta = workspace.read_work(works_dir(), work_id)
-    return FileResponse(path, media_type=export.BOOK_FORMATS[fmt], filename=_export_name(meta, work_id, fmt))
+    name = _export_name(meta, work_id, "zip").replace("_翻譯.zip", "_分層PSD.zip") if fmt == "psd" \
+        else _export_name(meta, work_id, fmt)
+    return FileResponse(path, media_type=export.BOOK_FORMATS[fmt], filename=name)
 
 
 # ---- 本機視覺引擎：CTD 漫畫文字偵測 ＋ LaMa 無痕擦字 -------------------------------------
