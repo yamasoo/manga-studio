@@ -4,6 +4,7 @@
 """
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -1345,6 +1346,24 @@ app.mount("/fekit", StaticFiles(directory=str(FEKIT)), name="fekit")
 app.mount("/static", StaticFiles(directory=str(WEB / "static")), name="static")
 
 
+_ASSET_RE = re.compile(r'((?:src|href)="/(static|fekit)/([^"?]+))"')
+
+
+def _versioned_html():
+    """在 /static、/fekit 的 js／css 網址後面加上檔案修改時間（?v=…），
+    git pull 更新後瀏覽器一定會抓新版，不會沿用快取的舊 app.js。"""
+    roots = {"static": WEB / "static", "fekit": FEKIT}
+
+    def stamp(m):
+        f = roots[m.group(2)] / m.group(3)
+        try:
+            return '%s?v=%d"' % (m.group(1), int(f.stat().st_mtime))
+        except OSError:
+            return m.group(0)
+
+    return _ASSET_RE.sub(stamp, (WEB / "index.html").read_text(encoding="utf-8"))
+
+
 @app.get("/")
 def index():
-    return fe.page(WEB / "index.html")
+    return fe.page(_versioned_html())     # fe.page 本身就帶 no-store
