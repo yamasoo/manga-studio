@@ -1206,3 +1206,29 @@ def test_index_versions_static_assets_so_updates_skip_browser_cache():
     js = re.findall(r'src="(/static/app\.js\?v=\d+)"', r.text)
     assert js and client.get(js[0]).status_code == 200
     assert re.search(r'href="/fekit/css/base\.css\?v=\d+"', r.text)
+
+
+def test_text_stays_in_its_box_when_white_area_leaks_into_a_bigger_white_shape():
+    """白底沒被框線圍住、連到旁邊更大的白色區塊（例如白色液體連到臉）時，字不能跑到那塊大白底的正中間。"""
+    import numpy as np
+    from PIL import ImageDraw
+
+    from c2t import typeset
+    img = Image.new("RGB", (600, 500), (90, 90, 90))
+    d = ImageDraw.Draw(img)
+    d.ellipse((220, 140, 560, 460), fill=(255, 255, 255), outline=(0, 0, 0), width=4)
+    d.rectangle((80, 90, 290, 200), fill=(255, 255, 255))
+    box = (95, 100, 225, 190)
+    gray = np.asarray(img.convert("L"))
+    bub = typeset.find_bubble(gray, box)
+    assert bub is not None                                   # 會連到大白底：舊做法排字中心跑到圓的中間
+    reg = typeset.bubble_region(bub)
+    assert not typeset._near_box(reg, box)
+    anchored = typeset.anchored_region(bub, box)
+    assert anchored is None or typeset._near_box(anchored, box)
+    # 真的對話框（被框線圍住）照樣用整個泡泡
+    ok = Image.new("RGB", (400, 400), (90, 90, 90))
+    ImageDraw.Draw(ok).ellipse((60, 60, 340, 340), fill=(255, 255, 255), outline=(0, 0, 0), width=4)
+    b2 = typeset.find_bubble(np.asarray(ok.convert("L")), (160, 130, 240, 270))
+    r1, r2 = typeset.bubble_region(b2), typeset.anchored_region(b2, (160, 130, 240, 270))
+    assert (r1.ox, r1.oy, r1.w, r1.h) == (r2.ox, r2.oy, r2.w, r2.h)
