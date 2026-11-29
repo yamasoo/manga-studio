@@ -840,3 +840,31 @@ def test_packbits_roundtrip():
     n0, n1 = struct.unpack(">2H", counts)
     assert unpack(data[:n0], 257) == arr[0].tobytes()  # 整列同值的快速路徑
     assert unpack(data[n0:n0 + n1], 257) == arr[1].tobytes()
+
+
+def test_speaker_match_assigns_each_magi_box_once():
+    from c2t import speaker_match
+    items = [
+        {"kind": "speech", "bbox": [100, 100, 300, 300]},  # 像素 (100,200)-(300,600)，頁面 1000x2000
+        {"kind": "speech", "bbox": [500, 500, 700, 700]},
+        {"kind": "speech"},  # 沒有座標
+    ]
+    magi_boxes = [(120, 220, 280, 560), (510, 1010, 690, 1390), (900, 1900, 950, 1950)]
+    got = speaker_match.match_speakers(items, (1000, 2000), magi_boxes, ["小春", None, "阿明"])
+    assert got[0]["speaker"] == "小春" and got[0]["score"] > 0.5
+    assert got[1]["speaker"] is None and got[1]["score"] > 0.5  # 對到了，但 Magi 不確定是誰
+    assert got[2] == {"speaker": None, "score": 0.0}
+
+
+def test_magi_trial_parses_page_results():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("magi_trial", Path(__file__).resolve().parent.parent / "tools" / "magi_trial.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    res = {"texts": [[0, 0, 10, 10], [20, 20, 30, 30], [40, 40, 50, 50]],
+           "character_names": ["小春", "unsure"],
+           "text_character_associations": [[0, 0], [1, 1]]}
+    boxes, speakers = mod.magi_speakers_for_page(res)
+    assert boxes[1] == (20.0, 20.0, 30.0, 30.0)
+    assert speakers == ["小春", None, None]
+    assert mod.parse_pages("1-3,5", [1, 2, 3, 4, 5, 6]) == [1, 2, 3, 5]
