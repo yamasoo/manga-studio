@@ -821,3 +821,28 @@ def test_book_auto_page_range_resumes_without_touching_manual_edits(tmp_path, mo
     assert ocr_calls == [1]
     with pytest.raises(app_mod.JobError):
         app_mod._book_auto_task(_FakeJob(), str(wdir), str(mdir), wid, start=50, end=60)
+
+
+def test_speakers_list_pages_and_whole_name_rename(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_mod, "WORKS", tmp_path / "works")
+    client = TestClient(app_mod.app, base_url="http://127.0.0.1")
+    headers = {"X-FE-Token": app_mod.fe.token}
+    wid = client.post("/api/works/import", headers=headers, json={
+        "source_path": str(_make_cbz(tmp_path / "sp.cbz")), "title": "說話者總表",
+    }).json()["work"]["id"]
+    client.post(f"/api/works/{wid}/page/1/ocr", headers=headers, json={"panels": [{"items": [
+        {"kind": "speech", "speaker": "小春", "translation": "早"},
+        {"kind": "speech", "speaker": "小春子", "translation": "嗨"},
+        {"kind": "speech", "speaker": "", "translation": "誰？"},
+        {"kind": "sfx", "translation": "咚"},
+    ]}]})
+    client.post(f"/api/works/{wid}/page/3/ocr", headers=headers, json={"panels": [{"items": [
+        {"kind": "thought", "speaker": "小春", "translation": "……"}]}]})
+    res = client.get(f"/api/works/{wid}/speakers").json()
+    assert res["pages"] == {"小春": [1, 3], "小春子": [1]}
+    assert res["lines"] == 4 and res["unnamed"] == 1
+    r = client.post(f"/api/works/{wid}/replace", headers=headers,
+                    json={"find": "小春", "replace": "阿春", "field": "speaker", "whole": True}).json()
+    assert r["total"] == 2
+    res = client.get(f"/api/works/{wid}/speakers").json()
+    assert res["counts"] == {"阿春": 2, "小春子": 1}

@@ -261,18 +261,30 @@ def api_speakers(work_id: str):
     """說話者候選：全書已填過的說話者（依次數排序）＋術語表中備註標成角色的譯名。"""
     _work_root(work_id)
     meta, docs = workspace.all_pages_ocr(works_dir(), work_id)
-    counts = {}
+    counts, pages, unnamed, total = {}, {}, 0, 0
     for doc in docs:
+        pno = int(doc.get("page") or 0)
         for _pi, _ii, item in typeset.iter_items(doc):
+            if str(item.get("kind") or "speech") in ("mask", "sfx", "sign", "narration"):
+                continue
+            total += 1
             name = str(item.get("speaker") or "").strip()
-            if name:
-                counts[name] = counts.get(name, 0) + 1
+            if not name:
+                unnamed += 1
+                continue
+            counts[name] = counts.get(name, 0) + 1
+            plist = pages.setdefault(name, [])
+            if pno and pno not in plist:
+                plist.append(pno)
     used = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
     names = [n for n, _ in used]
+    from_glossary = []
     for e in glossary.load(workspace.work_dir(works_dir(), work_id)):
         if any(hint in (e.get("note") or "") for hint in SPEAKER_NOTE_HINTS) and e["dst"] not in names:
             names.append(e["dst"])
-    return {"speakers": names, "counts": dict(used)}
+            from_glossary.append(e["dst"])
+    return {"speakers": names, "counts": dict(used), "pages": pages, "from_glossary": from_glossary,
+            "unnamed": unnamed, "lines": total}
 
 
 REPLACE_FIELDS = ("translation", "original", "speaker")
@@ -280,7 +292,9 @@ REPLACE_FIELDS = ("translation", "original", "speaker")
 
 @app.post("/api/works/{work_id}/replace")
 def api_find_replace(work_id: str, body: dict = Body(...)):
-    """全書尋找取代：{"find", "replace", "field": translation|original|speaker, "dry_run": bool}。
+    """全書尋找取代：{"find", "replace", "field": translation|original|speaker, "dry_run": bool, "whole": bool}。
+
+    whole=True 時只取代「整個欄位剛好等於 find」的項目（說話者改名用，避免「小春」吃到「小春子」）。
 
     回傳每頁命中次數；dry_run 只預覽不存檔。已出圖的頁面需重新嵌字才會反映新譯文。
     """
@@ -292,6 +306,7 @@ def api_find_replace(work_id: str, body: dict = Body(...)):
     if field not in REPLACE_FIELDS:
         raise ApiError(400, "不支援的欄位：%s" % field, "bad_request")
     dry = bool(body.get("dry_run"))
+    whole = bool(body.get("whole"))
     try:
         meta = workspace.read_work(works_dir(), work_id)
     except workspace.WorkspaceError as err:
@@ -305,6 +320,11 @@ def api_find_replace(work_id: str, body: dict = Body(...)):
         count = 0
         for _pi, _ii, item in typeset.iter_items(doc):
             val = str(item.get(field) or "")
+            if whole:
+                if val.strip() == find.strip():
+                    count += 1
+                    item[field] = repl.strip()
+                continue
             n = val.count(find)
             if n:
                 count += n
