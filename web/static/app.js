@@ -57,6 +57,10 @@
       h("option", { value: "zip" }, "ZIP（一般壓縮檔，裡面是每頁圖片）"),
       h("option", { value: "pdf" }, "PDF（每頁一張，檔案較大、打包較慢）"),
       h("option", { value: "psd" }, "分層 PSD（每頁一個 .psd 打包成 ZIP，給 Photoshop／Krita 精修）"));
+    const missSel = h("select", {},
+      h("option", { value: "original" }, "放原圖（日文版），頁數保持完整"),
+      h("option", { value: "skip" }, "略過，只匯出已翻譯的頁"),
+      h("option", { value: "render" }, "有譯文的頁當場嵌字，其餘放原圖（較慢）"));
     const startIn = h("input", { type: "number", min: 1, max: total || undefined, placeholder: "1", style: "width:6em" });
     const endIn = h("input", { type: "number", min: 1, max: total || undefined, placeholder: String(total || ""), style: "width:6em" });
     const psdNote = h("div", { class: "muted c2t-small" },
@@ -68,10 +72,6 @@
       psdNote.hidden = !psd;
       missField.hidden = psd;
     };
-    const missSel = h("select", {},
-      h("option", { value: "original" }, "放原圖（日文版），頁數保持完整"),
-      h("option", { value: "skip" }, "略過，只匯出已翻譯的頁"),
-      h("option", { value: "render" }, "有譯文的頁當場嵌字，其餘放原圖（較慢）"));
     FE.modal({
       title: `匯出整本：${w.title}`,
       body: (close) => h("div", { class: "stack" },
