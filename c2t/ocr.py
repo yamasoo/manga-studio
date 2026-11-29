@@ -2,6 +2,7 @@
 import re
 from pathlib import Path
 
+from . import glossary as glossary_mod
 from . import vision_local, vlm
 
 ITEM_KINDS = ("speech", "thought", "narration", "sfx", "sign", "mask")
@@ -283,8 +284,18 @@ def is_degenerate(source, output, threshold=12):
     return src_len > 0 and len(out) > max(200, src_len * 8)
 
 
-def _sakura_translate_one(prov, text, *, target_lang, root=None, should_stop=None, attempts=2):
-    prompt = "将下面的日文文本翻译成%s：\n%s" % (target_lang or "繁體中文", text)
+def _sakura_prompt(text, target_lang, glossary=None):
+    """Sakura v1.0 提示格式；有術語表時改用官方「根据以下术语表」版本。"""
+    target = target_lang or "繁體中文"
+    hits = glossary_mod.match(glossary, [text]) if glossary else []
+    if hits:
+        return "根据以下术语表（可以为空）：\n%s\n将下面的日文文本根据对应关系和备注翻译成%s：\n%s" % (
+            glossary_mod.sakura_lines(hits), target, text)
+    return "将下面的日文文本翻译成%s：\n%s" % (target, text)
+
+
+def _sakura_translate_one(prov, text, *, target_lang, root=None, should_stop=None, attempts=2, glossary=None):
+    prompt = _sakura_prompt(text, target_lang, glossary)
     for _ in range(max(1, attempts)):
         tr = vlm.chat_text(prov, SAKURA_SYSTEM, prompt, root=root, should_stop=should_stop, force_json=False).strip()
         if not is_degenerate(text, tr):
@@ -292,10 +303,10 @@ def _sakura_translate_one(prov, text, *, target_lang, root=None, should_stop=Non
     return text, True
 
 
-def _sakura_translate_batch(prov, texts, *, target_lang, root=None, should_stop=None):
+def _sakura_translate_batch(prov, texts, *, target_lang, root=None, should_stop=None, glossary=None):
     """多行一次送出；行數對不上或輸出退化就回傳 None，由呼叫端退回逐框。"""
     joined = "\n".join(texts)
-    prompt = "将下面的日文文本翻译成%s：\n%s" % (target_lang or "繁體中文", joined)
+    prompt = _sakura_prompt(joined, target_lang, glossary)
     tr = vlm.chat_text(prov, SAKURA_SYSTEM, prompt, root=root, should_stop=should_stop, force_json=False)
     lines = [ln.strip() for ln in str(tr or "").strip().split("\n") if ln.strip()]
     if len(lines) != len(texts):
@@ -305,7 +316,8 @@ def _sakura_translate_batch(prov, texts, *, target_lang, root=None, should_stop=
     return lines
 
 
-def _translate_blocks_line_by_line(prov, blocks, page_no, *, target_lang="繁體中文（台灣用語）", root=None, should_stop=None):
+def _translate_blocks_line_by_line(prov, blocks, page_no, *, target_lang="繁體中文（台灣用語）", root=None, should_stop=None,
+                                   glossary=None):
     """SakuraLLM 等輕量翻譯模型專用翻譯：保留 100% 原始 bbox，不依賴複雜 JSON 輸出。
 
     同一頁的台詞每 SAKURA_BATCH_LINES 行合併成一次請求（讓模型看得到前後句、也少很多往返），
@@ -325,13 +337,15 @@ def _translate_blocks_line_by_line(prov, blocks, page_no, *, target_lang="繁體
         chunk = [e[0] for e in entries[start:start + SAKURA_BATCH_LINES]]
         got = None
         if len(chunk) > 1:
-            got = _sakura_translate_batch(prov, chunk, target_lang=target_lang, root=root, should_stop=should_stop)
+            got = _sakura_translate_batch(prov, chunk, target_lang=target_lang, root=root, should_stop=should_stop,
+                                          glossary=glossary)
         if got is None:
             got = []
             for text in chunk:
                 if should_stop and should_stop():
                     raise vlm.VLMError("已取消")
-                tr, bad = _sakura_translate_one(prov, text, target_lang=target_lang, root=root, should_stop=should_stop)
+                tr, bad = _sakura_translate_one(prov, text, target_lang=target_lang, root=root, should_stop=should_stop,
+                                                glossary=glossary)
                 got.append(tr)
                 review[start + len(got) - 1] = bad
         for i, tr in enumerate(got):
@@ -361,7 +375,8 @@ def _is_sakura_hint(prov, llama_model_path=""):
 
 
 def _ocr_page_local(prov, image_path, page_no, *, source_lang="日文", target_lang="繁體中文（台灣用語）",
-                    reading="rtl", context="", root=None, models_dir=None, llama_model_path="", should_stop=None):
+                    reading="rtl", context="", root=None, models_dir=None, llama_model_path="", should_stop=None,
+                    glossary=None):
     mdir = Path(models_dir) if models_dir else (Path(root) / "models" if root else Path("models"))
     try:
         det = vision_local.detect_comic_text(image_path, mdir, reading=reading)
@@ -374,7 +389,7 @@ def _ocr_page_local(prov, image_path, page_no, *, source_lang="日文", target_l
 
     if _is_sakura_hint(prov, llama_model_path):
         return _translate_blocks_line_by_line(
-            prov, blocks, page_no, target_lang=target_lang, root=root, should_stop=should_stop
+            prov, blocks, page_no, target_lang=target_lang, root=root, should_stop=should_stop, glossary=glossary,
         )
 
     order_desc = "日式右翻（由右到左、由上到下）" if reading != "ltr" else "左翻（由左到右、由上到下）"
@@ -386,6 +401,10 @@ def _ocr_page_local(prov, image_path, page_no, *, source_lang="日文", target_l
     ]
     if context:
         lines.append("前頁脈絡提示（僅供人名與語境參考）：%s" % str(context).strip()[:400])
+    hits = glossary_mod.match(glossary, [b.get("text") for b in blocks]) if glossary else []
+    if hits:
+        lines.append("術語表（以下原文務必使用指定譯法）：")
+        lines.append(glossary_mod.prompt_lines(hits))
     lines.append("OCR 區塊清單（JSON）：")
     lines.append(vlm.json.dumps(blocks, ensure_ascii=False))
     lines.append("請將上述每一條日文翻譯為自然流暢的目標語言，並依規定 JSON 格式輸出（務必保留原始 bbox 座標）。")
@@ -400,25 +419,29 @@ def _ocr_page_local(prov, image_path, page_no, *, source_lang="日文", target_l
         # 若小模型回傳的不是合法 JSON，自動降級為逐框翻譯，避免整頁失敗
         if "不是有效 JSON" in str(err):
             return _translate_blocks_line_by_line(
-                prov, blocks, page_no, target_lang=target_lang, root=root, should_stop=should_stop
+                prov, blocks, page_no, target_lang=target_lang, root=root, should_stop=should_stop, glossary=glossary,
             )
         raise
 
 
 def ocr_page(prov, image_path, page_no, *, source_lang="日文", target_lang="繁體中文（台灣用語）",
              reading="rtl", context="", root=None, models_dir=None, llama_model_path="",
-             chinese_mode="", max_edge=1600, jpeg_quality=88, should_stop=None):
+             chinese_mode="", max_edge=1600, jpeg_quality=88, should_stop=None, glossary=None):
     if vlm.is_local_ocr(prov):
         res = _ocr_page_local(
             prov, image_path, page_no,
             source_lang=source_lang, target_lang=target_lang, reading=reading,
             context=context, root=root, models_dir=models_dir, llama_model_path=llama_model_path,
-            should_stop=should_stop,
+            should_stop=should_stop, glossary=glossary,
         )
     else:
         user_prompt = build_user_prompt(
             page_no, source_lang=source_lang, target_lang=target_lang, reading=reading, context=context
         )
+        if glossary:
+            # 看圖模式拿不到原文，先送出前 80 條（長詞優先）
+            top = sorted(glossary, key=lambda e: -len(e.get("src") or ""))[:80]
+            user_prompt += "\n術語表（畫面上出現這些原文時務必使用指定譯法）：\n" + glossary_mod.prompt_lines(top)
         raw = vlm.vision_json(
             prov, image_path, SYSTEM_PROMPT, user_prompt,
             root=root, max_edge=max_edge, jpeg_quality=jpeg_quality, should_stop=should_stop,

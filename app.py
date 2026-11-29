@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from fekit import ApiError, JobError, JobRunner, install  # noqa: E402
 
 from c2t import __version__ as C2T_VERSION  # noqa: E402
-from c2t import export, ingest, llama_mgr, ocr, settings, typeset, vision_local, vlm, workspace  # noqa: E402
+from c2t import export, glossary, ingest, llama_mgr, ocr, settings, typeset, vision_local, vlm, workspace  # noqa: E402
 
 WEB = ROOT / "web"
 FEKIT = ROOT / "vendor" / "fekit"
@@ -212,6 +212,96 @@ def api_convert_chinese(work_id: str, body: dict = Body(...)):
     return {"ok": True, "mode": mode, "converted_pages": converted}
 
 
+# ---- 術語表與全書尋找取代 ----------------------------------------------------------------
+
+def _work_root(work_id):
+    try:
+        root = workspace.work_dir(works_dir(), work_id)
+    except workspace.WorkspaceError as err:
+        raise ApiError(404, str(err), "not_found")
+    if not (root / "work.json").is_file():
+        raise ApiError(404, "找不到作品：%s" % work_id, "not_found")
+    return root
+
+
+@app.get("/api/works/{work_id}/glossary")
+def api_get_glossary(work_id: str):
+    root = _work_root(work_id)
+    entries = glossary.load(root)
+    return {"entries": entries, "tsv": glossary.to_tsv(entries)}
+
+
+@app.post("/api/works/{work_id}/glossary")
+def api_save_glossary(work_id: str, body: dict = Body(...)):
+    """存術語表：body 可給 {"tsv": "原文\t譯文\t備註…"} 或 {"entries": [...]}。"""
+    root = _work_root(work_id)
+    if isinstance(body.get("entries"), list):
+        entries = glossary.parse(glossary.to_tsv([e for e in body["entries"] if isinstance(e, dict)]))
+    else:
+        entries = glossary.parse(body.get("tsv") or "")
+    glossary.save(root, entries)
+    return {"ok": True, "entries": entries, "count": len(entries)}
+
+
+@app.get("/api/works/{work_id}/glossary.tsv")
+def api_download_glossary(work_id: str):
+    root = _work_root(work_id)
+    return PlainTextResponse(
+        glossary.to_tsv(glossary.load(root)),
+        media_type="text/tab-separated-values; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="glossary.tsv"'},
+    )
+
+
+REPLACE_FIELDS = ("translation", "original", "speaker")
+
+
+@app.post("/api/works/{work_id}/replace")
+def api_find_replace(work_id: str, body: dict = Body(...)):
+    """全書尋找取代：{"find", "replace", "field": translation|original|speaker, "dry_run": bool}。
+
+    回傳每頁命中次數；dry_run 只預覽不存檔。已出圖的頁面需重新嵌字才會反映新譯文。
+    """
+    find = str(body.get("find") or "")
+    if not find:
+        raise ApiError(400, "請輸入要尋找的文字", "bad_request")
+    repl = str(body.get("replace") or "")
+    field = str(body.get("field") or "translation")
+    if field not in REPLACE_FIELDS:
+        raise ApiError(400, "不支援的欄位：%s" % field, "bad_request")
+    dry = bool(body.get("dry_run"))
+    try:
+        meta = workspace.read_work(works_dir(), work_id)
+    except workspace.WorkspaceError as err:
+        raise ApiError(404, str(err), "not_found")
+    hits, total = [], 0
+    for p in meta.get("pages") or []:
+        pno = int(p["page"])
+        doc = workspace.read_page_ocr(works_dir(), work_id, pno)
+        if not doc.get("exists"):
+            continue
+        count = 0
+        for _pi, _ii, item in typeset.iter_items(doc):
+            val = str(item.get(field) or "")
+            n = val.count(find)
+            if n:
+                count += n
+                item[field] = val.replace(find, repl)
+        if count:
+            total += count
+            hits.append({"page": pno, "count": count})
+            if not dry:
+                workspace.save_page_ocr(works_dir(), work_id, pno, doc)
+    rendered = set(meta.get("rendered_done_pages") or [])
+    return {
+        "ok": True,
+        "dry_run": dry,
+        "total": total,
+        "pages": hits,
+        "stale_rendered": [h["page"] for h in hits if h["page"] in rendered],
+    }
+
+
 # ---- 背景任務：單頁／整本 VLM OCR 與翻譯 -----------------------------------------------
 
 def _ocr_task(job, wdir, work_id, page_no=None, force=False, provider_id=None):
@@ -242,6 +332,7 @@ def _ocr_task(job, wdir, work_id, page_no=None, force=False, provider_id=None):
     job.set(progress=(0, len(targets)))
     done, skipped = 0, 0
     prev_context = ""
+    terms = glossary.load(workspace.work_dir(wdir, work_id))
     for idx, p in enumerate(targets, 1):
         job.checkpoint()
         pno = int(p["page"])
@@ -261,6 +352,7 @@ def _ocr_task(job, wdir, work_id, page_no=None, force=False, provider_id=None):
                 target_lang=meta.get("target_lang", "繁體中文（台灣用語）"),
                 reading=meta.get("reading", "rtl"),
                 context=prev_context,
+                glossary=terms,
                 root=ROOT,
                 models_dir=MODELS,
                 llama_model_path=llama_model_path,
@@ -490,6 +582,7 @@ def _run_one_page_auto(job, cfg, prov, meta, wdir, mdir, work_id, pno, llama_mod
             target_lang=meta.get("target_lang", "繁體中文（台灣用語）"),
             reading=reading,
             context=context,
+            glossary=glossary.load(workspace.work_dir(wdir, work_id)),
             root=ROOT,
             models_dir=mdir,
             llama_model_path=llama_model_path,

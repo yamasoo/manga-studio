@@ -554,7 +554,7 @@ def _sakura_mock(reply_fn):
         def do_POST(self):
             length = int(self.headers.get("Content-Length") or 0)
             req = json.loads(self.rfile.read(length).decode("utf-8"))
-            text = req["messages"][-1]["content"].split("：\n", 1)[1]
+            text = req["messages"][-1]["content"].rsplit("：\n", 1)[1]
             requests.append(text)
             raw = json.dumps({"choices": [{"message": {"content": reply_fn(text)}}]}).encode("utf-8")
             self.send_response(200)
@@ -609,3 +609,63 @@ def test_sakura_falls_back_per_box_and_flags_degenerate_output():
     assert [i["translation"] for i in items] == ["早安", "還好嗎？", "うん"]
     assert items[2]["review"] is True and "review" not in items[0]
     assert len(requests) == 1 + 2 + 2  # 1 次整頁 + 2 框各 1 次 + 退化框重試 2 次
+
+
+def test_glossary_parse_formats_and_match():
+    from c2t import glossary
+    text = "# 原文\t譯文\t備註\n花子\t花子\t女主角\n山田花子->山田花子 #全名\n無效行\nアキラ\t阿明\n"
+    entries = glossary.parse(text)
+    assert [e["src"] for e in entries] == ["花子", "山田花子", "アキラ"]
+    assert entries[1]["note"] == "全名"
+    hits = glossary.match(entries, ["山田花子さん、おはよう"])
+    assert [e["src"] for e in hits] == ["山田花子", "花子"]  # 長詞優先、沒出現的アキラ不送
+    assert glossary.parse(glossary.to_tsv(entries)) == entries
+
+
+def test_sakura_prompt_includes_only_matched_glossary():
+    seen = []
+    srv, prov, _ = _sakura_mock(lambda t: "\n".join("譯" for _ in t.split("\n")))
+    orig_chat = ocr.vlm.chat_text
+
+    def spy(p, sys_prompt, user_prompt, **kw):
+        seen.append(user_prompt)
+        return orig_chat(p, sys_prompt, user_prompt, **kw)
+
+    ocr.vlm.chat_text = spy
+    try:
+        terms = [{"src": "元気", "dst": "精神", "note": ""}, {"src": "アキラ", "dst": "阿明", "note": "男主角"}]
+        ocr._translate_blocks_line_by_line(prov, _SAKURA_BLOCKS, 1, glossary=terms)
+    finally:
+        ocr.vlm.chat_text = orig_chat
+        srv.shutdown()
+        srv.server_close()
+    assert len(seen) == 1
+    assert seen[0].startswith("根据以下术语表（可以为空）：\n元気->精神\n")
+    assert "アキラ" not in seen[0]
+
+
+def test_glossary_and_find_replace_api(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_mod, "WORKS", tmp_path / "works")
+    client = TestClient(app_mod.app, base_url="http://127.0.0.1")
+    headers = {"X-FE-Token": app_mod.fe.token}
+    wid = client.post("/api/works/import", headers=headers, json={
+        "source_path": str(_make_cbz(tmp_path / "g.cbz")), "title": "術語測試",
+    }).json()["work"]["id"]
+
+    r = client.post(f"/api/works/{wid}/glossary", headers=headers, json={"tsv": "アキラ\t阿明\t男主角\n"})
+    assert r.status_code == 200 and r.json()["count"] == 1
+    assert client.get(f"/api/works/{wid}/glossary").json()["entries"][0]["dst"] == "阿明"
+    assert "アキラ\t阿明\t男主角" in client.get(f"/api/works/{wid}/glossary.tsv").text
+    assert client.post(f"/api/works/{wid}/glossary", json={"tsv": "a\tb"}).status_code == 403  # 沒帶 Token
+    assert client.get("/api/works/nope/glossary").status_code == 404
+
+    for pno, tr in ((1, "阿亮你好"), (2, "阿亮！阿亮！")):
+        client.post(f"/api/works/{wid}/page/{pno}/ocr", headers=headers, json={"panels": [{"items": [
+            {"kind": "speech", "original": "アキラ", "translation": tr}]}]})
+    r = client.post(f"/api/works/{wid}/replace", headers=headers,
+                    json={"find": "阿亮", "replace": "阿明", "dry_run": True})
+    assert r.json()["total"] == 3 and [p["page"] for p in r.json()["pages"]] == [1, 2]
+    assert client.get(f"/api/works/{wid}/page/2/ocr").json()["panels"][0]["items"][0]["translation"] == "阿亮！阿亮！"
+    client.post(f"/api/works/{wid}/replace", headers=headers, json={"find": "阿亮", "replace": "阿明"})
+    assert client.get(f"/api/works/{wid}/page/2/ocr").json()["panels"][0]["items"][0]["translation"] == "阿明！阿明！"
+    assert client.post(f"/api/works/{wid}/replace", headers=headers, json={"find": ""}).status_code == 400

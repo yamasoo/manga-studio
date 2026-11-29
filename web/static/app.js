@@ -161,6 +161,7 @@
           type: "button",
           onclick: () => startJob("/api/task/ocr", { work_id: workId, force: false }),
         }, "全書一鍵辨識"),
+        h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/terms` }, "術語表／尋找取代"),
         h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}/export` }, "匯出全書劇本"),
         h("a", { class: "btn btn-sm", href: `/api/works/${encodeURIComponent(workId)}/export/cbz`, download: "" }, "下載翻譯漫畫（.cbz）"),
         h("span", { class: "grow" }),
@@ -205,6 +206,85 @@
                     download: `${workId}_p${String(pno).padStart(3, "0")}.png`,
                   }, "下載 PNG"))));
           }))))));
+  };
+
+  /* ── 術語表與全書尋找取代 ── */
+  PAGES["work/:id/terms"] = async (ctx) => {
+    const workId = decodeURIComponent(ctx.params.id);
+    const base = `/api/works/${encodeURIComponent(workId)}`;
+    const [wData, gData] = await Promise.all([
+      FE.api(base, { signal: ctx.signal }),
+      FE.api(`${base}/glossary`, { signal: ctx.signal }),
+    ]);
+    const work = wData.work;
+    ctx.crumbs([
+      { label: "作品列表", href: "#/works" },
+      { label: work.title, href: `#/work/${encodeURIComponent(workId)}` },
+      { label: "術語表／尋找取代" },
+    ]);
+
+    const countEl = h("span", { class: "muted c2t-small" }, `目前 ${(gData.entries || []).length} 條`);
+    const tsvEl = h("textarea", {
+      rows: 14,
+      spellcheck: false,
+      style: "width:100%; font-family:monospace",
+      placeholder: "每行一條：原文<Tab>譯文<Tab>備註（也可貼 Sakura 格式：原文->譯文 #備註）",
+    }, gData.tsv || "");
+    const saveGlossary = async () => {
+      try {
+        const res = await FE.api(`${base}/glossary`, { body: { tsv: tsvEl.value }, signal: ctx.signal });
+        countEl.textContent = `目前 ${res.count} 條`;
+        FE.toast(`已儲存術語表（${res.count} 條），之後的辨識翻譯會自動套用`, "ok");
+      } catch (err) {
+        FE.fail(err);
+      }
+    };
+
+    const findEl = h("input", { type: "text", placeholder: "要找的文字" });
+    const replEl = h("input", { type: "text", placeholder: "取代成（可留空＝刪除）" });
+    const fieldEl = h("select", {},
+      h("option", { value: "translation" }, "譯文"),
+      h("option", { value: "original" }, "原文"),
+      h("option", { value: "speaker" }, "說話者"));
+    const resultEl = h("div", { class: "muted c2t-small" });
+    const runReplace = async (dry) => {
+      try {
+        const res = await FE.api(`${base}/replace`, {
+          body: { find: findEl.value, replace: replEl.value, field: fieldEl.value, dry_run: dry },
+          signal: ctx.signal,
+        });
+        const pagesTxt = (res.pages || []).map((p) => `第 ${p.page} 頁 ×${p.count}`).join("、") || "沒有找到";
+        let msg = `${dry ? "預覽" : "已取代"}：共 ${res.total} 處（${pagesTxt}）`;
+        if (!dry && (res.stale_rendered || []).length) {
+          msg += `。其中 ${res.stale_rendered.length} 頁已有成品圖，需重新嵌字或「全書一鍵完成（強制）」才會更新圖片`;
+        }
+        resultEl.textContent = msg;
+        if (!dry && res.total) FE.toast(`已取代 ${res.total} 處`, "ok");
+      } catch (err) {
+        FE.fail(err);
+      }
+    };
+
+    ctx.view(h("div", { class: "stack c2t-page" },
+      h("div", { class: "row" },
+        h("h1", { class: "c2t-title grow" }, "術語表／尋找取代"),
+        h("a", { class: "btn btn-sm", href: `#/work/${encodeURIComponent(workId)}` }, "← 回作品")),
+      h("section", { class: "card stack" },
+        h("div", { class: "row" },
+          h("b", { class: "grow" }, "作品術語表（人名、專有名詞的固定譯法）"),
+          countEl),
+        h("div", { class: "muted c2t-small" }, "翻譯時只會把本頁原文真的出現的詞條送給模型；SakuraLLM 會使用官方術語表格式。改完按儲存，已翻好的頁面不會自動重翻。"),
+        tsvEl,
+        h("div", { class: "row c2t-tight" },
+          h("button", { class: "btn btn-primary btn-sm", type: "button", onclick: saveGlossary }, "儲存術語表"),
+          h("a", { class: "btn btn-sm", href: `${base}/glossary.tsv`, download: "glossary.tsv" }, "下載 TSV"))),
+      h("section", { class: "card stack" },
+        h("b", {}, "全書尋找取代"),
+        h("div", { class: "row c2t-tight", style: "flex-wrap:wrap" },
+          fieldEl, findEl, h("span", {}, "→"), replEl,
+          h("button", { class: "btn btn-sm", type: "button", onclick: () => runReplace(true) }, "預覽"),
+          h("button", { class: "btn btn-primary btn-sm", type: "button", onclick: () => runReplace(false) }, "全部取代")),
+        resultEl)));
   };
 
   /* ── 左圖右文校對頁 ── */
