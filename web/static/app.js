@@ -1313,7 +1313,7 @@
             : "⚠ 未安裝 onnxruntime / opencv-python-headless，請先執行 pip install -r requirements.txt"),
         ...Object.values(vstat.models || {}).map((m) => h("div", { class: "row c2t-small" },
           h("b", { class: "grow" }, m.name),
-          h("span", { class: "muted" }, m.exists ? `✓ 已下載（${m.size_mb} MB）` : `⚠ 未下載（約 ${m.expected_mb} MB）`)))),
+          h("span", { class: "muted" }, m.exists ? `✓ 已下載（${m.size_mb} MB）` : (m.optional ? "選配：未安裝（不影響使用）" : `⚠ 未下載（約 ${m.expected_mb} MB）`))))),
       h("section", { class: "card stack" },
         h("h2", { class: "card-title" }, "辨識、繁簡轉換與圖片縮放"),
         h("div", { class: "row", style: "flex-wrap:wrap" },

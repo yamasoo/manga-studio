@@ -772,3 +772,16 @@ def test_magi_trial_parses_page_results():
     assert boxes[1] == (20.0, 20.0, 30.0, 30.0)
     assert speakers == ["小春", None, None]
     assert mod.parse_pages("1-3,5", [1, 2, 3, 4, 5, 6]) == [1, 2, 3, 5]
+
+
+def test_optional_models_skipped_by_download_all(tmp_path, monkeypatch):
+    from c2t import vision_local
+    calls = []
+    monkeypatch.setattr(vision_local, "download_model", lambda key, *_a, **_kw: calls.append(key))
+    keys = list(vision_local.MODELS.keys())
+    app_mod._download_vision_task(_FakeJob(), str(tmp_path), keys, False, [])
+    assert "manga_ocr_enc_int8" not in calls and "ctd" in calls
+    calls.clear()
+    app_mod._download_vision_task(_FakeJob(), str(tmp_path), ["manga_ocr_enc_int8"], False, ["manga_ocr_enc_int8"])
+    assert calls == ["manga_ocr_enc_int8"]
+    assert vision_local.ocr_variant_ready(tmp_path, "int8") is False

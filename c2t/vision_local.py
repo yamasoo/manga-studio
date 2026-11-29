@@ -42,6 +42,22 @@ MODELS = {
         "size_mb": 500,
         "min_bytes": 1024 * 1024,
     },
+    "manga_ocr_enc_int8": {
+        "name": "manga-ocr 視覺編碼器 int8 量化版（選配，CPU 較快）",
+        "filename": "manga_ocr_encoder_int8.onnx",
+        "url": "https://huggingface.co/onnx-community/manga-ocr-base-ONNX/resolve/main/onnx/encoder_model_int8.onnx",
+        "size_mb": 87,
+        "min_bytes": 1024 * 1024,
+        "optional": True,
+    },
+    "manga_ocr_dec_int8": {
+        "name": "manga-ocr 文字解碼器 int8 量化版（選配，CPU 較快）",
+        "filename": "manga_ocr_decoder_int8.onnx",
+        "url": "https://huggingface.co/onnx-community/manga-ocr-base-ONNX/resolve/main/onnx/decoder_model_int8.onnx",
+        "size_mb": 30,
+        "min_bytes": 1024 * 1024,
+        "optional": True,
+    },
     "manga_ocr_vocab": {
         "name": "manga-ocr 日文字典（vocab.txt）",
         "filename": "manga_ocr_vocab.txt",
@@ -107,6 +123,7 @@ def models_status(models_dir):
             "exists": size >= min_b,
             "size_mb": round(size / (1024 * 1024), 1) if size else 0,
             "expected_mb": info["size_mb"],
+            "optional": bool(info.get("optional")),
         }
     rt = runtime_available()
     clean_ready = rt and items["ctd"]["exists"] and items["lama"]["exists"]
@@ -507,11 +524,29 @@ def decode_manga_tokens(token_ids, vocab):
     return text
 
 
-def ocr_manga_crop(crop_pil, models_dir, *, max_len=128):
-    """對單一對話框裁切圖（PIL Image）執行本機 manga-ocr ONNX 辨識。"""
+OCR_VARIANTS = {
+    "fp32": ("manga_ocr_enc", "manga_ocr_dec"),
+    "int8": ("manga_ocr_enc_int8", "manga_ocr_dec_int8"),
+}
+
+
+def ocr_variant_ready(models_dir, variant):
+    keys = OCR_VARIANTS.get(variant)
+    if not keys:
+        return False
+    for k in keys:
+        p = model_path(models_dir, k)
+        if not (p.is_file() and p.stat().st_size >= MODELS[k]["min_bytes"]):
+            return False
+    return True
+
+
+def ocr_manga_crop(crop_pil, models_dir, *, max_len=128, variant="fp32"):
+    """對單一對話框裁切圖（PIL Image）執行本機 manga-ocr ONNX 辨識。variant：fp32（預設）或 int8。"""
     np, _, _ = _require_deps()
-    enc = _get_session(model_path(models_dir, "manga_ocr_enc"))
-    dec = _get_session(model_path(models_dir, "manga_ocr_dec"))
+    enc_key, dec_key = OCR_VARIANTS.get(variant) or OCR_VARIANTS["fp32"]
+    enc = _get_session(model_path(models_dir, enc_key))
+    dec = _get_session(model_path(models_dir, dec_key))
     vocab = _load_manga_vocab(models_dir)
 
     img = crop_pil.convert("L").convert("RGB").resize((224, 224), Image.Resampling.BILINEAR)

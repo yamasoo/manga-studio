@@ -539,14 +539,17 @@ def api_llama_stop():
     return llama_mgr.stop()
 
 
-def _download_vision_task(job, mdir, keys, force=False):
+def _download_vision_task(job, mdir, keys, force=False, explicit=()):
+    explicit = set(explicit or ())
     st = vision_local.models_status(mdir)["models"]
     job.set(progress=(0, len(keys)))
     for idx, key in enumerate(keys, 1):
         job.checkpoint()
         info = vision_local.MODELS.get(key)
-        if not info:
+        if not info or not info.get("url"):
             continue
+        if info.get("optional") and key not in explicit:
+            continue  # 選配模型只在明確指定時下載
         if not force and st.get(key, {}).get("exists"):
             job.say("已存在 %s，略過" % info["filename"], "dim")
             job.set(progress=(idx, len(keys)))
@@ -574,7 +577,7 @@ def api_start_vision_download(body: dict = Body(default={})):
     if not keys:
         raise ApiError(400, "沒有指定要下載的模型", "bad_request")
     return runner.start(
-        _download_vision_task, str(MODELS), keys, force,
+        _download_vision_task, str(MODELS), keys, force, list(req_keys or []),
         kind="vision_download", title="下載本機漫畫視覺與 OCR 模型",
     ).summary()
 
