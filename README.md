@@ -75,6 +75,13 @@ python -m venv .venv
 
 > 若不裝 `llama.cpp`，也可以在設定頁將預設 provider 切為 **「外部 OpenAI 相容 API 翻譯」**，填入任意 OpenAI 相容服務的 `base_url`、`model` 與 API Key（自動存入系統金鑰庫 `keyring`）。
 
+### 4.（選用）Magi v2 自動找說話者（實驗，CPU）
+[Magi v2](https://huggingface.co/ragavsachdeva/magiv2) 能偵測每格的角色、判斷對話框是誰說的。本工具再把全書同一個角色分成一群，讓你替每群取名後一次填進說話者欄。模型只授權非商業用途。
+1. 「設定」頁的 **「Magi v2 說話者辨識」** 卡片：按 **「下載 Magi v2 模型」**（約 2 GB，存到 `models/magiv2/`；若 Hugging Face 快取裡已有同版本會直接沿用）。
+2. Magi 需要 PyTorch，不裝進主程式環境：按 **「建立執行環境」** 會在 `models/magi-venv/` 安裝 CPU 版 torch 與 transformers（約 1 GB）；或在「指定 Python」填一個已裝好這些套件的 `python.exe`。
+3. 到作品的 **「術語表／尋找取代／說話者」** 頁，選頁碼範圍按 **「用 Magi 辨識說話者」**（CPU 實測每頁約 2.6 秒，結果存在 `works/<作品>/magi/`，可斷點續跑）。
+4. 表格會列出每個角色的代表圖、台詞數與出現頁；填名字後按 **「填入」** 或 **「全部填入說話者」**（預設只填空白的說話者）。分得太粗或太細時，調「分群相似度」再按「重新分群」，不必重跑模型。
+
 ---
 
 ## 未來構想（尚未實作）
@@ -86,7 +93,6 @@ python -m venv .venv
   - 已測試、證明不可行的作法：在 CPU 上整批推論反而慢了 2.5 倍；BERT 解碼器也無法用 Optimum 匯出 KV cache。
   - 還可以嘗試的作法：改用 onnx-community 提供的 int8 量化版（編碼器 87 MB、解碼器 30 MB），但要先確認辨識準確度不會下降。
 - **分層 PSD 匯出**：把原圖、無字底圖、每個文字框分別存成一層，方便在 Photoshop 或 Krita 裡精修。這個功能不需要額外的模型。
-- **說話者辨識**：使用 [Magi v2](https://huggingface.co/ragavsachdeva/magiv2)（需要 PyTorch，模型只授權非商業用途）。試跑結果：用 CPU 每頁約 2–3 秒，第 6–10 頁有 19/33 個文字框能對上。不過它需要事先準備「角色圖鑑」才認得出角色，而且在 transformers 4.57 上，負責認角色的權重可能沒有正確載入。
 - **換用其他文字偵測模型**（例如 YOLO 系列）：這類模型只輸出文字框，擦字時仍需要 CTD 產生的遮罩。換之前應先在自己的作品上做 A/B 比較，看漏偵測率是否真的比較低。
 
 ## 資料目錄與隱私保護

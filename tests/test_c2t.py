@@ -846,3 +846,72 @@ def test_speakers_list_pages_and_whole_name_rename(tmp_path, monkeypatch):
     assert r["total"] == 2
     res = client.get(f"/api/works/{wid}/speakers").json()
     assert res["counts"] == {"阿春": 2, "小春子": 1}
+
+
+def _unit(vec):
+    import numpy as np
+
+    v = np.asarray(vec, dtype=np.float32)
+    return v / np.linalg.norm(v)
+
+
+def test_magi_cluster_respects_same_page_constraints():
+    import numpy as np
+
+    from c2t import magi
+
+    a, b = _unit([1, 0, 0]), _unit([0, 1, 0])
+    a2 = _unit([0.95, 0.05, 0])
+    pad = lambda v: np.concatenate([v, np.zeros(765, dtype=np.float32)])  # noqa: E731
+    pages = [
+        # 第 1 頁：角色 0、1 是 A 和 B（Magi 判斷不同人）
+        (1, {"characters": [[0, 0, 10, 10], [0, 0, 20, 20]], "page_clusters": [0, 1]}, np.stack([pad(a), pad(b)])),
+        # 第 2 頁：兩個框都是 A（Magi 判斷同一人）
+        (2, {"characters": [[0, 0, 10, 10], [0, 0, 10, 10]], "page_clusters": [0, 0]}, np.stack([pad(a2), pad(a)])),
+        # 第 3 頁：一個很像 A 一個很像 B，但同頁 Magi 說是不同人
+        (3, {"characters": [[0, 0, 10, 10], [0, 0, 10, 10]], "page_clusters": [0, 1]}, np.stack([pad(a), pad(b)])),
+    ]
+    groups = magi.cluster_characters(pages, similarity=0.8)
+    assert groups[(1, 0)] == groups[(2, 0)] == groups[(2, 1)] == groups[(3, 0)]
+    assert groups[(1, 1)] == groups[(3, 1)]
+    assert groups[(1, 0)] != groups[(1, 1)]
+    assert groups[(1, 0)] == 0  # 出現最多次的角色排第一
+
+
+def test_magi_link_summarize_and_apply():
+    from c2t import magi
+
+    doc = {"page": 5, "panels": [{"slot": 1, "items": [
+        {"kind": "speech", "speaker": "", "original": "a", "bbox": [100, 100, 200, 200]},
+        {"kind": "speech", "speaker": "小春", "original": "b", "bbox": [500, 500, 600, 600]},
+        {"kind": "sfx", "speaker": "", "original": "c", "bbox": [100, 100, 200, 200]},
+        {"kind": "speech", "speaker": "", "original": "d", "bbox": [900, 900, 950, 950]},
+    ]}]}
+    mp = {"texts": [[110, 110, 190, 190], [510, 510, 590, 590]], "characters": [[0, 0, 300, 300], [0, 400, 300, 700]],
+          "text_character": [[0, 1], [1, 1]]}
+    links = magi.link_items(doc, mp)
+    assert [(ii, ti, ci) for _pi, ii, _it, ti, ci in links] == [(0, 0, 1), (1, 1, 1)]
+    groups = {(5, 0): 1, (5, 1): 0}
+    summ = magi.summarize({5: mp}, {5: doc}, groups)
+    top = summ["characters"][0]
+    assert top["id"] == 0 and top["lines"] == 2 and top["suggest"] == "小春" and top["unnamed"] == 1
+    assert summ["linked_lines"] == 2
+    assert magi.apply_names(doc, mp, groups, 5, {0: "小春"}) == 1
+    assert doc["panels"][0]["items"][0]["speaker"] == "小春"
+    assert magi.apply_names(doc, mp, groups, 5, {0: "阿明"}) == 0  # 預設不覆蓋
+    assert magi.apply_names(doc, mp, groups, 5, {0: "阿明"}, overwrite=True) == 2
+
+
+def test_magi_status_and_settings(tmp_path, monkeypatch):
+    from c2t import magi, settings
+
+    monkeypatch.setattr(magi, "hf_cache_snapshot", lambda: None)
+    st = magi.status({"magi": {"python": str(tmp_path / "nope.exe")}}, tmp_path / "models")
+    assert not st["model_ready"] and not st["ready"]
+    assert st["runtime"]["source"] == "config" and not st["runtime"]["ok"]
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text("{}", encoding="utf-8")
+    saved = settings.save({"magi": {"python": "", "threads": 4, "similarity": 0.8}}, path=cfg_path)
+    assert saved["magi"]["threads"] == 4
+    with pytest.raises(ValueError):
+        settings.save({"magi": {"similarity": 2}}, path=cfg_path)
