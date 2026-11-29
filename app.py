@@ -2,6 +2,7 @@
 
 啟動請用 python run.py（或雙擊 start.bat）。
 """
+import json
 import os
 import sys
 import time
@@ -17,7 +18,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from fekit import ApiError, JobError, JobRunner, install  # noqa: E402
 
 from c2t import __version__ as C2T_VERSION  # noqa: E402
-from c2t import export, glossary, ingest, llama_mgr, ocr, settings, typeset, vision_local, vlm, workspace  # noqa: E402
+from c2t import cast, export, glossary, ingest, llama_mgr, magi_env, ocr, settings, typeset, vision_local, vlm, workspace  # noqa: E402
 
 WEB = ROOT / "web"
 FEKIT = ROOT / "vendor" / "fekit"
@@ -342,6 +343,195 @@ def api_find_replace(work_id: str, body: dict = Body(...)):
         "pages": hits,
         "stale_rendered": [h["page"] for h in hits if h["page"] in rendered],
     }
+
+
+# ---- 選配：自動說話者（Magi v2 角色偵測＋角色圖鑑） ------------------------------------
+
+@app.get("/api/magi/status")
+def api_magi_status():
+    return magi_env.status(MODELS)
+
+
+def _magi_install_task(job, mdir):
+    steps = magi_env.install_steps(mdir)
+    job.set(progress=(0, len(steps) + 1))
+    magi_env.root(mdir).mkdir(parents=True, exist_ok=True)
+    env = magi_env.child_env(mdir)
+    for idx, (label, cmd) in enumerate(steps, 1):
+        job.checkpoint()
+        if idx == 1 and magi_env.python_path(mdir).is_file():
+            job.say("已有獨立環境，略過建立", "dim")
+            job.set(progress=(idx, len(steps) + 1))
+            continue
+        job.set(note="%s…" % label)
+        job.say(label)
+        rc, tail = magi_env.run_streaming(
+            cmd, env=env, should_stop=lambda: job.stopping,
+            on_line=lambda line, label=label: job.set(note="%s：%s" % (label, line[-120:])),
+        )
+        job.checkpoint()
+        if rc != 0:
+            raise JobError("%s失敗（代碼 %s）：\n%s" % (label, rc, "\n".join(tail[-8:])))
+        job.set(progress=(idx, len(steps) + 1))
+    try:
+        versions = magi_env.write_marker(mdir)
+    except magi_env.MagiError as err:
+        raise JobError(str(err))
+    job.set(progress=(len(steps) + 1, len(steps) + 1))
+    return {"summary": "自動說話者元件已安裝（PyTorch %s，CPU）" % versions.get("torch", "?"), "refresh": ["settings"]}
+
+
+@app.post("/api/task/magi/install")
+def api_start_magi_install(body: dict = Body(default={})):
+    return runner.start(_magi_install_task, str(MODELS), kind="magi_install",
+                        title="下載自動說話者元件（Magi v2，CPU）").summary()
+
+
+def _magi_detect_task(job, wdir, mdir, work_id, start=None, end=None, force=False):
+    if not magi_env.status(mdir)["ready"]:
+        raise JobError("尚未安裝自動說話者元件，請先到「設定」頁下載")
+    meta = workspace.read_work(wdir, work_id)
+    root = workspace.work_dir(wdir, work_id)
+    pages = [int(p["page"]) for p in meta.get("pages") or []]
+    lo, hi = int(start or pages[0]), int(end or pages[-1])
+    targets = [p for p in pages if min(lo, hi) <= p <= max(lo, hi)]
+    done_pages = cast.load_detections(root)["pages"]
+    if not force:
+        targets = [p for p in targets if str(p) not in done_pages]
+    if not targets:
+        return {"summary": "這些頁面都已偵測過角色（要重跑請勾「重新偵測」）", "work_id": work_id, "refresh": ["cast"]}
+    out_dir = cast.magi_dir(root)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    job_path = out_dir / "job.json"
+    job_path.write_text(json.dumps({
+        "out_dir": str(out_dir),
+        "pages": [{"page": p, "image": str(workspace.page_image_path(wdir, work_id, p))} for p in targets],
+    }, ensure_ascii=False), encoding="utf-8")
+    job.set(progress=(0, len(targets)), note="載入 Magi 模型（CPU，約數十秒）…")
+    stats = {"chars": 0}
+
+    def on_line(line):
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            return
+        if "page" in ev:
+            stats["chars"] += int(ev.get("characters") or 0)
+            job.set(progress=(int(ev["done"]), int(ev["total"])),
+                    note="第 %d 頁：%d 個角色、%d 個文字框" % (ev["page"], ev.get("characters", 0), ev.get("texts", 0)))
+        elif ev.get("event") == "loaded":
+            job.say("模型載入 %.1f 秒" % ev.get("seconds", 0), "dim")
+
+    rc, tail = magi_env.run_streaming(
+        magi_env.worker_command(mdir, job_path, ROOT), env=magi_env.child_env(mdir),
+        on_line=on_line, should_stop=lambda: job.stopping, cwd=str(ROOT),
+    )
+    job.checkpoint()
+    if rc != 0:
+        raise JobError("角色偵測失敗（代碼 %s）：\n%s" % (rc, "\n".join(tail[-10:])))
+    return {"summary": "已偵測 %d 頁、%d 個角色，請到「角色圖鑑」替各組命名" % (len(targets), stats["chars"]),
+            "work_id": work_id, "refresh": ["cast"]}
+
+
+@app.post("/api/task/magi/detect")
+def api_start_magi_detect(body: dict = Body(...)):
+    work_id = str(body.get("work_id") or "").strip()
+    if not work_id:
+        raise ApiError(400, "缺少 work_id", "bad_request")
+    _work_root(work_id)
+    try:
+        start = int(body["start"]) if body.get("start") not in (None, "") else None
+        end = int(body["end"]) if body.get("end") not in (None, "") else None
+    except (TypeError, ValueError):
+        raise ApiError(400, "頁碼範圍必須是數字", "bad_request")
+    return runner.start(_magi_detect_task, str(works_dir()), str(MODELS), work_id, start, end, bool(body.get("force")),
+                        kind="magi_detect", title="偵測角色：%s" % work_id).summary()
+
+
+def _cast_state(work_id, strictness="normal"):
+    root = _work_root(work_id)
+    data = cast.load_detections(root)
+    keys, mat = cast.load_embeddings(root, data)
+    labels = cast.load_labels(root)
+    thr = cast.STRICTNESS.get(strictness, cast.DEFAULT_THRESHOLD)
+    groups = cast.build_groups(keys, mat, cast.cluster(mat, thr), labels, thr) if keys else []
+    return root, data, keys, mat, groups, thr
+
+
+@app.get("/api/works/{work_id}/cast")
+def api_cast(work_id: str, strictness: str = Query("normal")):
+    root, data, keys, _mat, groups, _thr = _cast_state(work_id, strictness)
+    meta = workspace.read_work(works_dir(), work_id)
+    base = "/api/works/%s/cast/face" % work_id
+    out = []
+    for gi, g in enumerate(groups):
+        faces = [{"key": k, "url": "%s/%s/%s" % (base, *k.split(":")), "sim": round(s, 3)}
+                 for k, s in zip(g["keys"], g["sims"])]
+        out.append({"id": gi, "name": g["name"], "skip": g["name"] == cast.SKIP, "size": len(g["keys"]),
+                    "pages": g["pages"], "keys": g["keys"], "faces": faces[:24]})
+    return {
+        "groups": out,
+        "faces": len(keys),
+        "pages_detected": sorted(int(p) for p in data["pages"]),
+        "pages_total": len(meta.get("pages") or []),
+        "magi": magi_env.status(MODELS),
+    }
+
+
+@app.get("/api/works/{work_id}/cast/face/{pno}/{ci}")
+def api_cast_face(work_id: str, pno: int, ci: int):
+    path = cast.face_path(_work_root(work_id), pno, ci)
+    if not path.is_file():
+        raise ApiError(404, "找不到角色裁切圖", "not_found")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+
+@app.post("/api/works/{work_id}/cast/label")
+def api_cast_label(work_id: str, body: dict = Body(...)):
+    """替一組（或單張）臉命名：{"keys": ["6:0", ...], "name": "小春"}；name 為空＝清除，"__skip__"＝不是角色。"""
+    root = _work_root(work_id)
+    keys = [str(k) for k in body.get("keys") or []]
+    name = str(body.get("name") or "").strip()[:40]
+    labels = cast.load_labels(root)
+    for k in keys:
+        if name:
+            labels[k] = name
+        else:
+            labels.pop(k, None)
+    cast.save_labels(root, labels)
+    return {"ok": True, "count": len(keys)}
+
+
+@app.post("/api/works/{work_id}/cast/apply")
+def api_cast_apply(work_id: str, body: dict = Body(default={})):
+    """依角色圖鑑自動填說話者：{"start", "end", "overwrite", "dry_run", "strictness"}。"""
+    root, data, keys, mat, groups, thr = _cast_state(work_id, str(body.get("strictness") or "normal"))
+    if not keys:
+        raise ApiError(400, "還沒有偵測過角色，請先按「偵測角色」", "bad_request")
+    if not any(g["name"] and g["name"] != cast.SKIP for g in groups):
+        raise ApiError(400, "還沒有替任何一組角色命名", "bad_request")
+    names = cast.assign_names(keys, mat, groups, thr)
+    overwrite, dry = bool(body.get("overwrite")), bool(body.get("dry_run"))
+    lo = int(body["start"]) if body.get("start") not in (None, "") else None
+    hi = int(body["end"]) if body.get("end") not in (None, "") else None
+    changed = flagged = 0
+    pages = []
+    for pkey, det in sorted(data["pages"].items(), key=lambda kv: int(kv[0])):
+        pno = int(pkey)
+        if (lo and pno < lo) or (hi and pno > hi):
+            continue
+        doc = workspace.read_page_ocr(works_dir(), work_id, pno)
+        if not doc.get("exists"):
+            continue
+        c, f = cast.apply_to_page(doc, det, pno, names, overwrite=overwrite)
+        if c:
+            changed += c
+            flagged += f
+            pages.append({"page": pno, "changed": c, "review": f})
+            if not dry:
+                doc.pop("exists", None)
+                workspace.save_page_ocr(works_dir(), work_id, pno, doc)
+    return {"ok": True, "dry_run": dry, "changed": changed, "review": flagged, "pages": pages}
 
 
 # ---- 背景任務：單頁／整本 VLM OCR 與翻譯 -----------------------------------------------

@@ -194,3 +194,16 @@ details.c2t-fold[open] > summary::before { transform: rotate(90deg); }
 details.c2t-fold > summary .card-title { margin: 0; }
 details.c2t-fold[open] > summary { margin-bottom: 10px; }
 .c2t-warn { color: #b26a00; font-weight: 600; }
+
+/* ── 角色圖鑑 ── */
+.c2t-cast-grid { display: grid; gap: 12px; }
+.c2t-cast-named { border-left: 4px solid #2e7d32; }
+.c2t-cast-skip { opacity: .6; }
+.c2t-face-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.c2t-face {
+  padding: 0; border: 2px solid transparent; border-radius: 6px; background: var(--bg-sunken);
+  width: 72px; height: 72px; overflow: hidden; cursor: pointer;
+}
+.c2t-face img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.c2t-face.is-sel { border-color: var(--accent, #9a3b26); }
+input.c2t-warn-input { border-color: #b26a00; box-shadow: 0 0 0 1px #b26a00; }

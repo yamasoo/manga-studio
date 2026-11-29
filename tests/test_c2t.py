@@ -1,5 +1,6 @@
 """comics2text 單元測試：匯入（CBZ/ZIP/資料夾）、Gemini Vision OCR、劇本匯出與 FastAPI 端點。"""
 import json
+import sys
 import re
 import threading
 import zipfile
@@ -846,3 +847,103 @@ def test_speakers_list_pages_and_whole_name_rename(tmp_path, monkeypatch):
     assert r["total"] == 2
     res = client.get(f"/api/works/{wid}/speakers").json()
     assert res["counts"] == {"阿春": 2, "小春子": 1}
+
+
+def _fake_faces(rng, centers, per, noise=0.25):
+    import numpy as np
+    rows = []
+    for c in centers:
+        for _ in range(per):
+            v = c + rng.normal(0, noise, c.shape)
+            rows.append(v / np.linalg.norm(v))
+    return np.asarray(rows, dtype=np.float32)
+
+
+def test_cast_clusters_faces_and_names_follow_labels():
+    import numpy as np
+    from c2t import cast
+    rng = np.random.default_rng(0)
+    centers = [rng.normal(0, 1, 64) for _ in range(3)]
+    centers = [c / np.linalg.norm(c) for c in centers]
+    mat = _fake_faces(rng, centers, 6, noise=0.05)
+    keys = ["%d:%d" % (i // 3 + 1, i % 3) for i in range(len(mat))]
+    labels = cast.cluster(mat, 0.72)
+    assert len(set(labels)) == 3
+    assert len(set(labels[:6])) == 1 and len(set(labels[6:12])) == 1
+    groups = cast.build_groups(keys, mat, labels, {keys[0]: "小春", keys[6]: cast.SKIP})
+    names = {g["name"] for g in groups}
+    assert "小春" in names and cast.SKIP in names and "" in names
+    got = cast.assign_names(keys, mat, groups)
+    assert got[keys[3]][0] == "小春" and got[keys[3]][2] is False
+    assert got[keys[8]][0] is None          # 標成「不是角色」的那組
+    assert got[keys[14]][0] is None         # 沒命名、也不像已命名的組
+
+
+def test_cast_api_detect_label_and_apply_speakers(tmp_path, monkeypatch):
+    import numpy as np
+    from c2t import cast, magi_env
+    monkeypatch.setattr(app_mod, "WORKS", tmp_path / "works")
+    monkeypatch.setattr(app_mod, "MODELS", tmp_path / "models")
+    client = TestClient(app_mod.app, base_url="http://127.0.0.1")
+    headers = {"X-FE-Token": app_mod.fe.token}
+    wid = client.post("/api/works/import", headers=headers, json={
+        "source_path": str(_make_cbz(tmp_path / "cast.cbz")), "title": "圖鑑",
+    }).json()["work"]["id"]
+    root = workspace.work_dir(tmp_path / "works", wid)
+    # 第 1、2 頁各有兩句台詞；頁面 1000×2000
+    for pno in (1, 2):
+        client.post(f"/api/works/{wid}/page/{pno}/ocr", headers=headers, json={"panels": [{"items": [
+            {"kind": "speech", "translation": "A%d" % pno, "bbox": [100, 100, 200, 300]},
+            {"kind": "speech", "translation": "B%d" % pno, "bbox": [500, 500, 600, 700], "speaker": "手填"},
+        ]}]})
+
+    # 假的 Magi 工作程式：照 job.json 寫出偵測結果與特徵
+    rng = np.random.default_rng(1)
+    a, b = (v / np.linalg.norm(v) for v in rng.normal(0, 1, (2, 32)))
+    fake = tmp_path / "fake_worker.py"
+    fake.write_text(
+        "import json,sys,numpy as np\n"
+        "job=json.load(open(sys.argv[-1],encoding='utf-8'));out=job['out_dir']\n"
+        "a=np.array(%r,dtype=np.float32);b=np.array(%r,dtype=np.float32)\n"
+        "data={'pages':{}}\n"
+        "for i,p in enumerate(job['pages'],1):\n"
+        "  data['pages'][str(p['page'])]={'size':[1000,2000],'texts':[[110,220,290,390],[510,1010,690,1190]],"
+        "'characters':[[0,0,50,50],[60,60,120,120]],'assoc':[[0,0],[1,1]]}\n"
+        "  np.save(out+'/emb_p%%03d.npy'%%p['page'],np.stack([a,b]))\n"
+        "  print(json.dumps({'page':p['page'],'done':i,'total':len(job['pages']),'characters':2,'texts':2}),flush=True)\n"
+        "json.dump(data,open(out+'/detections.json','w'))\n" % (a.tolist(), b.tolist()),
+        encoding="utf-8")
+    monkeypatch.setattr(magi_env, "status", lambda _m: {"ready": True})
+    monkeypatch.setattr(magi_env, "worker_command", lambda _m, job, _r: [sys.executable, str(fake), str(job)])
+    monkeypatch.setattr(magi_env, "child_env", lambda _m: None)
+    res = app_mod._magi_detect_task(_FakeJob(), str(tmp_path / "works"), str(tmp_path / "models"), wid, 1, 2)
+    assert "2 頁" in res["summary"] and "4 個角色" in res["summary"]
+
+    st = client.get(f"/api/works/{wid}/cast").json()
+    assert st["faces"] == 4 and len(st["groups"]) == 2 and st["pages_detected"] == [1, 2]
+    g0 = st["groups"][0]
+    assert sorted(f["key"].split(":")[1] for f in g0["faces"]) in (["0", "0"], ["1", "1"])
+    first_is_a = g0["keys"][0].endswith(":0")
+    client.post(f"/api/works/{wid}/cast/label", headers=headers, json={"keys": g0["keys"], "name": "小春"})
+    preview = client.post(f"/api/works/{wid}/cast/apply", headers=headers, json={"dry_run": True}).json()
+    assert preview["dry_run"] and client.get(f"/api/works/{wid}/page/1/ocr").json()["panels"][0]["items"][0]["speaker"] == ""
+    res = client.post(f"/api/works/{wid}/cast/apply", headers=headers, json={}).json()
+    items = client.get(f"/api/works/{wid}/page/1/ocr").json()["panels"][0]["items"]
+    if first_is_a:
+        assert res["changed"] == 2 and items[0]["speaker"] == "小春" and items[1]["speaker"] == "手填"
+    else:
+        assert res["changed"] == 0 and items[1]["speaker"] == "手填"   # 手填的不覆蓋
+        res = client.post(f"/api/works/{wid}/cast/apply", headers=headers, json={"overwrite": True}).json()
+        assert res["changed"] == 2
+    assert client.get(f"/api/works/{wid}/cast/face/1/0").status_code == 404   # 假工作程式沒存裁切圖
+
+
+def test_magi_env_install_steps_and_status(tmp_path):
+    from c2t import magi_env
+    st = magi_env.status(tmp_path)
+    assert st["ready"] is False and st["env"] is False
+    steps = magi_env.install_steps(tmp_path, base_python="python3")
+    assert steps[0][1][:3] == ["python3", "-m", "venv"]
+    assert any("download.pytorch.org/whl/cpu" in " ".join(cmd) for _l, cmd in steps)
+    assert any("transformers==4.44.2" in cmd for _l, cmd in steps)
+    assert magi_env.MODEL_REPO in steps[-1][1]
