@@ -513,3 +513,25 @@ def test_book_auto_passes_previous_page_context(tmp_path, monkeypatch):
     assert seen[0] == (1, "")
     assert seen[1] == (2, "原文1 → 譯文1")
     assert seen[2] == (3, "原文2 → 譯文2")
+
+
+def test_detect_comic_text_reuses_result_for_same_image(tmp_path, monkeypatch):
+    from c2t import vision_local
+    img = tmp_path / "p001.png"
+    img.write_bytes(_png_bytes())
+    calls = []
+
+    def fake_uncached(*_a, **_kw):
+        calls.append(1)
+        return {"boxes": [[10, 20, 300, 400]], "mask": Image.new("L", (64, 96), 0)}
+
+    vision_local.clear_detect_cache()
+    monkeypatch.setattr(vision_local, "_detect_comic_text_uncached", fake_uncached)
+    a = vision_local.detect_comic_text(img, tmp_path / "models")
+    a["boxes"][0][0] = 999  # 呼叫端修改不可污染快取
+    b = vision_local.detect_comic_text(img, tmp_path / "models")
+    assert len(calls) == 1
+    assert b["boxes"] == [[10, 20, 300, 400]]
+    vision_local.detect_comic_text(img, tmp_path / "models", reading="ltr")
+    assert len(calls) == 2
+    vision_local.clear_detect_cache()
