@@ -669,3 +669,22 @@ def test_glossary_and_find_replace_api(tmp_path, monkeypatch):
     client.post(f"/api/works/{wid}/replace", headers=headers, json={"find": "阿亮", "replace": "阿明"})
     assert client.get(f"/api/works/{wid}/page/2/ocr").json()["panels"][0]["items"][0]["translation"] == "阿明！阿明！"
     assert client.post(f"/api/works/{wid}/replace", headers=headers, json={"find": ""}).status_code == 400
+
+
+def test_speakers_api_collects_used_names_and_glossary_characters(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_mod, "WORKS", tmp_path / "works")
+    client = TestClient(app_mod.app, base_url="http://127.0.0.1")
+    headers = {"X-FE-Token": app_mod.fe.token}
+    wid = client.post("/api/works/import", headers=headers, json={
+        "source_path": str(_make_cbz(tmp_path / "s.cbz")), "title": "說話者測試",
+    }).json()["work"]["id"]
+    client.post(f"/api/works/{wid}/page/1/ocr", headers=headers, json={"panels": [{"items": [
+        {"kind": "speech", "speaker": "小春", "translation": "早"},
+        {"kind": "speech", "speaker": "阿明", "translation": "嗨"},
+        {"kind": "speech", "speaker": "小春", "translation": "走吧"},
+    ]}]})
+    client.post(f"/api/works/{wid}/glossary", headers=headers,
+                json={"tsv": "アキラ\t阿明\t男主角\nユキ\t小雪\t配角\n学校\t學校\t地名\n"})
+    res = client.get(f"/api/works/{wid}/speakers").json()
+    assert res["speakers"] == ["小春", "阿明", "小雪"]
+    assert res["counts"] == {"小春": 2, "阿明": 1}

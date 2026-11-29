@@ -253,6 +253,28 @@ def api_download_glossary(work_id: str):
     )
 
 
+SPEAKER_NOTE_HINTS = ("角色", "主角", "配角", "人名", "人物", "名字", "姓名", "角色名")
+
+
+@app.get("/api/works/{work_id}/speakers")
+def api_speakers(work_id: str):
+    """說話者候選：全書已填過的說話者（依次數排序）＋術語表中備註標成角色的譯名。"""
+    _work_root(work_id)
+    meta, docs = workspace.all_pages_ocr(works_dir(), work_id)
+    counts = {}
+    for doc in docs:
+        for _pi, _ii, item in typeset.iter_items(doc):
+            name = str(item.get("speaker") or "").strip()
+            if name:
+                counts[name] = counts.get(name, 0) + 1
+    used = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    names = [n for n, _ in used]
+    for e in glossary.load(workspace.work_dir(works_dir(), work_id)):
+        if any(hint in (e.get("note") or "") for hint in SPEAKER_NOTE_HINTS) and e["dst"] not in names:
+            names.append(e["dst"])
+    return {"speakers": names, "counts": dict(used)}
+
+
 REPLACE_FIELDS = ("translation", "original", "speaker")
 
 

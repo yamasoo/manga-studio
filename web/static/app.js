@@ -19,6 +19,19 @@
 
   let jobPanel = null;
 
+  /* 說話者候選清單（全書已用過的名字＋術語表角色），給說話者輸入框的 <datalist> */
+  async function speakerDatalist(workId, ctx) {
+    const listId = "c2t-speakers";
+    const el = h("datalist", { id: listId });
+    try {
+      const res = await FE.api(`/api/works/${encodeURIComponent(workId)}/speakers`, { signal: ctx.signal });
+      el.replaceChildren(...(res.speakers || []).map((n) => h("option", { value: n })));
+    } catch (err) {
+      /* 候選清單只是輔助，失敗就留空 */
+    }
+    return el;
+  }
+
   async function startJob(path, body) {
     try {
       const job = await FE.api(path, { body });
@@ -240,9 +253,9 @@
       }
     };
 
-    const findEl = h("input", { type: "text", placeholder: "要找的文字" });
-    const replEl = h("input", { type: "text", placeholder: "取代成（可留空＝刪除）" });
-    const fieldEl = h("select", {},
+    const findEl = h("input", { type: "text", placeholder: "要找的文字", style: "flex:1; min-width:140px; width:auto" });
+    const replEl = h("input", { type: "text", placeholder: "取代成（可留空＝刪除）", style: "flex:1; min-width:140px; width:auto" });
+    const fieldEl = h("select", { style: "width:auto" },
       h("option", { value: "translation" }, "譯文"),
       h("option", { value: "original" }, "原文"),
       h("option", { value: "speaker" }, "說話者"));
@@ -373,7 +386,7 @@
             h("div", { class: "row c2t-tight" },
               h("select", { onchange: (e) => { item.kind = e.target.value; } },
                 KINDS.map(([k, lbl]) => h("option", { value: k, selected: item.kind === k }, lbl))),
-              h("input", { type: "text", value: item.speaker || "", placeholder: "說話者（旁白／狀聲詞留空）", style: "width:150px", oninput: (e) => { item.speaker = e.target.value; } }),
+              h("input", { type: "text", list: "c2t-speakers", value: item.speaker || "", placeholder: "說話者（旁白／狀聲詞留空）", style: "width:150px", oninput: (e) => { item.speaker = e.target.value; } }),
               item.review ? h("span", { class: "c2t-small", style: "color:var(--danger, #c0392b)", title: "機器翻譯輸出異常，已保留原文，請人工校對" }, "⚠ 待校對") : null,
               h("span", { class: "grow" }),
               h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => { panel.items.splice(ii, 1); drawPanels(); } }, "刪除")),
@@ -382,7 +395,9 @@
     };
     drawPanels();
 
+    const speakerList = await speakerDatalist(workId, ctx);
     ctx.view(h("div", { class: "stack c2t-page" },
+      speakerList,
       h("div", { class: "row" },
         h("h1", { class: "c2t-title grow" }, `${work.title}（${doneSet.size}/${pages.length} 頁已辨識）`),
         h("button", { class: "btn btn-sm", type: "button", disabled: idx <= 0, onclick: () => FE.go(`#/work/${encodeURIComponent(workId)}/proof?page=${pages[idx - 1].page}`) }, "← 上一頁"),
@@ -840,7 +855,7 @@
         return;
       }
       const noBoxCount = items.filter((x) => !Array.isArray(x.item.bbox)).length;
-      listHost.replaceChildren(
+      listHost.replaceChildren(...[
         noBoxCount ? h("div", { class: "alert alert-warn c2t-small" },
           `本頁有 ${noBoxCount} 則台詞缺少座標（可能是舊版辨識）。可按「重新辨識（含座標）」自動偵測，或點下方「＋ 放上畫面」手動拖曳位置。`) : null,
         ...items.map((entry, idx) => {
@@ -871,6 +886,16 @@
                   schedulePreview();
                 },
               }, KINDS.map(([k, lbl]) => h("option", { value: k, selected: it.kind === k }, lbl))),
+              it.kind !== "mask" ? h("input", {
+                type: "text",
+                list: "c2t-speakers",
+                value: it.speaker || "",
+                placeholder: "說話者",
+                "aria-label": "說話者",
+                style: "width:110px",
+                onclick: (e) => e.stopPropagation(),
+                oninput: (e) => { it.speaker = e.target.value; FE.dirty.set(true); clearTimeout(histTimer); histTimer = setTimeout(commitHistory, 400); syncHistBtns(); },
+              }) : null,
               h("span", { class: "grow" }),
               h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "上移順序（往底層）", disabled: idx === 0, onclick: (e) => { e.stopPropagation(); moveItem(idx, -1); } }, "↑"),
               h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "下移順序（往頂層）", disabled: idx === items.length - 1, onclick: (e) => { e.stopPropagation(); moveItem(idx, 1); } }, "↓"),
@@ -986,7 +1011,8 @@
                   type: "checkbox", checked: !!lay.skip,
                   onchange: (e) => { ensureLayout(it).skip = e.target.checked; drawOverlay(); schedulePreview(); },
                 }), "略過不貼")) : null);
-        }));
+        }),
+      ].filter(Boolean));
     };
 
     const saveTypeset = async () => {
@@ -1027,7 +1053,9 @@
       h("option", { value: "clean_only", disabled: !hasClean }, hasClean ? "只看 LaMa 無痕擦字底圖" : "只看無痕底圖（未產生）"),
       h("option", { value: "orig_only" }, "對照原圖"));
 
+    const speakerList = await speakerDatalist(workId, ctx);
     ctx.view(h("div", { class: "stack c2t-page" },
+      speakerList,
       h("div", { class: "row" },
         h("h1", { class: "c2t-title grow" }, `嵌字改圖：${work.title}`),
         h("button", { class: "btn btn-sm", type: "button", disabled: idx <= 0, onclick: () => FE.go(`#/work/${encodeURIComponent(workId)}/typeset?page=${pages[idx - 1].page}`) }, "← 上一頁"),
