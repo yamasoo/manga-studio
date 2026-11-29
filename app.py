@@ -349,7 +349,7 @@ def api_find_replace(work_id: str, body: dict = Body(...)):
 
 @app.get("/api/magi/status")
 def api_magi_status():
-    return magi_env.status(MODELS)
+    return magi_env.status(MODELS, _cfg())
 
 
 def _magi_install_task(job, mdir):
@@ -388,7 +388,7 @@ def api_start_magi_install(body: dict = Body(default={})):
 
 
 def _magi_detect_task(job, wdir, mdir, work_id, start=None, end=None, force=False):
-    if not magi_env.status(mdir)["ready"]:
+    if not magi_env.status(mdir, _cfg())["ready"]:
         raise JobError("尚未安裝自動說話者元件，請先到「設定」頁下載")
     meta = workspace.read_work(wdir, work_id)
     root = workspace.work_dir(wdir, work_id)
@@ -423,7 +423,7 @@ def _magi_detect_task(job, wdir, mdir, work_id, start=None, end=None, force=Fals
             job.say("模型載入 %.1f 秒" % ev.get("seconds", 0), "dim")
 
     rc, tail = magi_env.run_streaming(
-        magi_env.worker_command(mdir, job_path, ROOT), env=magi_env.child_env(mdir),
+        magi_env.worker_command(mdir, job_path, ROOT, _cfg()), env=magi_env.child_env(mdir),
         on_line=on_line, should_stop=lambda: job.stopping, cwd=str(ROOT),
     )
     job.checkpoint()
@@ -474,7 +474,7 @@ def api_cast(work_id: str, strictness: str = Query("normal")):
         "faces": len(keys),
         "pages_detected": sorted(int(p) for p in data["pages"]),
         "pages_total": len(meta.get("pages") or []),
-        "magi": magi_env.status(MODELS),
+        "magi": magi_env.status(MODELS, _cfg()),
     }
 
 

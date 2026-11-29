@@ -4,7 +4,7 @@ import os
 import re
 from pathlib import Path
 
-WRITABLE = ("providers", "default_provider", "ocr", "llama")
+WRITABLE = ("providers", "default_provider", "ocr", "llama", "magi")
 KEYRING_SERVICE = "novel-studio"
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -67,8 +67,9 @@ def _validate(cfg):
         default = str(cfg.get("default_provider") or "").strip()
         if default and ids and default not in ids:
             raise ValueError("default_provider「%s」不在 providers 裡" % default)
-    if "ocr" in cfg and not isinstance(cfg["ocr"], dict):
-        raise ValueError("ocr 必須是物件")
+    for key in ("ocr", "llama", "magi"):
+        if key in cfg and not isinstance(cfg[key], dict):
+            raise ValueError("%s 必須是物件" % key)
 
 
 def load_dotenv(root):

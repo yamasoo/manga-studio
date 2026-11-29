@@ -1443,6 +1443,7 @@
       args: "-ngl 99 -c 8192 -fa on -np 1",
       auto_start: true,
     }, draft.llama || {});
+    draft.magi = Object.assign({ python: "" }, draft.magi || {});
 
     const defSel = h("select", { onchange: (e) => { draft.default_provider = e.target.value; } },
       draft.providers.map((p) => h("option", { value: p.id, selected: p.id === draft.default_provider }, `${p.name || p.id}（${p.id}）`)));
@@ -1516,6 +1517,12 @@
       value: draft.llama.model_path || "",
       placeholder: "留空自動使用內建預設模型：models/sakura-1.5b-qwen2.5-v1.0-Q5KS.gguf",
       oninput: (e) => { draft.llama.model_path = e.target.value.trim(); },
+    });
+    const magiPyIn = h("input", {
+      type: "text", class: "grow", spellcheck: "false",
+      value: draft.magi.python || "",
+      placeholder: "留空＝用上面安裝的獨立環境；或填已裝好 torch／transformers 的 python.exe",
+      oninput: (e) => { draft.magi.python = e.target.value.trim(); },
     });
     const pickFileInto = async (inputEl, title, onPick) => {
       try {
@@ -1666,7 +1673,7 @@
           h("span", { class: "muted" }, m.exists ? `✓ 已下載（${m.size_mb} MB）` : `⚠ 未下載（約 ${m.expected_mb} MB）`)))),
       fold("magi", "card stack", "自動說話者（選配：Magi v2，CPU）",
         mstat.ready
-          ? `✓ 已安裝（PyTorch ${(mstat.versions || {}).torch || "?"}，CPU）`
+          ? (mstat.python === "custom" ? "✓ 可用（使用指定的 Python，CPU）" : `✓ 已安裝（PyTorch ${(mstat.versions || {}).torch || "?"}，CPU）`)
           : `未安裝（約 ${mstat.approx_gb || 5} GB）`,
         false,
         h("p", { class: "muted c2t-small" },
@@ -1679,7 +1686,14 @@
             type: "button",
             onclick: () => startJob("/api/task/magi/install", {}),
           }, mstat.ready ? "檢查／修復安裝" : `下載並安裝自動說話者元件（約 ${mstat.approx_gb || 5} GB）`),
-          h("span", { class: "muted c2t-small" }, "安裝好後，到各作品的「角色圖鑑（自動說話者）」頁使用。"))),
+          h("span", { class: "muted c2t-small" }, "安裝好後，到各作品的「角色圖鑑（自動說話者）」頁使用。")),
+        h("div", { class: "muted c2t-small" },
+          mstat.model_source === "hf_cache" ? "模型：沿用你電腦原本 Hugging Face 快取裡的 Magi v2，不會重新下載。"
+            : mstat.model ? "模型：已下載到 models/magi。" : "模型：尚未下載（安裝時會一併下載約 2 GB）。"),
+        h("label", { class: "field" }, "指定 Python（選填，進階）：已經有裝好 PyTorch 的環境就填它，可以省掉安裝；改完按右上角「儲存設定」",
+          h("div", { class: "row c2t-tight" },
+            magiPyIn,
+            h("button", { class: "btn btn-sm", type: "button", onclick: () => pickFileInto(magiPyIn, "選擇 python 執行檔", (p) => { draft.magi.python = p; }) }, "選檔案…")))),
       fold("ocr", "card stack", "辨識、繁簡轉換與圖片縮放",
         `${CHINESE_LABEL[draft.ocr.chinese_mode || "tw"] || draft.ocr.chinese_mode}｜長邊 ${draft.ocr.max_edge || 1600}px｜JPEG ${draft.ocr.jpeg_quality || 88}`,
         false,

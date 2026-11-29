@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 import app as app_mod
-from c2t import export, ingest, ocr, workspace
+from c2t import export, ingest, ocr, settings, workspace
 
 
 def _png_bytes(color=(240, 240, 240), size=(64, 96)):
@@ -913,8 +913,8 @@ def test_cast_api_detect_label_and_apply_speakers(tmp_path, monkeypatch):
         "  print(json.dumps({'page':p['page'],'done':i,'total':len(job['pages']),'characters':2,'texts':2}),flush=True)\n"
         "json.dump(data,open(out+'/detections.json','w'))\n" % (a.tolist(), b.tolist()),
         encoding="utf-8")
-    monkeypatch.setattr(magi_env, "status", lambda _m: {"ready": True})
-    monkeypatch.setattr(magi_env, "worker_command", lambda _m, job, _r: [sys.executable, str(fake), str(job)])
+    monkeypatch.setattr(magi_env, "status", lambda _m, _c=None: {"ready": True})
+    monkeypatch.setattr(magi_env, "worker_command", lambda _m, job, _r, _c=None: [sys.executable, str(fake), str(job)])
     monkeypatch.setattr(magi_env, "child_env", lambda _m: None)
     res = app_mod._magi_detect_task(_FakeJob(), str(tmp_path / "works"), str(tmp_path / "models"), wid, 1, 2)
     assert "2 頁" in res["summary"] and "4 個角色" in res["summary"]
@@ -938,8 +938,9 @@ def test_cast_api_detect_label_and_apply_speakers(tmp_path, monkeypatch):
     assert client.get(f"/api/works/{wid}/cast/face/1/0").status_code == 404   # 假工作程式沒存裁切圖
 
 
-def test_magi_env_install_steps_and_status(tmp_path):
+def test_magi_env_install_steps_and_status(tmp_path, monkeypatch):
     from c2t import magi_env
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "userhf"))
     st = magi_env.status(tmp_path)
     assert st["ready"] is False and st["env"] is False
     steps = magi_env.install_steps(tmp_path, base_python="python3")
@@ -947,3 +948,26 @@ def test_magi_env_install_steps_and_status(tmp_path):
     assert any("download.pytorch.org/whl/cpu" in " ".join(cmd) for _l, cmd in steps)
     assert any("transformers==4.44.2" in cmd for _l, cmd in steps)
     assert magi_env.MODEL_REPO in steps[-1][1]
+
+
+def test_magi_env_reuses_user_python_and_hf_cache(tmp_path, monkeypatch):
+    from c2t import magi_env
+    user_hf = tmp_path / "userhf"
+    monkeypatch.setenv("HF_HOME", str(user_hf))
+    for repo in (magi_env.MODEL_REPO,) + magi_env.EXTRA_REPOS:
+        (user_hf / "hub" / ("models--" + repo.replace("/", "--"))).mkdir(parents=True)
+    py = tmp_path / "python.exe"
+    py.write_bytes(b"")
+    cfg = {"magi": {"python": str(py)}}
+    st = magi_env.status(tmp_path / "models", cfg)
+    assert st["ready"] and st["python"] == "custom" and st["model_source"] == "hf_cache"
+    assert magi_env.child_env(tmp_path / "models")["HF_HOME"] == str(user_hf)   # 沿用原本快取
+    assert magi_env.worker_command(tmp_path / "models", "job.json", tmp_path, cfg)[0] == str(py)
+    assert magi_env.status(tmp_path / "models", {"magi": {"python": str(tmp_path / "nope.exe")}})["ready"] is False
+
+
+def test_settings_accepts_magi_section(tmp_path):
+    target = tmp_path / "config.json"
+    target.write_text('{"magi": {"python": "", "threads": 4}}', encoding="utf-8")
+    saved = settings.save({"magi": {"python": "py.exe"}}, path=target)
+    assert saved["magi"] == {"python": "py.exe", "threads": 4}

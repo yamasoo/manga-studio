@@ -46,25 +46,62 @@ def marker(models_dir):
     return root(models_dir) / "installed.json"
 
 
-def _model_cached(models_dir):
-    hub = hf_home(models_dir) / "hub"
+def _cached_in(hub):
+    hub = Path(hub)
     return all((hub / ("models--" + repo.replace("/", "--"))).is_dir() for repo in (MODEL_REPO,) + EXTRA_REPOS)
 
 
-def status(models_dir):
-    py = python_path(models_dir)
+def _default_hf_hub():
+    """使用者原本的 Hugging Face 快取（HF_HOME 或 ~/.cache/huggingface）；以前下載過 Magi 就直接沿用。"""
+    if os.environ.get("HF_HOME"):
+        return Path(os.environ["HF_HOME"]) / "hub"
+    return Path.home() / ".cache" / "huggingface" / "hub"
+
+
+def model_source(models_dir):
+    """'local'：models/magi/hf；'hf_cache'：使用者原本的快取；None：還沒下載。"""
+    if _cached_in(hf_home(models_dir) / "hub"):
+        return "local"
+    if _cached_in(_default_hf_hub()):
+        return "hf_cache"
+    return None
+
+
+def _model_cached(models_dir):
+    return model_source(models_dir) is not None
+
+
+def custom_python(cfg):
+    """設定 magi.python：指定一個已經裝好 torch／transformers 的 python 執行檔（可省掉建環境）。"""
+    raw = str(((cfg or {}).get("magi") or {}).get("python") or "").strip().strip('"')
+    if not raw:
+        return None
+    py = Path(raw).expanduser()
+    return py if py.is_file() else None
+
+
+def active_python(models_dir, cfg=None):
+    return custom_python(cfg) or python_path(models_dir)
+
+
+def status(models_dir, cfg=None):
+    custom = custom_python(cfg)
+    py = custom or python_path(models_dir)
     info = {}
     if marker(models_dir).is_file():
         try:
             info = json.loads(marker(models_dir).read_text(encoding="utf-8"))
         except ValueError:
             info = {}
-    ready = py.is_file() and _model_cached(models_dir) and bool(info)
+    env_ok = py.is_file() and (bool(custom) or bool(info))
+    source = model_source(models_dir)
     return {
-        "ready": ready,
+        "ready": env_ok and source is not None,
         "env": py.is_file(),
-        "model": _model_cached(models_dir),
-        "versions": info.get("versions") or {},
+        "python": "custom" if custom else "venv",
+        "model": source is not None,
+        "model_source": source,
+        "versions": {} if custom else (info.get("versions") or {}),
         "dir": str(root(models_dir)),
         "approx_gb": APPROX_GB,
     }
@@ -72,7 +109,9 @@ def status(models_dir):
 
 def child_env(models_dir):
     env = dict(os.environ)
-    env["HF_HOME"] = str(hf_home(models_dir))
+    # 使用者原本的快取已經有模型就沿用，不再另外下載一份；否則下載到 models/magi/hf
+    if model_source(models_dir) != "hf_cache":
+        env["HF_HOME"] = str(hf_home(models_dir))
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
     env.pop("PYTHONPATH", None)
@@ -128,6 +167,6 @@ def run_streaming(cmd, env=None, on_line=None, should_stop=None, cwd=None):
     return rc, tail
 
 
-def worker_command(models_dir, job_path, root_dir):
-    return [str(python_path(models_dir)), str(Path(root_dir) / "tools" / "magi_worker.py"),
+def worker_command(models_dir, job_path, root_dir, cfg=None):
+    return [str(active_python(models_dir, cfg)), str(Path(root_dir) / "tools" / "magi_worker.py"),
             "--model", MODEL_REPO, "--job", str(job_path)]
