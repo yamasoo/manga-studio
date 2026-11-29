@@ -709,17 +709,34 @@ def test_layout_text_stays_inside_region_and_avoids_single_char_line():
         for text in ("所以不是營利性質，所以會費也是實收實付☆", "果然还是……", "是的♪雖然僭越，但由我來擔任主辦"):
             lay = ts.layout_text(text, region, vertical=True, max_cell=80)
             assert lay.fits and not lay.widow, (text, _lines_text(lay.lines))
-            assert "".join(_lines_text(lay.lines)) == ts.vertical_punct(text)
+            drop = str.maketrans("", "", "，。、")
+            assert "".join(_lines_text(lay.lines)).translate(drop) == ts.vertical_punct(text).translate(drop)
+            assert not any(t[-1:] in "，。、" for t in _lines_text(lay.lines))   # 行尾不印逗號句號
             w, _h = ts.block_size(lay.lines, lay.cell, vertical=True)
             assert w <= region.w + 0.5
-            for line, (_x, s, e) in zip(lay.lines, lay.slots):
-                assert ts._span(line) * lay.cell <= (e - s) + 0.5
+            assert len(set(lay.starts)) == 1                                       # 各欄起點對齊
+            for line, (_x, s, e), top in zip(lay.lines, lay.slots, lay.starts):
+                assert top >= s - 0.5 and top + ts._span(line) * lay.cell <= e + 0.5
     # 同樣的方框，新的搜尋找出的字級不小於舊版線性縮小的結果（舊版 120×300、15 字約 28px）
     cell, _lines = ts.fit_text_in_box("是的♪雖然僭越，但由我來擔任主辦", 124, 310, vertical=True, fill_ratio=0.97)
     assert cell >= 30
     # 一個字一行在整段只有兩個字以內時不算
     assert not ts.has_widow([[["c", "嗯", 1.0]], [["c", "。", 1.0]]])
     assert ts.has_widow(ts.break_lines(ts.tokenize("果然还是……", True), 3))
+
+
+def test_semantic_breaks_prefer_commas_and_keep_last_line_longer_than_one():
+    ts = app_mod.typeset
+    units = ts.tokenize("看吧，我們這些主婦不是很容易運動不足嗎？", True)
+    lines, _cost = ts.break_semantic(units, [9, 9, 9])
+    texts = _lines_text(lines)
+    assert texts[0] == "看吧"                         # 在逗號處換行，逗號不印
+    assert all(len(t) >= 2 for t in texts)
+    lines, _cost = ts.break_semantic(ts.tokenize("果然還是……好", True), [6, 6])
+    assert len(_lines_text(lines)[-1]) >= 2           # 末行不只一個字
+    # 語助詞不放在行首
+    lines, _cost = ts.break_semantic(ts.tokenize("我覺得應該能樂在其中繼續下去喔", True), [8, 8])
+    assert not _lines_text(lines)[1].startswith("喔")
 
 
 def _bubble_page(tmp_path, ellipses, boxes, texts):
@@ -1072,3 +1089,11 @@ def test_bootstrap_check_only_runs_without_installing():
     assert "檢查完成" in out.stdout
     bat = (root / "start.bat").read_bytes()
     assert b"\r\n" in bat and b"tools\\bootstrap.py" in bat
+
+
+def test_vertical_ascii_dots_become_ellipsis_and_symbols_stick_to_previous_line():
+    ts = app_mod.typeset
+    texts = [u[1] for u in ts.tokenize("不，沒那樣的...畢竟", True)]
+    assert "…" in texts and "." not in "".join(texts)
+    lines, _c = ts.break_semantic(ts.tokenize("哈啊啊……♡鹹鹹的", True), [6, 6])
+    assert not _lines_text(lines)[1].startswith("♡")
