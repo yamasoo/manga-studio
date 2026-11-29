@@ -558,10 +558,71 @@
       }
     };
 
+    /* 復原／重做：每次編輯後 400ms 存一份快照（連續打字或拖曳只算一步），最多 100 步，換頁即清空 */
+    const HISTORY_MAX = 100;
+    const snap = () => JSON.stringify(draft.panels || []);
+    const history = [snap()];
+    let histPos = 0;
+    let histTimer = null;
+    const undoBtn = h("button", { class: "btn btn-sm", type: "button", title: "復原（Ctrl+Z）", disabled: true, onclick: () => undo() }, "↶ 復原");
+    const redoBtn = h("button", { class: "btn btn-sm", type: "button", title: "重做（Ctrl+Shift+Z／Ctrl+Y）", disabled: true, onclick: () => redo() }, "↷ 重做");
+    const syncHistBtns = () => {
+      undoBtn.disabled = histPos <= 0 && !histTimer;
+      redoBtn.disabled = histPos >= history.length - 1;
+    };
+    const commitHistory = () => {
+      clearTimeout(histTimer);
+      histTimer = null;
+      const cur = snap();
+      if (cur !== history[histPos]) {
+        history.splice(histPos + 1);
+        history.push(cur);
+        if (history.length > HISTORY_MAX + 1) history.shift();
+        histPos = history.length - 1;
+      }
+      syncHistBtns();
+    };
+    const restoreHistory = (pos) => {
+      histPos = pos;
+      draft.panels = JSON.parse(history[histPos]);
+      const ids = flatItems().map((x) => x.id);
+      if (!ids.includes(selId)) selId = ids[0] || null;
+      FE.dirty.set(true);
+      drawOverlay();
+      drawList();
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(refreshPreview, 150);
+      syncHistBtns();
+    };
+    const undo = () => {
+      commitHistory();
+      if (histPos > 0) restoreHistory(histPos - 1);
+    };
+    const redo = () => {
+      commitHistory();
+      if (histPos < history.length - 1) restoreHistory(histPos + 1);
+    };
+    const onHistKey = (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "TEXTAREA" || tag === "INPUT") return; // 文字欄位保留瀏覽器原生的逐字復原
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) { e.preventDefault(); undo(); }
+      else if ((k === "z" && e.shiftKey) || k === "y") { e.preventDefault(); redo(); }
+    };
+    document.addEventListener("keydown", onHistKey);
+    ctx.signal.addEventListener("abort", () => {
+      document.removeEventListener("keydown", onHistKey);
+      clearTimeout(histTimer);
+    });
+
     const schedulePreview = () => {
       FE.dirty.set(true);
       clearTimeout(previewTimer);
       previewTimer = setTimeout(refreshPreview, 150);
+      clearTimeout(histTimer);
+      histTimer = setTimeout(commitHistory, 400);
+      syncHistBtns();
     };
 
     const startDrag = (ev, entry, mode) => {
@@ -976,6 +1037,8 @@
         h("button", { class: "btn btn-sm c2t-btn-step", type: "button", onclick: () => startJob("/api/task/ocr", { work_id: workId, page: pageNo, force: true }) }, "1. 辨識本頁"),
         h("button", { class: "btn btn-sm c2t-btn-step", type: "button", onclick: () => startJob("/api/task/clean", { work_id: workId, page: pageNo, force: true, align_ocr: true }) }, "2. 本頁無痕擦字"),
         h("button", { class: "btn btn-primary btn-sm", type: "button", onclick: saveTypeset }, "3. 儲存本頁嵌字"),
+        undoBtn,
+        redoBtn,
         h("button", { class: "btn btn-sm", type: "button", onclick: () => addCustomItem("mask") }, "＋ 純白遮罩框"),
         h("button", { class: "btn btn-sm", type: "button", onclick: () => addCustomItem("speech") }, "＋ 文字框"),
         h("button", { class: "btn btn-sm", type: "button", onclick: () => convertPage("tw", "繁體中文") }, "轉繁中"),
