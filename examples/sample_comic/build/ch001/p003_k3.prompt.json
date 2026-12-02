@@ -1,0 +1,97 @@
+{
+  "id": "p003_k3",
+  "page": 3,
+  "slot": 3,
+  "rect_px": [
+    109,
+    904,
+    1711,
+    1551
+  ],
+  "width": 1568,
+  "height": 640,
+  "layout": {
+    "summary": {
+      "meta": [
+        "manga panel",
+        "black and white",
+        "screentone"
+      ],
+      "caption": "Black and white Japanese manga artwork, clean confident ink lineart, screentone shading, high contrast, no color. Full body shot, tilted dutch angle. Setting: A flat concrete rooftop of an old five-story building, with a chain-link fence, rusty water tanks and a dense city skyline beyond. The young man crouches down beside the young woman at the right side of the frame and holds a bento box out toward her; she keeps her arms crossed and her face turned away, shoulders loosening a little. This panel shows exactly two people, and each person appears only once. The image has no border or frame. The artwork has no speech bubbles, captions or lettering."
+    },
+    "items": [
+      {
+        "label": "object",
+        "caption": "A flat concrete rooftop of an old five-story building, with a chain-link fence, rusty water tanks and a dense city skyline beyond. Background of the whole panel.",
+        "bbox": [
+          -320,
+          -784,
+          320,
+          784
+        ]
+      },
+      {
+        "label": "character",
+        "caption": "He is on the left side of the frame. A 20-year-old East Asian young man with messy short black hair, thin rectangular glasses and a tall lanky build. He wears a loose hooded sweatshirt and cargo pants, with a canvas backpack on one shoulder. Crouching low, one knee down, holding out a bento box with one hand. Facial expression: Awkward, hopeful.",
+        "bbox": [
+          -192,
+          -721,
+          320,
+          -94
+        ]
+      },
+      {
+        "label": "character",
+        "caption": "She is on the right side of the frame. A 19-year-old East Asian woman with shoulder-length straight black hair, blunt bangs, large determined eyes and a slim build. She wears a plain white T-shirt under an open denim jacket and a knee-length pleated skirt. Crouching with arms crossed, face turned away to the right. Facial expression: Still sulking, but softened.",
+        "bbox": [
+          -141,
+          94,
+          320,
+          721
+        ]
+      },
+      {
+        "label": "object",
+        "caption": "A bento box held out in one hand.",
+        "bbox": [
+          32,
+          -125,
+          179,
+          157
+        ]
+      }
+    ],
+    "bbox_coord_space": "abs_centralized",
+    "bbox_format": "yxyx"
+  },
+  "negative": "nsfw, worst quality, bad anatomy, watermark, jpeg artifact, text, speech bubble, letters",
+  "seeds": [
+    114081518,
+    100955172,
+    1329600244
+  ],
+  "explore": [],
+  "unresolved": [],
+  "fingerprint": {
+    "style": "ca6a58b07066",
+    "shot": "full",
+    "characters": {
+      "hao": {
+        "outfit": "default",
+        "parts": {
+          "look_en": "11fb795f66e4",
+          "outfits.default": "13130987f5cc"
+        }
+      },
+      "lin": {
+        "outfit": "default",
+        "parts": {
+          "look_en": "5f922d908a3f",
+          "outfits.default": "10d9310a274f"
+        }
+      }
+    },
+    "location": "ae52a5c50dcf",
+    "prompt": "00ed3938c39c"
+  }
+}

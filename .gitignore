@@ -1,13 +1,23 @@
+# Python
 __pycache__/
 *.py[cod]
+*.egg-info/
 .venv/
-venv/
 .pytest_cache/
+
+# Local config, secrets, and user data (never commit)
 config.json
 config.json.bak
 .env
-works/
 models/
-*.tmp
-*.part
-.venv.broken/
+projects/
+works/
+work/
+.studio/
+.tmp-shots/
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

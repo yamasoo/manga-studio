@@ -1,13 +1,20 @@
+# Manga Studio — 單一整合工作台相依套件（前端免建置）
 fastapi>=0.110
 uvicorn>=0.29
+python-multipart>=0.0.9
+pyyaml>=6.0
 pillow>=10.0
 httpx>=0.27
 keyring>=25.0
 numpy>=1.26
+# Windows GPU 加速建議改裝 onnxruntime-directml（或 NVIDIA CUDA 改裝 onnxruntime-gpu）
 onnxruntime>=1.18
 opencv-python-headless>=4.9
 opencc-python-reimplemented>=0.1.7
+psd-tools>=1.9
+python-docx>=1.1
 pytest>=8
-# 選配：支援直接匯入 PDF（二選一即可）
+
+# 選配：支援直接匯入 PDF（二擇一即可）
 # pypdfium2>=4.30
 # pymupdf>=1.24

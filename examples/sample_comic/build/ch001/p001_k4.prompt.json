@@ -1,0 +1,80 @@
+{
+  "id": "p001_k4",
+  "page": 1,
+  "slot": 4,
+  "rect_px": [
+    109,
+    1297,
+    898,
+    2442
+  ],
+  "width": 832,
+  "height": 1200,
+  "layout": {
+    "summary": {
+      "meta": [
+        "manga panel",
+        "black and white",
+        "screentone"
+      ],
+      "caption": "Black and white Japanese manga artwork, clean confident ink lineart, screentone shading, high contrast, no color. Close-up shot, eye-level view. Setting: A flat concrete rooftop of an old five-story building, with a chain-link fence, rusty water tanks and a dense city skyline beyond. The young woman lowers the phone to her chest and stares down at the glowing screen, frowning, lips slightly parted, while her eyes flick up toward something outside the frame. This panel shows exactly one person, and each person appears only once. The image has no border or frame. The artwork has no speech bubbles, captions or lettering."
+    },
+    "items": [
+      {
+        "label": "object",
+        "caption": "A flat concrete rooftop of an old five-story building, with a chain-link fence, rusty water tanks and a dense city skyline beyond. Background of the whole panel.",
+        "bbox": [
+          -600,
+          -416,
+          600,
+          416
+        ]
+      },
+      {
+        "label": "character",
+        "caption": "A 19-year-old East Asian woman with shoulder-length straight black hair, blunt bangs, large determined eyes and a slim build. She wears a plain white T-shirt under an open denim jacket and a knee-length pleated skirt. Holding the phone at her chest with both hands, glancing up sideways. Facial expression: Frowning, lips slightly moving, faintly annoyed.",
+        "bbox": [
+          -552,
+          -233,
+          600,
+          266
+        ]
+      },
+      {
+        "label": "object",
+        "caption": "Phone glowing at her chest, missed-call notice on the screen.",
+        "bbox": [
+          96,
+          -100,
+          456,
+          166
+        ]
+      }
+    ],
+    "bbox_coord_space": "abs_centralized",
+    "bbox_format": "yxyx"
+  },
+  "negative": "nsfw, worst quality, bad anatomy, watermark, jpeg artifact, text, speech bubble, letters",
+  "seeds": [
+    2075731333,
+    94182253,
+    69575219
+  ],
+  "explore": [],
+  "unresolved": [],
+  "fingerprint": {
+    "style": "ca6a58b07066",
+    "shot": "close",
+    "characters": {
+      "lin": {
+        "outfit": "default",
+        "parts": {
+          "look_en": "5f922d908a3f",
+          "outfits.default": "10d9310a274f"
+        }
+      }
+    },
+    "location": "ae52a5c50dcf",
+    "prompt": "aab10598bd3d"
+  }
+}

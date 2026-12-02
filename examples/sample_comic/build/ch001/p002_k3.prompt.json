@@ -1,0 +1,80 @@
+{
+  "id": "p002_k3",
+  "page": 2,
+  "slot": 3,
+  "rect_px": [
+    109,
+    1112,
+    818,
+    2442
+  ],
+  "width": 736,
+  "height": 1376,
+  "layout": {
+    "summary": {
+      "meta": [
+        "manga panel",
+        "black and white",
+        "screentone"
+      ],
+      "caption": "Black and white Japanese manga artwork, clean confident ink lineart, screentone shading, high contrast, no color. Medium shot, eye-level view. Setting: A flat concrete rooftop of an old five-story building, with a chain-link fence, rusty water tanks and a dense city skyline beyond. On the right side of the frame the young woman stands with her back to the camera, arms folded, face turned toward the empty left side, chin slightly raised. The edge of a rusty water tank shows at the far left. This panel shows exactly one person, and each person appears only once. The image has no border or frame. The artwork has no speech bubbles, captions or lettering."
+    },
+    "items": [
+      {
+        "label": "object",
+        "caption": "A flat concrete rooftop of an old five-story building, with a chain-link fence, rusty water tanks and a dense city skyline beyond. Background of the whole panel.",
+        "bbox": [
+          -688,
+          -368,
+          688,
+          368
+        ]
+      },
+      {
+        "label": "character",
+        "caption": "A 19-year-old East Asian woman with shoulder-length straight black hair, blunt bangs, large determined eyes and a slim build. She wears a plain white T-shirt under an open denim jacket and a knee-length pleated skirt. Standing with her back to the camera, arms folded across her chest, face turned away to the left, chin lifted. Facial expression: Cold, sulking pout.",
+        "bbox": [
+          -550,
+          0,
+          688,
+          331
+        ]
+      },
+      {
+        "label": "object",
+        "caption": "Edge of a rusty water tank.",
+        "bbox": [
+          -69,
+          -368,
+          619,
+          -221
+        ]
+      }
+    ],
+    "bbox_coord_space": "abs_centralized",
+    "bbox_format": "yxyx"
+  },
+  "negative": "nsfw, worst quality, bad anatomy, watermark, jpeg artifact, text, speech bubble, letters",
+  "seeds": [
+    1309270022,
+    125813069,
+    1348201804
+  ],
+  "explore": [],
+  "unresolved": [],
+  "fingerprint": {
+    "style": "ca6a58b07066",
+    "shot": "medium",
+    "characters": {
+      "lin": {
+        "outfit": "default",
+        "parts": {
+          "look_en": "5f922d908a3f",
+          "outfits.default": "10d9310a274f"
+        }
+      }
+    },
+    "location": "ae52a5c50dcf",
+    "prompt": "8713768625f0"
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "id": "p003_k2",
+  "page": 3,
+  "slot": 2,
+  "rect_px": [
+    109,
+    128,
+    738,
+    880
+  ],
+  "width": 912,
+  "height": 1088,
+  "layout": {
+    "summary": {
+      "meta": [
+        "manga panel",
+        "black and white",
+        "screentone"
+      ],
+      "caption": "Black and white Japanese manga artwork, clean confident ink lineart, screentone shading, high contrast, no color. Medium shot, eye-level view. Setting: A flat concrete rooftop of an old five-story building, with a chain-link fence, rusty water tanks and a dense city skyline beyond. The young man frozen in the center of the frame, both hands still lifted high with a bento box, eyes wide and mouth slightly open, sweat on his forehead. This panel shows exactly one person, and each person appears only once. The image has no border or frame. The artwork has no speech bubbles, captions or lettering."
+    },
+    "items": [
+      {
+        "label": "object",
+        "caption": "A flat concrete rooftop of an old five-story building, with a chain-link fence, rusty water tanks and a dense city skyline beyond. Background of the whole panel.",
+        "bbox": [
+          -544,
+          -456,
+          544,
+          456
+        ]
+      },
+      {
+        "label": "character",
+        "caption": "A 20-year-old East Asian young man with messy short black hair, thin rectangular glasses and a tall lanky build. He wears a loose hooded sweatshirt and cargo pants, with a canvas backpack on one shoulder. Standing stiff, bento box held high above his head, shoulders locked. Facial expression: Stunned, eyes wide, mouth slightly open.",
+        "bbox": [
+          -457,
+          -255,
+          544,
+          255
+        ]
+      }
+    ],
+    "bbox_coord_space": "abs_centralized",
+    "bbox_format": "yxyx"
+  },
+  "negative": "nsfw, worst quality, bad anatomy, watermark, jpeg artifact, text, speech bubble, letters",
+  "seeds": [
+    2098818198,
+    1241098130,
+    793640936
+  ],
+  "explore": [],
+  "unresolved": [],
+  "fingerprint": {
+    "style": "ca6a58b07066",
+    "shot": "medium",
+    "characters": {
+      "hao": {
+        "outfit": "default",
+        "parts": {
+          "look_en": "11fb795f66e4",
+          "outfits.default": "13130987f5cc"
+        }
+      }
+    },
+    "location": "ae52a5c50dcf",
+    "prompt": "0ec38b2322d1"
+  }
+}

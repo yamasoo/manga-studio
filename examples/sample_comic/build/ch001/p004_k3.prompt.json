@@ -1,0 +1,70 @@
+{
+  "id": "p004_k3",
+  "page": 4,
+  "slot": 3,
+  "rect_px": [
+    109,
+    1112,
+    818,
+    2442
+  ],
+  "width": 736,
+  "height": 1376,
+  "layout": {
+    "summary": {
+      "meta": [
+        "manga panel",
+        "black and white",
+        "screentone"
+      ],
+      "caption": "Black and white Japanese manga artwork, clean confident ink lineart, screentone shading, high contrast, no color. Close-up shot, high-angle view looking down. Setting: A flat concrete rooftop of an old five-story building, with a chain-link fence, rusty water tanks and a dense city skyline beyond. High-angle close-up of the young woman burying her whole face behind her raised knees, only her two flushed red ears and a pair of eyes glaring up over the top of her knees visible. This panel shows exactly one person, and each person appears only once. The image has no border or frame. The artwork has no speech bubbles, captions or lettering."
+    },
+    "items": [
+      {
+        "label": "object",
+        "caption": "A flat concrete rooftop of an old five-story building, with a chain-link fence, rusty water tanks and a dense city skyline beyond. Background of the whole panel.",
+        "bbox": [
+          -688,
+          -368,
+          688,
+          368
+        ]
+      },
+      {
+        "label": "character",
+        "caption": "A 19-year-old East Asian woman with shoulder-length straight black hair, blunt bangs, large determined eyes and a slim build. She wears a plain white T-shirt under an open denim jacket and a knee-length pleated skirt. Face buried behind raised knees, arms wrapped around her legs, eyes peeking up over the knees. Facial expression: Defiant, unconvinced glare, deeply embarrassed.",
+        "bbox": [
+          -550,
+          -258,
+          688,
+          258
+        ]
+      }
+    ],
+    "bbox_coord_space": "abs_centralized",
+    "bbox_format": "yxyx"
+  },
+  "negative": "nsfw, worst quality, bad anatomy, watermark, jpeg artifact, text, speech bubble, letters",
+  "seeds": [
+    1960641791,
+    103191194,
+    449445383
+  ],
+  "explore": [],
+  "unresolved": [],
+  "fingerprint": {
+    "style": "ca6a58b07066",
+    "shot": "close",
+    "characters": {
+      "lin": {
+        "outfit": "default",
+        "parts": {
+          "look_en": "5f922d908a3f",
+          "outfits.default": "10d9310a274f"
+        }
+      }
+    },
+    "location": "ae52a5c50dcf",
+    "prompt": "bdaf59efad7f"
+  }
+}

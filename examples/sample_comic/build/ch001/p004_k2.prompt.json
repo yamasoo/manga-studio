@@ -1,0 +1,80 @@
+{
+  "id": "p004_k2",
+  "page": 4,
+  "slot": 2,
+  "rect_px": [
+    842,
+    1112,
+    1711,
+    2442
+  ],
+  "width": 816,
+  "height": 1232,
+  "layout": {
+    "summary": {
+      "meta": [
+        "manga panel",
+        "black and white",
+        "screentone"
+      ],
+      "caption": "Black and white Japanese manga artwork, clean confident ink lineart, screentone shading, high contrast, no color. Close-up shot, tilted dutch angle. Setting: A flat concrete rooftop of an old five-story building, with a chain-link fence, rusty water tanks and a dense city skyline beyond. Tilted close-up of the young woman's face angled toward the lower right of the frame, her eyes sneaking a downward glance at the bento lid in her hands, where a small handwritten paper note is taped. Her lips are pressed into a thin line. This panel shows exactly one person, and each person appears only once. The image has no border or frame. The artwork has no speech bubbles, captions or lettering."
+    },
+    "items": [
+      {
+        "label": "object",
+        "caption": "A flat concrete rooftop of an old five-story building, with a chain-link fence, rusty water tanks and a dense city skyline beyond. Background of the whole panel.",
+        "bbox": [
+          -616,
+          -408,
+          616,
+          408
+        ]
+      },
+      {
+        "label": "character",
+        "caption": "A 19-year-old East Asian woman with shoulder-length straight black hair, blunt bangs, large determined eyes and a slim build. She wears a plain white T-shirt under an open denim jacket and a knee-length pleated skirt. Face angled toward the lower right, eyes glancing down at the bento lid in her hands. Facial expression: Lips pressed thin, flushed ears, trying to stay composed.",
+        "bbox": [
+          -554,
+          -343,
+          616,
+          245
+        ]
+      },
+      {
+        "label": "object",
+        "caption": "A bento lid with a small handwritten paper note taped on it.",
+        "bbox": [
+          222,
+          -41,
+          616,
+          408
+        ]
+      }
+    ],
+    "bbox_coord_space": "abs_centralized",
+    "bbox_format": "yxyx"
+  },
+  "negative": "nsfw, worst quality, bad anatomy, watermark, jpeg artifact, text, speech bubble, letters",
+  "seeds": [
+    1053165662,
+    1328245697,
+    1093731250
+  ],
+  "explore": [],
+  "unresolved": [],
+  "fingerprint": {
+    "style": "ca6a58b07066",
+    "shot": "close",
+    "characters": {
+      "lin": {
+        "outfit": "default",
+        "parts": {
+          "look_en": "5f922d908a3f",
+          "outfits.default": "10d9310a274f"
+        }
+      }
+    },
+    "location": "ae52a5c50dcf",
+    "prompt": "92aa4dcab0cf"
+  }
+}

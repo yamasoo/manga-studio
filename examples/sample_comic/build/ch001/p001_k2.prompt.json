@@ -1,0 +1,52 @@
+{
+  "id": "p001_k2",
+  "page": 1,
+  "slot": 2,
+  "rect_px": [
+    109,
+    128,
+    898,
+    1273
+  ],
+  "width": 832,
+  "height": 1200,
+  "layout": {
+    "summary": {
+      "meta": [
+        "manga panel",
+        "black and white",
+        "screentone"
+      ],
+      "caption": "Black and white Japanese manga artwork, clean confident ink lineart, screentone shading, high contrast, no color. Extreme close-up shot, eye-level view. Extreme close-up of a smartphone screen filling the whole frame: the clock at the top reads 12:40, and below it an ongoing-call screen with a timer counting up. There are no people in this panel. The image has no border or frame. The artwork has no speech bubbles, captions or lettering."
+    },
+    "items": [
+      {
+        "label": "object",
+        "caption": "Smartphone screen showing 12:40 and a call-in-progress screen.",
+        "bbox": [
+          -552,
+          -349,
+          552,
+          349
+        ]
+      }
+    ],
+    "bbox_coord_space": "abs_centralized",
+    "bbox_format": "yxyx"
+  },
+  "negative": "nsfw, worst quality, bad anatomy, watermark, jpeg artifact, text, speech bubble, letters",
+  "seeds": [
+    1928825640,
+    2086180148,
+    481952861
+  ],
+  "explore": [],
+  "unresolved": [],
+  "fingerprint": {
+    "style": "ca6a58b07066",
+    "shot": "extreme_close",
+    "characters": {},
+    "location": "",
+    "prompt": "49383a22de22"
+  }
+}

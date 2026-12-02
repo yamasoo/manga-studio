@@ -1,0 +1,62 @@
+{
+  "id": "p003_k5",
+  "page": 3,
+  "slot": 5,
+  "rect_px": [
+    109,
+    1575,
+    978,
+    2442
+  ],
+  "width": 1008,
+  "height": 992,
+  "layout": {
+    "summary": {
+      "meta": [
+        "manga panel",
+        "black and white",
+        "screentone"
+      ],
+      "caption": "Black and white Japanese manga artwork, clean confident ink lineart, screentone shading, high contrast, no color. Extreme close-up shot, eye-level view. Setting: A flat concrete rooftop of an old five-story building, with a chain-link fence, rusty water tanks and a dense city skyline beyond. The handwritten note fills the entire frame, crooked characters clearly legible on the paper. There are no people in this panel. The image has no border or frame. The artwork has no speech bubbles, captions or lettering."
+    },
+    "items": [
+      {
+        "label": "object",
+        "caption": "A flat concrete rooftop of an old five-story building, with a chain-link fence, rusty water tanks and a dense city skyline beyond. Background of the whole panel.",
+        "bbox": [
+          -496,
+          -504,
+          496,
+          504
+        ]
+      },
+      {
+        "label": "object",
+        "caption": "A small handwritten paper note, crooked writing across it.",
+        "bbox": [
+          -436,
+          -464,
+          436,
+          464
+        ]
+      }
+    ],
+    "bbox_coord_space": "abs_centralized",
+    "bbox_format": "yxyx"
+  },
+  "negative": "nsfw, worst quality, bad anatomy, watermark, jpeg artifact, text, speech bubble, letters",
+  "seeds": [
+    1910249655,
+    1092812399,
+    296350644
+  ],
+  "explore": [],
+  "unresolved": [],
+  "fingerprint": {
+    "style": "ca6a58b07066",
+    "shot": "extreme_close",
+    "characters": {},
+    "location": "ae52a5c50dcf",
+    "prompt": "e495028c9d65"
+  }
+}

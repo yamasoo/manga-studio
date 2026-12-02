@@ -1,0 +1,128 @@
+{
+  "palettes": {
+    "jp_bw_manga": {
+      "name": "日式黑白頁漫（45° 圓點網點）",
+      "description": "純墨黑與純白紙面，保護細墨線與高光、中間灰階自動鋪細密 45° 圓點網點紙",
+      "mode": "screentone",
+      "tone_style": "dots",
+      "tone_cell": 3.0,
+      "tone_angle": 45,
+      "black_cut": 0.22,
+      "white_cut": 0.78,
+      "ink_color": "#141414",
+      "paper_color": "#FFFFFF",
+      "colors": ["#141414", "#FFFFFF"],
+      "dither": 0.04,
+      "blend": 1.0
+    },
+    "jp_warm_manga": {
+      "name": "日式紙本單行本（米紙網點）",
+      "description": "溫潤紙本色調搭配細密 45° 圓點網點，減少純白刺眼感",
+      "mode": "screentone",
+      "tone_style": "dots",
+      "tone_cell": 3.5,
+      "tone_angle": 45,
+      "black_cut": 0.22,
+      "white_cut": 0.78,
+      "ink_color": "#1E1B18",
+      "paper_color": "#F7F1E3",
+      "colors": ["#1E1B18", "#F7F1E3"],
+      "dither": 0.04,
+      "blend": 1.0
+    },
+    "jp_hatch_ink": {
+      "name": "鋼筆排線陰影（Hatching）",
+      "description": "以斜向平行排線取代圓點，適合奇幻、懸疑或青年漫質感",
+      "mode": "screentone",
+      "tone_style": "hatch",
+      "tone_cell": 5.0,
+      "tone_angle": 35,
+      "black_cut": 0.20,
+      "white_cut": 0.85,
+      "ink_color": "#161618",
+      "paper_color": "#FAF8F2",
+      "colors": ["#161618", "#FAF8F2"],
+      "dither": 0.03,
+      "blend": 1.0
+    },
+    "jp_crosshatch_ink": {
+      "name": "鋼筆交叉排線（Cross-hatching）",
+      "description": "亮灰單向排線、暗部疊加 90° 交叉排線，適合劇畫、奇幻與張力特寫",
+      "mode": "screentone",
+      "tone_style": "crosshatch",
+      "tone_cell": 5.0,
+      "tone_angle": 35,
+      "black_cut": 0.20,
+      "white_cut": 0.82,
+      "ink_color": "#141416",
+      "paper_color": "#FAF8F2",
+      "colors": ["#141416", "#FAF8F2"],
+      "dither": 0.03,
+      "blend": 1.0
+    },
+    "jp_gray_4": {
+      "name": "日式四階灰漫",
+      "description": "墨黑、深灰、淺灰、純白四階平塗＋細微網點過渡",
+      "mode": "palette",
+      "colors": ["#141414", "#555555", "#B8B8B8", "#FFFFFF"],
+      "dither": 0.05,
+      "blend": 1.0
+    },
+    "duotone_crimson": {
+      "name": "黑紅雙色印刷（漫畫彩頁風）",
+      "description": "雜誌雙色印刷風格：墨黑、朱紅強調色、暖灰與米白紙面",
+      "mode": "palette",
+      "colors": ["#141414", "#B8292F", "#C8C2B8", "#FAF6EE"],
+      "dither": 0.04,
+      "blend": 1.0
+    },
+    "duotone_indigo": {
+      "name": "藍墨雙色印刷",
+      "description": "深藍墨、靛青、冷灰與米紙，適合夜戲、回憶篇或抒情題材",
+      "mode": "palette",
+      "colors": ["#14213D", "#3D5A80", "#C9D6DF", "#F8F6F0"],
+      "dither": 0.04,
+      "blend": 1.0
+    },
+    "american_vintage": {
+      "name": "美式黃金年代復古漫（8 色）",
+      "description": "經典美漫四色網點印刷感：濃墨、朱紅、鈷藍、芥末黃與復古新聞紙色",
+      "mode": "palette",
+      "colors": ["#181818", "#C9332B", "#26598E", "#E6B422", "#E8B89A", "#6D8B55", "#F2E6CE", "#FFFDF7"],
+      "dither": 0.05,
+      "blend": 1.0
+    },
+    "american_noir": {
+      "name": "美式黑色電影（Sin City 風格）",
+      "description": "高對比純黑、炭灰、紙白配單一血紅強調色",
+      "mode": "palette",
+      "colors": ["#0D0D0D", "#3A3A3A", "#C1121F", "#F5F5F5"],
+      "dither": 0.03,
+      "blend": 1.0
+    },
+    "ligne_claire": {
+      "name": "歐漫清線派（Ligne Claire）",
+      "description": "乾淨俐落的 8 色明快平塗色盤（丁丁歷險記／歐漫風格）",
+      "mode": "palette",
+      "colors": ["#1C1C1C", "#2A6F97", "#D64933", "#E9B44C", "#5E8C61", "#D9A077", "#C8D5B9", "#F7F4EA"],
+      "dither": 0.02,
+      "blend": 1.0
+    },
+    "ukiyoe_woodblock": {
+      "name": "浮世繪木版畫（8 色）",
+      "description": "靛藍、朱砂、赭黃、松綠與和紙底色，適合古風與奇幻題材",
+      "mode": "palette",
+      "colors": ["#1D1E22", "#264653", "#C84B31", "#D9A05B", "#52796F", "#A8B5A2", "#EEDFCC", "#F6EFE2"],
+      "dither": 0.03,
+      "blend": 1.0
+    },
+    "risograph_pop": {
+      "name": "孔版印刷 Risograph（5 色）",
+      "description": "獨立出版風格：孔雀藍、螢光粉、亮黃、深墨與米紙",
+      "mode": "palette",
+      "colors": ["#1A1A24", "#0078BF", "#FF48B0", "#FFE800", "#F7F3E9"],
+      "dither": 0.06,
+      "blend": 1.0
+    }
+  }
+}

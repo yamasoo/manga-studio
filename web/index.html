@@ -1,21 +1,49 @@
 <!doctype html>
 <html lang="zh-Hant-TW">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>manga-studio — 本機漫畫翻譯與嵌字工作台</title>
-  <link rel="stylesheet" href="/fekit/css/tokens.css">
-  <link rel="stylesheet" href="/fekit/css/base.css">
-  <link rel="stylesheet" href="/fekit/css/components.css">
-  <link rel="stylesheet" href="/static/app.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Comic Studio 漫畫工作台</title>
+<link rel="stylesheet" href="/fekit/css/tokens.css">
+<link rel="stylesheet" href="/fekit/css/base.css">
+<link rel="stylesheet" href="/fekit/css/components.css">
+<link rel="stylesheet" href="/static/t2c/app.css">
+<link rel="stylesheet" href="/static/app.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%238a3b2e'/><text x='16' y='23' font-size='18' text-anchor='middle' fill='white' font-family='serif'>漫</text></svg>">
 </head>
 <body>
+<div id="view"></div>
 <script src="/fekit/fe/core.js"></script>
 <script src="/fekit/fe/globals.js"></script>
+<script src="/fekit/fe/i18n.js"></script>
+<script src="/fekit/fe/md.js"></script>
 <script src="/fekit/fe/filepicker.js"></script>
+<script src="/fekit/fe/table.js"></script>
 <script src="/fekit/fe/shell.js"></script>
 <script src="/fekit/fe/jobs.js"></script>
-<script src="/static/themes.js"></script>
+<script src="/static/ns_themes.js"></script>
+<!-- 原版 text2comics 完整前端模組（順序嚴格比照原 index.html：chapter.js 必須在 storyboard/panels/pages/letter 之前） -->
+<script src="/static/t2c/common.js"></script>
+<script src="/static/t2c/tagcomplete.js"></script>
+<script src="/static/t2c/project.js"></script>
+<script src="/static/t2c/chapter.js"></script>
+<script src="/static/t2c/storyboard.js"></script>
+<script src="/static/t2c/panels.js"></script>
+<script src="/static/t2c/pages.js"></script>
+<script src="/static/t2c/bible.js"></script>
+<script src="/static/t2c/layouts.js"></script>
+<script src="/static/t2c/letter.js"></script>
+<!-- Comic Studio 統一外殼、作品櫃（接管 PAGES.home）、漫畫譯嵌/分鏡、模型中心與統一設定 -->
+<script src="/static/common.js"></script>
+<script src="/static/page_shelf.js"></script>
+<script src="/static/page_import_comic.js"></script>
+<script src="/static/page_import_novel.js"></script>
+<script src="/static/page_overview.js"></script>
+<script src="/static/page_frames.js"></script>
+<script src="/static/page_translate.js"></script>
+<script src="/static/page_models.js"></script>
+<script src="/static/page_jobs.js"></script>
+<script src="/static/page_settings.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

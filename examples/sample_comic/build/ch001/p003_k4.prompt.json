@@ -1,0 +1,80 @@
+{
+  "id": "p003_k4",
+  "page": 3,
+  "slot": 4,
+  "rect_px": [
+    1002,
+    1575,
+    1711,
+    2442
+  ],
+  "width": 912,
+  "height": 1104,
+  "layout": {
+    "summary": {
+      "meta": [
+        "manga panel",
+        "black and white",
+        "screentone"
+      ],
+      "caption": "Black and white Japanese manga artwork, clean confident ink lineart, screentone shading, high contrast, no color. Extreme close-up shot, high-angle view looking down. Setting: A flat concrete rooftop of an old five-story building, with a chain-link fence, rusty water tanks and a dense city skyline beyond. The bento lid fills the frame, a handwritten paper note taped on it with a curled corner, the young man's fingers resting on the lid's edge. This panel shows exactly one person, and each person appears only once. The image has no border or frame. The artwork has no speech bubbles, captions or lettering."
+    },
+    "items": [
+      {
+        "label": "object",
+        "caption": "A flat concrete rooftop of an old five-story building, with a chain-link fence, rusty water tanks and a dense city skyline beyond. Background of the whole panel.",
+        "bbox": [
+          -552,
+          -456,
+          552,
+          456
+        ]
+      },
+      {
+        "label": "character",
+        "caption": "A 20-year-old East Asian young man with messy short black hair, thin rectangular glasses and a tall lanky build. He wears a loose hooded sweatshirt and cargo pants, with a canvas backpack on one shoulder. Only his hand in frame, fingers resting on the edge of the bento lid. Facial expression: Face out of frame.",
+        "bbox": [
+          55,
+          182,
+          530,
+          456
+        ]
+      },
+      {
+        "label": "object",
+        "caption": "Bento lid with a small handwritten note, corner peeling up.",
+        "bbox": [
+          -464,
+          -410,
+          497,
+          410
+        ]
+      }
+    ],
+    "bbox_coord_space": "abs_centralized",
+    "bbox_format": "yxyx"
+  },
+  "negative": "nsfw, worst quality, bad anatomy, watermark, jpeg artifact, text, speech bubble, letters",
+  "seeds": [
+    292082398,
+    281231646,
+    1394552996
+  ],
+  "explore": [],
+  "unresolved": [],
+  "fingerprint": {
+    "style": "ca6a58b07066",
+    "shot": "extreme_close",
+    "characters": {
+      "hao": {
+        "outfit": "default",
+        "parts": {
+          "look_en": "11fb795f66e4",
+          "outfits.default": "13130987f5cc"
+        }
+      }
+    },
+    "location": "ae52a5c50dcf",
+    "prompt": "1064e8b87809"
+  }
+}
