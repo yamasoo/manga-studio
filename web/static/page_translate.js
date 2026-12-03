@@ -35,7 +35,7 @@
       const renDone = pages.filter((x) => x.has_rendered).length;
 
       async function convertAll(mode, label) {
-        if (!confirm("確定將全書已辨識頁面的譯文「" + label + "」？（覆蓋前自動備份）")) return;
+        if (!(await FE.confirm("確定將全書已辨識頁面的譯文「" + label + "」？（覆蓋前自動備份）", { ok: "確定" }))) return;
         const r = await FE.api("/api/translate/" + encodeURIComponent(pid) + "/convert-chinese", {
           method: "POST",
           body: { mode },

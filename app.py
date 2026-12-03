@@ -69,4 +69,10 @@ if (WEB / "static").is_dir():
 
 @app.get("/")
 def index():
-    return fe.page(WEB / "index.html")
+    from studio import config as studio_config
+
+    html_text = (WEB / "index.html").read_text(encoding="utf-8")
+    lang = studio_config.default_ui_lang(common.cfg())
+    meta = '<meta name="fe-default-lang" content="%s">' % lang
+    html_text = html_text.replace("<head>", "<head>\n" + meta, 1)
+    return fe.page(html_text)

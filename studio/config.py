@@ -108,6 +108,20 @@ def load_config(config_path: Path = DEFAULT_CONFIG_PATH, example_path: Path = EX
     return base
 
 
+SUPPORTED_UI_LANGS = ("zh-TW", "en", "ja")
+
+
+def default_ui_lang(cfg: dict | None = None) -> str:
+    """回傳預設介面語言：優先取 T2X_LANG 環境變數，其次 config.json 的 language，最後 zh-TW。"""
+    env_lang = os.environ.get("T2X_LANG", "").strip()
+    if env_lang in SUPPORTED_UI_LANGS:
+        return env_lang
+    cfg_lang = str((cfg or {}).get("language") or "").strip()
+    if cfg_lang in SUPPORTED_UI_LANGS:
+        return cfg_lang
+    return "zh-TW"
+
+
 def _validate(cfg: dict) -> None:
     if not isinstance(cfg, dict):
         raise ConfigError("設定必須是 JSON 物件")

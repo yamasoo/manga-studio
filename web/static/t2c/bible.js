@@ -416,7 +416,7 @@
     const renders = draft ? { files: [] } : await T2C.get("/api/bible/renders", { kind, id }, ctx);
 
     const issuesEl = h("div", {}, T2C.issues(card.issues, { title: "規則檢查", ok: "規則檢查通過" }));
-    const bodyEl = h("div", { class: "bb-body" }, FE.md.render(card.body));
+    const bodyEl = h("div", { class: "bb-body", "data-i18n-skip": "" }, FE.md.render(card.body));
     const editor = T2C.editor(card.text, { rows: 26, mono: true, onsave: () => save(), oninput: (v) => bodyEl.replaceChildren(FE.md.render(stripFront(v))) });
 
     /* ── 分段編輯器（docs/07_微調簡報 步驟 2）：五段＋每套服裝一張小卡，放在 YAML 文字框上面 ──

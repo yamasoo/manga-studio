@@ -127,7 +127,7 @@
       );
 
       async function onDelete(p) {
-        if (!confirm("確定刪除專案「" + p.title + "」？（將移除磁碟上該資料夾）")) return;
+        if (!(await FE.confirm("確定刪除專案「" + p.title + "」？（將移除磁碟上該資料夾）", { danger: true, ok: "刪除" }))) return;
         await FE.api("/api/projects/" + encodeURIComponent(p.id), { method: "DELETE" });
         CS.toast("已刪除專案");
         render();
@@ -162,8 +162,8 @@
                   h("div", { class: "cs-row" },
                     h("a", { href: "#", onclick: openFn }, coverEl(p, 42, 58)),
                     h("div", {},
-                      h("a", { href: "#", onclick: openFn, style: "font-weight:600" }, p.title),
-                      h("div", { class: "cs-sub cs-mono" }, p.id),
+                      h("a", { href: "#", onclick: openFn, style: "font-weight:600", "data-i18n-skip": "" }, p.title),
+                      h("div", { class: "cs-sub cs-mono", "data-i18n-skip": "" }, p.id),
                     ),
                   ),
                 ),
@@ -188,7 +188,7 @@
                 h("a", { href: "#", onclick: openFn }, coverEl(p, 78, 110)),
                 h("div", { style: "flex:1;min-width:0;display:flex;flex-direction:column;gap:8px" },
                   h("div", { class: "cs-row" }, CS.kindBadge(p.kind), CS.badge(p.reading === "ltr" ? "左翻" : "右翻")),
-                  h("a", { href: "#", onclick: openFn, style: "font-weight:700;font-size:1.02rem;word-break:break-word" }, p.title),
+                  h("a", { href: "#", onclick: openFn, style: "font-weight:700;font-size:1.02rem;word-break:break-word", "data-i18n-skip": "" }, p.title),
                   h("div", { class: "cs-badges" }, ...statBadges(p)),
                 ),
               ),

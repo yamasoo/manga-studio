@@ -1,5 +1,7 @@
 # Manga Studio — 本機漫畫整合工作台（v2.0）
 
+[繁體中文](README.md) · [English](README.en.md) · [日本語](README.ja.md)
+
 將 **漫畫翻譯與嵌字（`c2t`）**、**分鏡切格與版型萃取（`comicframe`）** 與 **小說轉漫畫與組版（`t2c`）** 整併為單一本機工作台（單一 FastAPI 後端、單一 `.venv`、無建置 `fekit` 前端介面）。
 
 ## 核心功能
@@ -47,6 +49,22 @@ python -m venv .venv
 ## 舊專案無損匯入
 
 支援唯讀無損匯入既有的 **`comics2text`（舊版 `manga-studio`）**、**`comic frame`**、**`text2comics`** 與 **Novel Studio** 專案資料夾（絕不修改或刪除原資料夾）。
+
+## 從 T2VN 搬舊漫畫專案
+
+[text_2_visual_novel](https://github.com/yamasoo/text_2_visual_novel)（T2VN）以前內嵌的漫畫線已移到 Manga Studio。T2VN 裡的舊漫畫專案（`<T2VN works>/<book_id>/comic/<project_id>/`）可以用 `tools/import_t2vn_comics.py` 整份搬進作品櫃：
+
+```powershell
+# 在 Manga Studio 資料夾執行；第一個參數是 T2VN 的 works 資料夾
+.venv\Scripts\python.exe tools\import_t2vn_comics.py "<T2VN 資料夾>\works" --dry-run   # 先試跑：只列出會搬哪些
+.venv\Scripts\python.exe tools\import_t2vn_comics.py "<T2VN 資料夾>\works"             # 正式搬
+.venv\Scripts\python.exe tools\import_t2vn_comics.py "<T2VN 資料夾>\works" --book <book_id>   # 只搬一本
+```
+
+- **整份照原樣複製**：分鏡、出圖、選圖（`picks/`）、嵌字（`letters/`）、`plan/`、`scenes/`、自訂版型、`project.yaml` 與 `settings.json` 都帶過來；一般的「舊專案匯入」會漏掉選圖與嵌字，所以 T2VN 的專案請用這支工具。
+- **專案 ID** 是「書 ID-專案 ID」（例如 `mybook-main`），`comic.json` 的 `source` 會記下來源（`kind: t2vn`、`book_id`、`project_id`，若那本書來自 Novel Studio 書庫還有 `ns_dir`）。
+- **來源唯讀、可以重跑**：不改不刪 T2VN 的資料；已搬過的專案會自動略過。搬完後兩邊各是一份副本。
+- 作品櫃預設在 `config.json` 的 `library`（沒設就是 `projects/`），也可以用 `--library` 指定。
 
 ## 執行測試
 

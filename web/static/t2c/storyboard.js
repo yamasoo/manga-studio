@@ -223,10 +223,10 @@
       return shape.map(([x, y]) => [(x - x0) / (x1 - x0), (y - y0) / (y1 - y0)]);
     }
 
-    function changeTemplate(pi, key) {
+    async function changeTemplate(pi, key) {
       const page = st.board.pages[pi];
       const count = vocab.templates[key].panels.length;
-      if (page.panels.length > count && !window.confirm(`模板「${key}」只有 ${count} 格，第 ${count + 1} 格以後會被刪掉。確定嗎？`)) return drawTables();
+      if (page.panels.length > count && !(await FE.confirm(`模板「${key}」只有 ${count} 格，第 ${count + 1} 格以後會被刪掉。確定嗎？`, { danger: true, ok: "確定" }))) return drawTables();
       page.template = key;
       page.panels = page.panels.slice(0, count);
       for (let s = page.panels.length + 1; s <= count; s += 1) {
@@ -241,8 +241,8 @@
       st.sel = { pi: st.board.pages.length - 1, ki: 0 };
       changed({ editor: true });
     }
-    function removeLastPage() {
-      if (!window.confirm(`刪除第 ${st.board.pages[st.board.pages.length - 1].page} 頁？（存檔後才生效）`)) return;
+    async function removeLastPage() {
+      if (!(await FE.confirm(`刪除第 ${st.board.pages[st.board.pages.length - 1].page} 頁？（存檔後才生效）`, { danger: true, ok: "刪除" }))) return;
       st.board.pages.pop();
       st.sel = null;
       changed({ editor: true });

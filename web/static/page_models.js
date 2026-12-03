@@ -67,7 +67,7 @@
                   class: "btn btn-sm btn-ghost",
                   type: "button",
                   onclick: async () => {
-                    if (!confirm("確定刪除模型檔「" + m.name + "」？")) return;
+                    if (!(await FE.confirm("確定刪除模型檔「" + m.name + "」？", { danger: true, ok: "刪除" }))) return;
                     await FE.api("/api/system/models/" + encodeURIComponent(m.id), { method: "DELETE" });
                     CS.toast("已刪除模型");
                     render();

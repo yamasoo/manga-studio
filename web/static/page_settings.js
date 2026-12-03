@@ -215,8 +215,8 @@
           class: "btn btn-sm btn-ghost",
           type: "button",
           style: "color:var(--err, #a02a2a)",
-          onclick: () => {
-            if (!confirm("確定刪除供應商「" + (p.name || p.id) + "」？")) return;
+          onclick: async () => {
+            if (!(await FE.confirm("確定刪除供應商「" + (p.name || p.id) + "」？", { danger: true, ok: "刪除" }))) return;
             cfg.providers.splice(idx, 1);
             render();
           },
@@ -488,7 +488,7 @@
                   class: "btn btn-sm btn-ghost",
                   type: "button",
                   onclick: async () => {
-                    if (!confirm("確定刪除模型「" + m.name + "」？")) return;
+                    if (!(await FE.confirm("確定刪除模型「" + m.name + "」？", { danger: true, ok: "刪除" }))) return;
                     await FE.api("/api/system/models/" + encodeURIComponent(m.id), { method: "DELETE" });
                     catalogState = await FE.api("/api/system/models");
                     render();

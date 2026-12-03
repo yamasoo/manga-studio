@@ -40,8 +40,8 @@
 
       const head = h("div", { class: "cs-head" },
         h("div", {},
-          h("div", { class: "cs-row" }, h("h1", {}, p.title), CS.kindBadge(kind)),
-          h("p", { class: "cs-sub cs-mono" }, p.path),
+          h("div", { class: "cs-row" }, h("h1", { "data-i18n-skip": "" }, p.title), CS.kindBadge(kind)),
+          h("p", { class: "cs-sub cs-mono", "data-i18n-skip": "" }, p.path),
         ),
         h("div", { class: "cs-row" }, toggleKindBtn, h("a", { class: "btn btn-sm", href: "#/" }, "← 作品櫃")),
       );

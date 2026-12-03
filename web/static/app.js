@@ -4,6 +4,26 @@
 
   const { h } = FE;
 
+  // 多語系初始化：優先序 ?lang=（t2x-suite 跨埠同步）→ FE.store → 伺服器預設（T2X_LANG / config.json）→ zh-TW
+  if (FE.i18n && typeof FE.i18n.init === "function") {
+    const supportedLangs = ["zh-TW", "en", "ja"];
+    const urlParams = new URLSearchParams(window.location.search);
+    const queryLang = urlParams.get("lang");
+    if (queryLang && supportedLangs.includes(queryLang)) {
+      FE.store.set("lang", queryLang);
+      urlParams.delete("lang");
+      const qs = urlParams.toString();
+      window.history.replaceState(null, "", window.location.pathname + (qs ? "?" + qs : "") + window.location.hash);
+    }
+    const storedLang = FE.store.get("lang", null);
+    const metaLang = (document.querySelector('meta[name="fe-default-lang"]') || {}).content || "";
+    const initOpts = { base: "/static/locales" };
+    if (!storedLang && metaLang && supportedLangs.includes(metaLang)) {
+      initOpts.lang = metaLang;
+    }
+    await FE.i18n.init(initOpts);
+  }
+
   if (window.NSThemes && typeof window.NSThemes.init === "function") {
     window.NSThemes.init();
   }
@@ -94,6 +114,9 @@
   const topControls = [runtimePill, releaseBtn];
   if (window.NSThemes && typeof window.NSThemes.button === "function") {
     topControls.push(window.NSThemes.button("btn btn-sm btn-ghost"));
+  }
+  if (FE.i18n && typeof FE.i18n.select === "function") {
+    topControls.push(FE.i18n.select({ class: "btn btn-sm btn-ghost", style: "width:auto" }));
   }
 
   const shell = FE.shell.mount({
