@@ -169,8 +169,13 @@ def _crop_rgba_to_bbox(img: Image.Image) -> tuple[Image.Image, int, int] | None:
 
 
 def build_page_psd_bytes(project, chapter: int, page: dict, pages_data: dict,
-                         picks: dict, letters: dict, settings, gray=None, finish=None) -> tuple[bytes, list[str]]:
-    """建立單頁分層 PSD，回傳 (PSD bytes, warnings)。"""
+                         picks: dict, letters: dict, settings, gray=None, finish=None,
+                         raw: bool = True) -> tuple[bytes, list[str]]:
+    """建立單頁分層 PSD，回傳 (PSD bytes, warnings)。
+
+    raw=True（預設）：保留未套灰階、網點與效果線的純淨原圖，方便進 CSP / Photoshop 去背做人物破格與二次精修。
+    raw=False：套用專案的組版後處理（灰階／網點／效果線）。
+    """
     try:
         from psd_tools import PSDImage
     except ImportError as exc:
@@ -181,9 +186,14 @@ def build_page_psd_bytes(project, chapter: int, page: dict, pages_data: dict,
     infos, warnings = compose.page_panels(project, chapter, page, pages_data, picks)
     cfg = pages_data["page"]
     width, height = layout.page_size(cfg)
-    fin = compose.auto_finish(project) if finish is None else finish_mod.normalize_finish(finish)
-    use_finish = fin["mode"] in ("screentone", "palette") and float(fin.get("blend", 1.0)) > 0.0
-    use_gray = False if use_finish else (compose.auto_gray(project) if gray is None else bool(gray))
+    if raw:
+        fin = finish_mod.default_finish()
+        use_finish = False
+        use_gray = False
+    else:
+        fin = compose.auto_finish(project) if finish is None else finish_mod.normalize_finish(finish)
+        use_finish = fin["mode"] in ("screentone", "palette") and float(fin.get("blend", 1.0)) > 0.0
+        use_gray = False if use_finish else (compose.auto_gray(project) if gray is None else bool(gray))
     dark_bg = str(page.get("bg") or "").strip().lower() == "black"
     bg_rgb = (0, 0, 0) if dark_bg else (255, 255, 255)
     frame_rgb = (255, 255, 255) if dark_bg else (0, 0, 0)
@@ -220,9 +230,9 @@ def build_page_psd_bytes(project, chapter: int, page: dict, pages_data: dict,
                     raw_img.load()
                     base_img = raw_img.convert("L").convert("RGB") if use_gray else raw_img.convert("RGB")
                     art_img, art_left, art_top = _full_scaled_artwork(base_img, rect, info["focus"], info["zoom"])
-                    if use_finish:
+                    if not raw and use_finish:
                         art_img = finish_mod.apply_finish(art_img, fin).convert("RGB")
-                    if info["panel"].get("effect"):
+                    if not raw and info["panel"].get("effect"):
                         from . import effects as effects_mod
                         try:
                             art_img = effects_mod.apply_effect(art_img, info["panel"].get("effect"), seed=info["id"]).convert("RGB")
@@ -267,7 +277,8 @@ def build_page_psd_bytes(project, chapter: int, page: dict, pages_data: dict,
     return buf.getvalue(), warnings
 
 
-def export_psd(project, chapter: int, page: int | None = None, out: Path | None = None) -> tuple[Path, list[str]]:
+def export_psd(project, chapter: int, page: int | None = None, out: Path | None = None,
+               raw: bool = True) -> tuple[Path, list[str]]:
     """匯出單頁分層 PSD（chNNN_pNNN.psd）或整章分層 PSD 壓縮包（chNNN_psd.zip）。"""
     storyboard = project.load_storyboard(chapter)
     pages_data = project.pages() if hasattr(project, "pages") else layout.load_pages()
@@ -282,7 +293,7 @@ def export_psd(project, chapter: int, page: int | None = None, out: Path | None 
     ch_name = compose.chapter_name(chapter)
     if page is not None:
         target_page = compose.find_page(storyboard, page)
-        data, warnings = build_page_psd_bytes(project, chapter, target_page, pages_data, picks, letters, settings)
+        data, warnings = build_page_psd_bytes(project, chapter, target_page, pages_data, picks, letters, settings, raw=raw)
         target = Path(out) if out is not None else (project.root / "out" / ("%s_p%03d.psd" % (ch_name, int(page))))
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(target.name + ".tmp")
@@ -295,7 +306,7 @@ def export_psd(project, chapter: int, page: int | None = None, out: Path | None 
     with zipfile.ZipFile(zbuf, "w") as archive:
         for pg in all_pages:
             pno = int(pg["page"])
-            data, w = build_page_psd_bytes(project, chapter, pg, pages_data, picks, letters, settings)
+            data, w = build_page_psd_bytes(project, chapter, pg, pages_data, picks, letters, settings, raw=raw)
             warnings.extend(w)
             info = zipfile.ZipInfo("p%03d.psd" % pno)
             info.compress_type = zipfile.ZIP_DEFLATED
