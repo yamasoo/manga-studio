@@ -1478,5 +1478,11 @@
   "這頁 PSD": "Page PSD",
   "整章分層 PSD（ZIP）": "Chapter Layered PSD (ZIP)",
   "分層 PSD（保留完整未裁切原圖＋分鏡遮罩＋獨立框線與嵌字）": "Layered PSD (full uncropped artwork + panel masks + separate frame borders & lettering)",
-  "每頁各一份分層 PSD（保留完整未裁切原圖＋分鏡遮罩），打包為 ZIP": "One layered PSD per page (full uncropped artwork + panel masks), packed as ZIP"
+  "每頁各一份分層 PSD（保留完整未裁切原圖＋分鏡遮罩），打包為 ZIP": "One layered PSD per page (full uncropped artwork + panel masks), packed as ZIP",
+  "破格方向（break_frame）": "Break-frame direction",
+  "往上破格": "Pop out top",
+  "往右破格": "Pop out right",
+  "往左破格": "Pop out left",
+  "往下破格": "Pop out bottom",
+  "四周留白破格": "Pop out all sides"
 }

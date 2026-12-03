@@ -434,6 +434,7 @@ STORYBOARD_RULES = """# 任務：分鏡 JSON（一次一頁）
   "shot": "%(shots)s",
   "angle": "%(angles)s",
   "location": "地點 id（可省略）",
+  "break_frame": "top|right|left|bottom|all（可省略，僅情緒爆點用）",
   "scene": "英文一到兩句：這一格看得見的畫面",
   "characters": [ {"id": "角色id", "outfit": "服裝id（可省略＝default）", "pose": "英文姿勢", "expression": "英文表情", "box": [x0, y0, x1, y1]} ],
   "objects": [ {"caption": "英文：重要物件", "box": [x0, y0, x1, y1]} ],
@@ -455,7 +456,8 @@ STORYBOARD_RULES = """# 任務：分鏡 JSON（一次一頁）
 11. 鏡頭與角度對照劇本的鏡頭詞：%(shot_map)s；%(angle_map)s。可依畫面微調。
 12. 同一個角色在連續幾格的服裝要一致；沒有特別說明就用 default（省略 outfit 即可）。
 13. **畫面裡不寫可讀的字**：螢幕、儀表、看板、文件、標語只寫「顯示什麼樣的東西」（例如 "a screen showing a pressure gauge dropping into the red zone"、"a huge screen showing an official emblem and a double-helix diagram"），**不要在 scene 或 objects.caption 裡寫出要顯示的文字、數字、標題或引號內容**（不要寫 "the screen reads -0.4"、"a sign saying EUGENICS LAW"、"a screen showing the law's title"）。生圖模型會照字面畫出來，而且常常拼錯；劇本裡的讀數或標語交給對話框與旁白。
-14. 只輸出 JSON，不要註解、不要加說明。""" % {
+14. **破格（break_frame，可選）**：僅在整章最關鍵的 1–3 個情緒爆點（大喊、揮拳／出招、震撼登場、跨格轉場）標註 "break_frame": "top"（或 "right"／"left"／"bottom"／"all"），其餘格子省略；破出方向要避免撞到鄰格角色的臉，且讓主體動作保留完整空間、不要貼邊切斷。
+15. 只輸出 JSON，不要註解、不要加說明。""" % {
     "shots": "|".join(SHOT), "angles": "|".join(ANGLE), "kinds": "|".join(sorted(BUBBLE_KINDS)),
     "shot_map": "、".join("%s→%s" % kv for kv in SHOT_WORDS.items()),
     "angle_map": "、".join("%s→%s" % kv for kv in ANGLE_WORDS.items())}

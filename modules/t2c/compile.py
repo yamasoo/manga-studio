@@ -180,6 +180,34 @@ def final_negative(job, profile=None):
     return "%s, %s" % (base.rstrip(" ,"), add) if base.strip() else add
 
 
+BREAK_FRAME_DIRS = ("top", "bottom", "left", "right", "all")
+BREAK_FRAME_MARGIN = 0.18
+BREAK_FRAME_HINT = {
+    "top": "Pop-out composition with extra headroom at the top: keep the subject's head, hands, and weapons completely inside the canvas with a clean margin along the top edge for panel break-out, never cropped at the top border.",
+    "bottom": "Pop-out composition with extra space at the bottom: keep the subject's lower body, hands, or action completely inside the canvas with a clean margin along the bottom edge for panel break-out.",
+    "left": "Pop-out composition with extra space on the left: keep the subject's reaching limbs or weapon completely inside the canvas with a clean margin along the left edge for panel break-out.",
+    "right": "Pop-out composition with extra space on the right: keep the subject's reaching limbs or weapon completely inside the canvas with a clean margin along the right edge for panel break-out.",
+    "all": "Pop-out composition with breathing room on all sides: keep the full subject completely inside the canvas with clean margins around the edges for panel break-out, never cropped at the frame border.",
+}
+
+
+def normalize_break_frame(value):
+    s = str(value or "").strip().lower()
+    return s if s in BREAK_FRAME_DIRS else ""
+
+
+def break_frame_canvas(aspect, megapixels, direction):
+    """依破格方向調整生圖畫布比例（多留約 18% 空間，確保原圖真的有畫面可伸出框外）。"""
+    mp = float(megapixels or 1.0)
+    if direction in ("top", "bottom"):
+        aspect = aspect / (1.0 + BREAK_FRAME_MARGIN)
+    elif direction in ("left", "right"):
+        aspect = aspect * (1.0 + BREAK_FRAME_MARGIN)
+    elif direction == "all":
+        mp = mp * 1.15
+    return layout.gen_size(aspect, mp)
+
+
 def compile_panel(project, page, panel, template_box, settings):
     """回傳一格的生圖工作：{id, page, slot, width, height, layout, prompt, negative, seeds}。"""
     pid = panel.get("id") or "p%03d_k%d" % (page["page"], panel["slot"])
@@ -188,7 +216,8 @@ def compile_panel(project, page, panel, template_box, settings):
         page_cfg = settings["page"]
         rect = layout.panel_rect_px(page_cfg, template_box)
         aspect = (rect[2] - rect[0]) / float(rect[3] - rect[1])
-        width, height = layout.gen_size(aspect, settings.get("megapixels", 1.0))
+        bf = normalize_break_frame(panel.get("break_frame"))
+        width, height = break_frame_canvas(aspect, settings.get("megapixels", 1.0), bf)
 
         chars = panel.get("characters") or []
         caption = [
@@ -203,6 +232,8 @@ def compile_panel(project, page, panel, template_box, settings):
             location = card
             caption.append(_sentence("Setting: " + look.look_en(card)))
         caption.append(_sentence(panel.get("scene", "")))
+        if bf:
+            caption.append(BREAK_FRAME_HINT[bf])
         caption.append(cast_sentence(len(chars)))
         caption.append(NO_FRAME)
         caption.append(NO_LETTERING)

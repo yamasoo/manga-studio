@@ -374,6 +374,18 @@
             else panel.effect = { kind: v, center: [0.5, 0.5], clear: 0.32, density: 1.0 };
             changed();
           })),
+          field("破格方向（break_frame）", select(panel.break_frame || "", [
+            ["", "無"],
+            ["top", "往上破格"],
+            ["right", "往右破格"],
+            ["left", "往左破格"],
+            ["bottom", "往下破格"],
+            ["all", "四周留白破格"],
+          ], (v) => {
+            if (v) panel.break_frame = v;
+            else delete panel.break_frame;
+            changed();
+          })),
           h("label", { class: "check t2c-small", style: "align-self:end;padding-bottom:6px", title: "拿掉黑框並將貼邊外緣延伸至紙邊（出血）" },
             h("input", { type: "checkbox", checked: panel.border === false, onchange: (e) => {
               if (e.target.checked) panel.border = false; else delete panel.border;
