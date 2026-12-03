@@ -300,7 +300,19 @@
           return h("div", { class: "stack t2c-tight" },
             h("div", { class: "sb-grid" },
               field("角色", select(c.id, options, (v) => { c.id = v; c.outfit = "default"; changed({ editor: true }); })),
-              field("服裝", select(c.outfit || "default", ((vocab.characters.find((x) => x.id === c.id) || {}).outfits || ["default"]).map((o) => [o, o]), (v) => { c.outfit = v; changed(); })),
+              field("服裝", select(c.outfit || "default",
+                [...((vocab.characters.find((x) => x.id === c.id) || {}).outfits || ["default"]).map((o) => [o, o]), ["none", "不帶服裝（none）"]],
+                (v) => { c.outfit = v; changed(); })),
+              field("著裝狀態", select(c.outfit_state || "normal", [
+                ["normal", "正常穿著"],
+                ["disheveled", "衣衫不整／半褪"],
+                ["partial", "部分裸露"],
+                ["nude", "全裸／未著裝"],
+              ], (v) => {
+                if (v === "normal") delete c.outfit_state;
+                else c.outfit_state = v;
+                changed();
+              })),
               field("姿勢（英文）", text(c.pose, (v) => { c.pose = v; })),
               field("表情（英文）", text(c.expression, (v) => { c.expression = v; })),
               h("div", { class: "muted t2c-small sb-box" }, `框 ${(c.box || [0.25, 0.1, 0.75, 1]).join(", ")}`)),

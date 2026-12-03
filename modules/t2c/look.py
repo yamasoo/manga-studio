@@ -100,12 +100,23 @@ def shot_key(shot):
     return shot if shot in SHOT_SECTIONS else DEFAULT_SHOT
 
 
-def caption_parts(card, shot, outfit_id="default"):
+OUTFIT_NONE = "none"
+OUTFIT_STATES = ("normal", "disheveled", "partial", "nude")
+
+
+def normalize_outfit_state(value):
+    s = str(value or "").strip().lower()
+    return s if s in OUTFIT_STATES else "normal"
+
+
+def caption_parts(card, shot, outfit_id="default", outfit_state="normal"):
     """這一格這一個角色要貼上的片段，依序 [{"source", "text"}]。
-    source 是「哪一段」：section 名、"outfits.<id>.<part>"、"look_en"。指紋與過期清單都靠它。"
-    legacy 卡片（只有 look_en）回一整段，source 是 "look_en"。"""
+    source 是「哪一段」：section 名、"outfits.<id>.<part>"、"look_en"。指紋與過期清單都靠它。
+    outfit_id == "none" 或 outfit_state == "nude" 時跳過服裝段（只保留臉／髮／身形）；
+    outfit_state == "partial" 時只保留結構化下身段（bottom），跳過上衣與連身段。"""
     card = card or {}
     shot = shot_key(shot)
+    state = normalize_outfit_state(outfit_state)
     parts = sections(card)
     out = []
     if parts:
@@ -117,10 +128,17 @@ def caption_parts(card, shot, outfit_id="default"):
         text = look_en(card)
         if text:
             out.append({"source": "look_en", "text": text})
+    if outfit_id == OUTFIT_NONE or state == "nude":
+        return out
     fit = outfit(card, outfit_id)
+    if state == "partial":
+        if fit["parts"] and "bottom" in SHOT_OUTFIT[shot]:
+            phrases = fit["parts"].get("bottom") or ()
+            if phrases:
+                out.append({"source": "outfits.%s.bottom" % outfit_id, "text": ", ".join(phrases)})
+        return out
     if fit["sentence"]:
-        if fit["sentence"]:
-            out.append({"source": "outfits.%s" % outfit_id, "text": fit["sentence"]})
+        out.append({"source": "outfits.%s" % outfit_id, "text": fit["sentence"]})
     elif fit["parts"]:
         for name in SHOT_OUTFIT[shot]:
             phrases = fit["parts"].get(name) or ()
@@ -133,9 +151,9 @@ def _digest(text):
     return hashlib.sha1(" ".join(str(text or "").split()).encode("utf-8")).hexdigest()[:12]
 
 
-def fingerprint(card, shot, outfit_id="default"):
+def fingerprint(card, shot, outfit_id="default", outfit_state="normal"):
     """這一格這一個角色用到的每一段 → {source: 指紋}。卡片改了哪一段，比對就知道。"""
-    return {part["source"]: _digest(part["text"]) for part in caption_parts(card, shot, outfit_id)}
+    return {part["source"]: _digest(part["text"]) for part in caption_parts(card, shot, outfit_id, outfit_state)}
 
 
 def all_sources(card, outfit_id="default"):

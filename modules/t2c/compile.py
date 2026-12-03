@@ -103,16 +103,48 @@ def side_sentence(card, side):
     return "%s is %s." % (_subject(card), _side_text(side))
 
 
-def character_caption(card, entry, side=None, shot=None):
-    """角色 item 的 caption：（多角色時的左右位置）＋這一格用得上的外觀段（逐字）＋服裝＋姿勢、表情。
-    哪幾段由分鏡的 shot 決定（look.caption_parts）；舊卡片只有 look_en 時就是整段。"""
+OUTFIT_STATE_HINTS = {
+    "disheveled": {
+        "all_ages": "disheveled clothes, collar loose or slightly askew",
+        "ecchi": "disheveled clothes, partially unbuttoned or slipping off shoulder",
+        "nsfw": "disheveled clothes, partially unbuttoned or slipping off",
+    },
+    "partial": {
+        "all_ages": "bare shoulders, modestly obscured by steam, towel, shadows, or framing",
+        "ecchi": "partially undressed, bare upper body or exposed skin, tasteful framing",
+        "nsfw": "partially undressed, bare upper body, exposed skin",
+    },
+    "nude": {
+        "all_ages": "bathing or changing scene, unclothed silhouette tastefully obscured by dense steam, water, or foreground framing",
+        "ecchi": "unclothed, strategically obscured by steam, hair, lighting, or framing",
+        "nsfw": "completely unclothed, nude, no clothing",
+    },
+}
+
+
+def outfit_state_hint(outfit_state, rating="all_ages"):
+    state = look.normalize_outfit_state(outfit_state)
+    if state == "normal":
+        return ""
+    r = str(rating or "all_ages").strip().lower()
+    table = OUTFIT_STATE_HINTS.get(state) or {}
+    return table.get(r) or table.get("all_ages") or ""
+
+
+def character_caption(card, entry, side=None, shot=None, rating="all_ages"):
+    """角色 item 的 caption：（多角色時的左右位置）＋這一格用得上的外觀段（逐字）＋服裝／著裝狀態＋姿勢、表情。
+    outfit 為 "none" 或 outfit_state 為 "nude" 時會跳過視覺聖經服裝段。"""
     parts = [side_sentence(card, side)] if side else []
     outfits = card.get("outfits") or {}
     outfit_id = entry.get("outfit") or "default"
-    if outfit_id != "default" and outfit_id not in outfits:
+    if outfit_id not in ("default", look.OUTFIT_NONE) and outfit_id not in outfits:
         raise KeyError("服裝「%s」不在角色「%s」的 outfits 裡" % (outfit_id, card.get("id")))
-    for part in look.caption_parts(card, shot, outfit_id):
+    outfit_state = look.normalize_outfit_state(entry.get("outfit_state"))
+    for part in look.caption_parts(card, shot, outfit_id, outfit_state):
         parts.append(_sentence(part["text"]))
+    state_hint = outfit_state_hint(outfit_state, rating)
+    if state_hint:
+        parts.append(_sentence(state_hint))
     if entry.get("pose"):
         parts.append(_sentence(entry["pose"]))
     if entry.get("expression"):
@@ -282,11 +314,17 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
             card = project.characters[cid]
             keys[raw] = cid
             outfit_id = entry.get("outfit") or "default"
-            fingerprints[cid] = {"outfit": outfit_id, "parts": look.fingerprint(card, shot, outfit_id)}
-            items.append({"label": "character", "caption": character_caption(card, entry, side, shot),
+            outfit_state = look.normalize_outfit_state(entry.get("outfit_state"))
+            rating = str((getattr(project, "config", None) or {}).get("rating") or "all_ages").strip().lower()
+            fingerprints[cid] = {"outfit": outfit_id, "parts": look.fingerprint(card, shot, outfit_id, outfit_state)}
+            items.append({"label": "character", "caption": character_caption(card, entry, side, shot, rating=rating),
                           "bbox": layout.to_moss_bbox(box, width, height)})
+            subj_look = [part["text"] for part in look.caption_parts(card, shot, outfit_id, outfit_state)]
+            state_hint = outfit_state_hint(outfit_state, rating)
+            if state_hint:
+                subj_look.append(state_hint)
             subjects.append({"kind": "character", "id": cid, "gender": _gender(card), "box": list(box),
-                             "look": [part["text"] for part in look.caption_parts(card, shot, outfit_id)],
+                             "look": subj_look,
                              "pose": entry.get("pose") or "", "expression": entry.get("expression") or ""})
         for obj in panel.get("objects") or []:
             items.append({"label": "object", "caption": _sentence(obj["caption"]),

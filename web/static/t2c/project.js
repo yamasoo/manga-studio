@@ -703,11 +703,16 @@
     function pacingCard(ctx, data) {
       const cur = Object.assign({ bleed_min: 25, bleed_max: 45, break_frame_min: 1, break_frame_max: 3 },
         (data.config && data.config.pacing) || {});
+      const curRating = (data.config && data.config.rating) || "all_ages";
       const numIn = (val, min, max) => h("input", { type: "number", min, max, value: String(val), style: "width:76px" });
       const bMin = numIn(cur.bleed_min, 0, 100);
       const bMax = numIn(cur.bleed_max, 0, 100);
       const bfMin = numIn(cur.break_frame_min, 0, 20);
       const bfMax = numIn(cur.break_frame_max, 0, 20);
+      const ratingSel = h("select", { value: curRating },
+        h("option", { value: "all_ages", selected: curRating === "all_ages" }, "全年齡（all_ages：入浴／更衣以霧氣遮擋）"),
+        h("option", { value: "ecchi", selected: curRating === "ecchi" }, "微露／殺必死（ecchi：允許衣衫不整、半露）"),
+        h("option", { value: "nsfw", selected: curRating === "nsfw" }, "成人向（nsfw：允許未著裝／全裸狀態）"));
       const saveBtn = h("button", {
         class: "btn btn-sm btn-primary",
         type: "button",
@@ -715,6 +720,7 @@
           saveBtn.disabled = true;
           try {
             await T2C.post("/api/project/pacing", {
+              rating: ratingSel.value,
               pacing: {
                 bleed_min: parseInt(bMin.value || "0", 10),
                 bleed_max: parseInt(bMax.value || "0", 10),
@@ -722,7 +728,7 @@
                 break_frame_max: parseInt(bfMax.value || "0", 10),
               },
             }, ctx);
-            FE.toast("已儲存出血與破格範圍設定", "ok");
+            FE.toast("已儲存分鏡節奏與作品分級設定", "ok");
             FE.route();
           } finally {
             saveBtn.disabled = false;
@@ -730,8 +736,9 @@
         },
       }, "儲存範圍");
       return h("section", { class: "card stack" },
-        h("div", { class: "row" }, h("h2", { class: "card-title grow" }, "分鏡節奏：出血與破格範圍"), saveBtn),
-        h("p", { class: "muted" }, "控制 AI 改編規劃時選用「出血／疊格」與「破格」模板的目標範圍（上下限皆填 0 即停用）。"),
+        h("div", { class: "row" }, h("h2", { class: "card-title grow" }, "分鏡節奏與作品分級"), saveBtn),
+        h("p", { class: "muted" }, "控制 AI 改編規劃的出血／破格目標範圍（上下限皆填 0 即停用），並設定劇本／分鏡與生圖的尺度分級。"),
+        h("div", { class: "row" }, h("span", {}, "作品內容分級："), ratingSel),
         h("div", { class: "row" },
           h("span", {}, "出血／疊格頁比例（%）："), bMin, h("span", {}, "～"), bMax, h("span", { class: "muted" }, "%（預設 25–45%）")),
         h("div", { class: "row" },

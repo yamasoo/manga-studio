@@ -93,13 +93,16 @@ def project_finish(body: dict = Body(...)):
 
 @router.post("/api/project/pacing")
 def project_pacing(body: dict = Body(...)):
-    """設定這部作品的出血頁比例（%）與每章破格頁數範圍，寫入 project.yaml。"""
+    """設定這部作品的出血頁比例（%）、每章破格頁數範圍與內容分級，寫入 project.yaml。"""
     proj = body_project(body)
     with guard("pacing_failed"):
         result = workspace.set_pacing(proj, body.get("pacing"))
+        if "rating" in body:
+            r = workspace.set_rating(proj, body.get("rating"))
+            result["rating"] = r["rating"]
     proj = _open(str(proj.root))
     with guard():
-        return {"path": result["path"], "pacing": result["pacing"], "overview": workspace.overview(proj)}
+        return {"path": result["path"], "pacing": result["pacing"], "rating": proj.config.get("rating", "all_ages"), "overview": workspace.overview(proj)}
 
 
 @router.post("/api/project/loras")

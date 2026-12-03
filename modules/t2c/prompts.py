@@ -413,11 +413,24 @@ def _plan_page_text(plan_page, shapes):
     return "\n".join(lines)
 
 
+_RATING_GUIDANCE = {
+    "all_ages": "作品分級：全年齡（all_ages）。遇到入浴、更衣或親密橋段時，請用蒸氣、毛巾、光影、背影或前景構圖自然遮擋，不要描寫裸露細節。",
+    "ecchi": "作品分級：微露／殺必死（ecchi）。允許衣衫不整、半褪、泳裝或浴巾等表現；跨格請維持衣著連續性，入浴／更衣可用霧氣、髮絲或角度巧妙遮擋。",
+    "nsfw": "作品分級：成人向（nsfw）。照原著尺度呈現更衣、入浴或親密橋段，跨格務必維持角色衣著與未著裝狀態的連續性，未穿既有套裝時請在分鏡標記 outfit=\"none\" 與對應的 outfit_state。",
+}
+
+
+def _rating_note(project):
+    r = str((getattr(project, "config", None) or {}).get("rating") or "all_ages").strip().lower()
+    return _RATING_GUIDANCE.get(r, _RATING_GUIDANCE["all_ages"])
+
+
 def script_messages(project, source, plan, plan_page, pages_data, prev_script="", scenes=None):
     """scenes：切對話的結果（scenes/chNNN.json）。有給就附上逐字台詞帳本，台詞只從帳本挑。"""
     shapes = panel_shapes(pages_data, plan_page["template"])
     tpl_name = pages_data["templates"][str(plan_page["template"])].get("name", "")
-    parts = [SCRIPT_RULES, "", "## 格式範例（人物與場景是虛構的，只示範寫法）", "```", EXAMPLE_SCRIPT, "```", "",
+    parts = [SCRIPT_RULES, "", "## 作品尺度與衣著連續性", _rating_note(project), "",
+             "## 格式範例（人物與場景是虛構的，只示範寫法）", "```", EXAMPLE_SCRIPT, "```", "",
              bible_block(project, with_body=True, with_look=False), "",
              "## 章：%s" % (plan.get("title") or ""), "全章共 %d 頁。本章概要：%s" % (len(plan["pages"]), plan.get("summary", "")), "",
              "## 本章原著", "<<<原著開始", source.strip(), "原著結束>>>"]
@@ -470,7 +483,7 @@ STORYBOARD_RULES = """# 任務：分鏡 JSON（一次一頁）
   "location": "地點 id（可省略）",
   "break_frame": "top|right|left|bottom|all（可省略，僅情緒爆點用）",
   "scene": "英文一到兩句：這一格看得見的畫面",
-  "characters": [ {"id": "角色id", "outfit": "服裝id（可省略＝default）", "pose": "英文姿勢", "expression": "英文表情", "box": [x0, y0, x1, y1]} ],
+  "characters": [ {"id": "角色id", "outfit": "服裝id 或 none（可省略＝default）", "outfit_state": "normal|disheveled|partial|nude（可省略＝normal）", "pose": "英文姿勢", "expression": "英文表情", "box": [x0, y0, x1, y1]} ],
   "objects": [ {"caption": "英文：重要物件", "box": [x0, y0, x1, y1]} ],
   "sfx": [ {"text": "狀聲詞原文", "box": [x0, y0, x1, y1]} ],
   "bubbles": [ {"kind": "%(kinds)s", "speaker": "角色id（旁白省略）", "text": "台詞", "anchor": [x, y], "offscreen": true（只有說話的人不在畫面上時才寫）} ]
@@ -488,7 +501,7 @@ STORYBOARD_RULES = """# 任務：分鏡 JSON（一次一頁）
 9. **anchor 是對話框中心的希望位置**：放在畫面裡沒有重要東西的空白處（常見是上緣兩個角落），**不要放在角色的臉上**（臉大約在角色框的上 1/4）。先讀的對話框放右上，後讀的往左、往下排；多個對話框的位置要錯開。
 10. **狀聲詞 sfx** 逐字照劇本；box 放在動作發生的地方旁邊，不要壓住角色的臉。沒有就省略。
 11. 鏡頭與角度對照劇本的鏡頭詞：%(shot_map)s；%(angle_map)s。可依畫面微調。
-12. 同一個角色在連續幾格的服裝要一致；沒有特別說明就用 default（省略 outfit 即可）。
+12. **服裝與著裝狀態連續性**：同一個角色在連續幾格的服裝與著裝狀態要一致；一般情況用 default（省略 outfit 即可）。若場景中角色未穿著既有套裝（例如入浴、更衣、睡衣、未著裝），請將 outfit 設為 "none"，並視情況標註 outfit_state（"disheveled" 衣衫不整／"partial" 部分裸露／"nude" 全裸未著裝），相鄰格尚未穿回衣服時請延續同一狀態，不要無故跳回 default。
 13. **畫面裡不寫可讀的字**：螢幕、儀表、看板、文件、標語只寫「顯示什麼樣的東西」（例如 "a screen showing a pressure gauge dropping into the red zone"、"a huge screen showing an official emblem and a double-helix diagram"），**不要在 scene 或 objects.caption 裡寫出要顯示的文字、數字、標題或引號內容**（不要寫 "the screen reads -0.4"、"a sign saying EUGENICS LAW"、"a screen showing the law's title"）。生圖模型會照字面畫出來，而且常常拼錯；劇本裡的讀數或標語交給對話框與旁白。
 14. **破格（break_frame，可選）**：僅在整章最關鍵的 1–3 個情緒爆點（大喊、揮拳／出招、震撼登場、跨格轉場）標註 "break_frame": "top"（或 "right"／"left"／"bottom"／"all"），其餘格子省略；破出方向要避免撞到鄰格角色的臉，且讓主體動作保留完整空間、不要貼邊切斷。
 15. 只輸出 JSON，不要註解、不要加說明。""" % {
@@ -501,7 +514,8 @@ def storyboard_messages(project, script_page, page_no, template_key, pages_data,
     """script_page：這一頁劇本的原始文字（人改過的也行）。prev_scenes：上一頁各格的 scene 摘要，維持場景連續。"""
     shapes = panel_shapes(pages_data, template_key)
     tpl = pages_data["templates"][str(template_key)]
-    parts = [STORYBOARD_RULES, "", "## 格式範例（人物與場景是虛構的，只示範寫法；範例的角色 id 不要用在這個專案）",
+    parts = [STORYBOARD_RULES, "", "## 作品尺度與衣著連續性", _rating_note(project), "",
+             "## 格式範例（人物與場景是虛構的，只示範寫法；範例的角色 id 不要用在這個專案）",
              "劇本：", "```", EXAMPLE_SCRIPT, "```", "分鏡：", "```", example_json(), "```", "",
              bible_block(project, with_body=False, with_look=True)]
     task = ["", "---", "## 本頁任務",

@@ -320,6 +320,27 @@ def normalize_pacing(raw):
     }
 
 
+RATINGS = ("all_ages", "ecchi", "nsfw")
+DEFAULT_RATING = "all_ages"
+
+
+def normalize_rating(raw):
+    """正規化作品內容分級：all_ages（全年齡）／ecchi（微露）／nsfw（成人向）。"""
+    s = str(raw or "").strip().lower()
+    if not s:
+        return DEFAULT_RATING
+    if s not in RATINGS:
+        raise WorkspaceError("rating 只能是 %s，目前是 %r" % ("、".join(RATINGS), raw))
+    return s
+
+
+def set_rating(project, raw_rating):
+    """寫入 project.yaml 的 rating（作品內容分級）。"""
+    rating = normalize_rating(raw_rating)
+    path = _replace_yaml_keys(project, ("rating",), {"rating": rating})
+    return {"path": str(path), "rating": rating}
+
+
 def set_pacing(project, raw_pacing):
     """寫入 project.yaml 的 pacing（出血比例％與每章破格頁數範圍）。"""
     spec = normalize_pacing(raw_pacing)
