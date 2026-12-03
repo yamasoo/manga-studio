@@ -197,7 +197,8 @@
   function finishCard(ctx, data) {
     const fin = Object.assign({
       mode: "off", preset: "", tone_style: "dots", tone_cell: 4.5, tone_angle: 45,
-      black_cut: 0.18, white_cut: 0.86, ink_color: "#141414", paper_color: "#FFFFFF",
+      black_cut: 0.18, white_cut: 0.86, contrast: 1.0, sharpen: 0.0, line_strength: 1.0, line_crisp: false,
+      ink_color: "#141414", paper_color: "#FFFFFF",
       colors: ["#141414", "#555555", "#B8B8B8", "#FFFFFF"], dither: 0.05, blend: 1.0,
     }, (data.config && data.config.finish) || {});
 
@@ -221,6 +222,10 @@
     const angleIn = numInput(fin.tone_angle, 5, 0, 90);
     const blackIn = numInput(fin.black_cut, 0.02, 0, 0.7);
     const whiteIn = numInput(fin.white_cut, 0.02, 0.3, 1);
+    const contrastIn = numInput(fin.contrast ?? 1.0, 0.1, 0.5, 2.5);
+    const sharpenIn = numInput(fin.sharpen ?? 0.0, 0.2, 0, 3);
+    const lineStrengthIn = numInput(fin.line_strength ?? 1.0, 0.2, 0, 3);
+    const lineCrispBox = h("input", { type: "checkbox", checked: Boolean(fin.line_crisp) });
 
     const makeColorPair = (initial) => {
       const hex = /^#[0-9a-fA-F]{6}$/.test(initial || "") ? initial.toUpperCase() : "#141414";
@@ -266,6 +271,11 @@
         h("label", { class: "field" }, "黑切（0–0.7）", blackIn),
         h("label", { class: "field" }, "白切（0.3–1）", whiteIn)),
       h("div", { class: "row" },
+        h("label", { class: "field", title: "1.0＝原樣；大於 1 拉開黑白對比（彩圖轉黑白建議 1.2–1.5）" }, "對比強化（0.5–2.5）", contrastIn),
+        h("label", { class: "field", title: "轉網點前先做 UnsharpMask 銳化（0＝關閉；彩圖建議 1.0–1.8）" }, "前置銳化（0–3）", sharpenIn),
+        h("label", { class: "field", title: "0＝關閉細墨線保護；1.0＝預設；1.5–2.5 更積極壓黑細線" }, "墨線強化（0–3）", lineStrengthIn),
+        h("label", { class: "check", title: "把偵測到的墨線做硬邊二值壓黑，去除灰邊、線條更俐落" }, lineCrispBox, "銳利墨線（二值壓黑）")),
+      h("div", { class: "row" },
         h("label", { class: "field" }, "墨色", h("div", { class: "row t2c-tight" }, inkPair.picker, inkPair.text)),
         h("label", { class: "field" }, "紙色", h("div", { class: "row t2c-tight" }, paperPair.picker, paperPair.text))));
 
@@ -295,6 +305,10 @@
             angleIn.value = String(p.tone_angle ?? 45);
             blackIn.value = String(p.black_cut ?? 0.18);
             whiteIn.value = String(p.white_cut ?? 0.86);
+            contrastIn.value = String(p.contrast ?? 1.0);
+            sharpenIn.value = String(p.sharpen ?? 0.0);
+            lineStrengthIn.value = String(p.line_strength ?? 1.0);
+            lineCrispBox.checked = Boolean(p.line_crisp);
             inkPair.set(p.ink_color || "#141414");
             paperPair.set(p.paper_color || "#FFFFFF");
             colorsIn.value = (p.colors || []).join(", ");
@@ -338,6 +352,10 @@
           tone_angle: Number(angleIn.value),
           black_cut: Number(blackIn.value),
           white_cut: Number(whiteIn.value),
+          contrast: Number(contrastIn.value),
+          sharpen: Number(sharpenIn.value),
+          line_strength: Number(lineStrengthIn.value),
+          line_crisp: Boolean(lineCrispBox.checked),
           ink_color: inkPair.text.value.trim(),
           paper_color: paperPair.text.value.trim(),
           colors: colorsIn.value,

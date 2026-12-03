@@ -102,6 +102,12 @@
       placeholder: "例如：E:\\books\\我的小說（含 book.json 與 manuscript/）",
       style: "flex:1",
     });
+    // t2x-suite 深連結（#/open?ns=）帶來的書資料夾：預填一次就清掉
+    const prefillNs = FE.store.get("cs.prefill_ns", "");
+    if (prefillNs) {
+      nsDirIn.value = prefillNs;
+      FE.store.remove("cs.prefill_ns");
+    }
     const nsPickBtn = h("button", {
       class: "btn",
       type: "button",

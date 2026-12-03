@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import os
 import zipfile
 from pathlib import Path
 from typing import List, Optional
@@ -30,6 +31,27 @@ def list_projects():
         "projects": studio_project.list_projects(lib),
         "library": str(lib),
     }
+
+
+@router.get("/find")
+def find_project(ns: str = ""):
+    """t2x-suite 深連結用：用 Novel Studio 書資料夾名或完整路徑找專案。
+
+    沒找到時回 suggest_path（傳進來的是完整路徑就用它；只給資料夾名時試 T2X_LIBRARY_DIR），
+    前端拿去預填「從 Novel Studio 匯入」。
+    """
+    key = str(ns or "").strip()
+    hits = studio_project.find_by_ns(common.library(), key) if key else []
+    suggest = ""
+    if key and not hits:
+        p = Path(key)
+        if p.is_absolute():
+            suggest = str(p)
+        else:
+            lib = os.environ.get("T2X_LIBRARY_DIR", "").strip()
+            if lib and (Path(lib) / key).is_dir():
+                suggest = str(Path(lib) / key)
+    return {"projects": hits, "suggest_path": suggest}
 
 
 @router.post("", status_code=201)

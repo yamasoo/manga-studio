@@ -4,6 +4,47 @@
 
   const { h } = FE;
 
+  // t2x-suite 深連結：#/open?pid=<專案ID> 直接開專案；#/open?ns=<Novel Studio 書資料夾名或完整路徑>
+  // 已匯入過就開那個專案，沒有就帶到「匯入小說」並預填書資料夾。
+  PAGES.open = async (ctx) => {
+    ctx.crumbs([{ label: "作品櫃", href: "#/" }, { label: "開啟中…" }]);
+    const q = ctx.query || {};
+    const pid = String(q.pid || "").trim();
+    const ns = String(q.ns || "").trim();
+    try {
+      if (pid) {
+        const res = await FE.api("/api/projects/" + encodeURIComponent(pid));
+        if (ctx.active && !ctx.active()) return;
+        CS.openProject(res.project);
+        return;
+      }
+      if (ns) {
+        const res = await FE.api("/api/projects/find?ns=" + encodeURIComponent(ns));
+        if (ctx.active && !ctx.active()) return;
+        const hits = res.projects || [];
+        if (hits.length === 1) {
+          CS.openProject(hits[0]);
+          return;
+        }
+        if (hits.length > 1) {
+          ctx.view(h("div", { class: "cs-page" },
+            h("h1", {}, "這本書有 " + hits.length + " 個漫畫專案"),
+            h("div", { class: "cs-card" }, ...hits.map((p) => h("div", { class: "cs-row", style: "margin:6px 0" },
+              h("a", { href: "#", onclick: (e) => { e.preventDefault(); CS.openProject(p); } }, p.title || p.id),
+              h("span", { class: "cs-sub" }, p.id))))));
+          return;
+        }
+        FE.store.set("cs.prefill_ns", res.suggest_path || ns);
+        CS.toast("這本書還沒有漫畫專案，請確認資料夾後按匯入");
+        location.hash = "#/import-novel";
+        return;
+      }
+    } catch (err) {
+      CS.toast("開啟失敗：" + (err.message || err), "error");
+    }
+    location.hash = "#/";
+  };
+
   PAGES.home = async (ctx) => {
     CS.setProject("", "", "mixed");
     ctx.crumbs([{ label: "作品櫃" }]);

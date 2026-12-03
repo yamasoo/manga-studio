@@ -468,6 +468,11 @@ def import_novel_studio(
     if not imported_chapters:
         raise MigrateError("manuscript/ 中的章節檔案皆為空白")
 
+    # 記下來源書，t2x-suite Portal 與深連結（#/open?ns=）靠它對應 Novel Studio 的書
+    meta_now = proj_mod.read_meta(dst)
+    meta_now["source"] = {"kind": "novel_studio", "dir": src.name, "path": str(src)}
+    proj_mod.write_json_atomic(dst / "comic.json", meta_now)
+
     # 同步匯入 NS 視覺聖經（visual-cards / characters / 參考設定）
     bible_stats = _import_ns_bible(src, dst)
 

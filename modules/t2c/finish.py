@@ -73,6 +73,10 @@ def default_finish():
         "tone_angle": 45.0,
         "black_cut": 0.18,
         "white_cut": 0.86,
+        "contrast": 1.0,
+        "sharpen": 0.0,
+        "line_strength": 1.0,
+        "line_crisp": False,
         "ink_color": "#141414",
         "paper_color": "#FFFFFF",
         "colors": ["#141414", "#555555", "#B8B8B8", "#FFFFFF"],
@@ -123,6 +127,10 @@ def normalize_finish(raw):
         "tone_angle": _clamp_float(raw.get("tone_angle"), 0.0, 90.0, base["tone_angle"], "tone_angle"),
         "black_cut": black_cut,
         "white_cut": white_cut,
+        "contrast": _clamp_float(raw.get("contrast"), 0.5, 2.5, base["contrast"], "contrast"),
+        "sharpen": _clamp_float(raw.get("sharpen"), 0.0, 3.0, base["sharpen"], "sharpen"),
+        "line_strength": _clamp_float(raw.get("line_strength"), 0.0, 3.0, base["line_strength"], "line_strength"),
+        "line_crisp": bool(raw.get("line_crisp", base["line_crisp"])),
         "ink_color": parse_hex_color(raw.get("ink_color"), base["ink_color"]),
         "paper_color": parse_hex_color(raw.get("paper_color"), base["paper_color"]),
         "colors": colors or list(base["colors"]),
@@ -213,45 +221,88 @@ def _make_cell_tile(style):
 
 
 def _make_rotated_pattern(w, h, style, cell, angle):
-    """將單格網點依 tone_cell 與 tone_angle 旋轉鋪滿 (w, h)。"""
+    """將單格網點依 tone_cell 與 tone_angle 旋轉鋪滿 (w, h)。
+    利用網點以 _CELL_RES 為週期的特性分塊旋轉貼圖，避免 cell 小、畫布大時
+    單張中間圖超過 Pillow 的 DecompressionBombError 上限與記憶體暴漲。
+    """
     tile = _make_cell_tile(style)
-    # 計算旋轉縮放後在 tile 空間中涵蓋 (w, h) 所需的大小
     rad = math.radians(float(angle))
     cos_a, sin_a = math.cos(rad), math.sin(rad)
     scale = _CELL_RES / max(2.0, float(cell))
+    # 控制單塊中間圖邊長在 ~3000 px 以內（< 10 MB），遠低於 Pillow 179M 像素上限
+    span_factor = max(1.0, abs(cos_a) + abs(sin_a)) * scale
+    chunk = max(64, int(2800.0 / span_factor))
+    cw, ch = min(w, chunk), min(h, chunk)
     # 每個 (x, y) 對應到 tile 座標：
     # u = (x * cos_a + y * sin_a) * scale
     # v = (-x * sin_a + y * cos_a) * scale
-    corners = [(0, 0), (w, 0), (0, h), (w, h)]
+    corners = [(0, 0), (cw, 0), (0, ch), (cw, ch)]
     us = [(x * cos_a + y * sin_a) * scale for x, y in corners]
     vs = [(-x * sin_a + y * cos_a) * scale for x, y in corners]
     u_min, u_max = math.floor(min(us)), math.ceil(max(us))
     v_min, v_max = math.floor(min(vs)), math.ceil(max(vs))
-    # 平移到正數範圍並以 _CELL_RES 為邊界對齊，保持週期無縫
-    off_u = -math.floor(u_min / _CELL_RES) * _CELL_RES
-    off_v = -math.floor(v_min / _CELL_RES) * _CELL_RES
-    big_w = max(_CELL_RES, int(u_max + off_u) + _CELL_RES)
-    big_h = max(_CELL_RES, int(v_max + off_v) + _CELL_RES)
+    # 平移到正數範圍並以 _CELL_RES 為邊界對齊，多留一個週期給分塊偏移 (u0 % _CELL_RES)
+    base_u = -math.floor(u_min / _CELL_RES) * _CELL_RES
+    base_v = -math.floor(v_min / _CELL_RES) * _CELL_RES
+    extra = _CELL_RES if (w <= cw and h <= ch) else (2 * _CELL_RES)
+    big_w = max(_CELL_RES, int(u_max + base_u) + extra)
+    big_h = max(_CELL_RES, int(v_max + base_v) + extra)
     big = _tile_image(tile, big_w, big_h)
-    coeffs = (cos_a * scale, sin_a * scale, off_u, -sin_a * scale, cos_a * scale, off_v)
-    return big.transform((w, h), Image.Transform.AFFINE, coeffs, resample=Image.Resampling.BILINEAR)
+
+    if w <= cw and h <= ch:
+        coeffs = (cos_a * scale, sin_a * scale, base_u, -sin_a * scale, cos_a * scale, base_v)
+        return big.transform((w, h), Image.Transform.AFFINE, coeffs, resample=Image.Resampling.BILINEAR)
+
+    out = Image.new("L", (w, h))
+    for y0 in range(0, h, ch):
+        bh = min(ch, h - y0)
+        for x0 in range(0, w, cw):
+            bw = min(cw, w - x0)
+            rem_u = ((x0 * cos_a + y0 * sin_a) * scale) % _CELL_RES
+            rem_v = ((-x0 * sin_a + y0 * cos_a) * scale) % _CELL_RES
+            coeffs = (
+                cos_a * scale, sin_a * scale, base_u + rem_u,
+                -sin_a * scale, cos_a * scale, base_v + rem_v,
+            )
+            block = big.transform((bw, bh), Image.Transform.AFFINE, coeffs, resample=Image.Resampling.BILINEAR)
+            out.paste(block, (x0, y0))
+    return out
 
 
-def _extract_lineart_mask(lum):
-    """用局部暗度對比（DoG）偵測細墨線，回傳 L 遮罩（0＝背景、255＝細墨線），避免純白門檻吃掉細五官線條。"""
+def _extract_lineart_mask(lum, strength=1.0, crisp=False):
+    """用局部暗度對比（DoG）偵測細墨線，回傳 L 遮罩（0＝背景、255＝細墨線），避免純白門檻吃掉細五官線條。
+    strength：偵測與壓黑強度（1.0＝預設；>1.0 對彩圖轉黑白的細線更敏感）；
+    crisp：True 時二值化為硬邊墨線，去除邊緣灰暈。
+    """
+    strength = max(0.05, float(strength))
     local_bg = lum.filter(ImageFilter.GaussianBlur(radius=2.2))
     diff = ImageChops.subtract(local_bg, lum)
-    # diff / 255 in [0.045, 0.185] -> 0..255
-    lut = [
-        max(0, min(255, int(round(((i / 255.0) - 0.045) / 0.14 * 255.0))))
-        for i in range(256)
-    ]
+    lo = max(0.01, 0.045 / strength)
+    span = max(0.03, 0.14 / strength)
+    if crisp:
+        thr = lo + span * 0.5
+        lut = [255 if (i / 255.0) >= thr else 0 for i in range(256)]
+    else:
+        lut = [
+            max(0, min(255, int(round(((i / 255.0) - lo) / span * 255.0))))
+            for i in range(256)
+        ]
     return diff.point(lut)
 
 
 def _apply_screentone(rgb_img, spec):
     w, h = rgb_img.size
     lum = rgb_img.convert("L")
+    sharpen = float(spec.get("sharpen", 0.0))
+    if sharpen > 0.0:
+        lum = lum.filter(ImageFilter.UnsharpMask(radius=1.4, percent=int(round(sharpen * 120.0)), threshold=2))
+    contrast = float(spec.get("contrast", 1.0))
+    if abs(contrast - 1.0) > 1e-3:
+        c_lut = [
+            max(0, min(255, int(round(((i / 255.0 - 0.5) * contrast + 0.5) * 255.0))))
+            for i in range(256)
+        ]
+        lum = lum.point(c_lut)
     ink = hex_to_rgb(spec["ink_color"])
     paper = hex_to_rgb(spec["paper_color"])
     black_cut = float(spec["black_cut"])
@@ -295,8 +346,9 @@ def _apply_screentone(rgb_img, spec):
     mask = ImageChops.lighter(mask, is_white)
 
     # 細墨線局部保護：壓回最上層（不被純白門檻吃掉，也不被網點打碎）
-    if style != "bayer":
-        line_ink = _extract_lineart_mask(lum)
+    line_strength = float(spec.get("line_strength", 1.0))
+    if style != "bayer" and line_strength > 0.0:
+        line_ink = _extract_lineart_mask(lum, strength=line_strength, crisp=bool(spec.get("line_crisp", False)))
         keep_paper = ImageChops.invert(line_ink)
         mask = ImageChops.multiply(mask, keep_paper)
 

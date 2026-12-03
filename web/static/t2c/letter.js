@@ -218,7 +218,7 @@
       }
     }
     function previewUrl() {
-      const params = new URLSearchParams({ project: st.project, chapter: st.chapter, page: st.page, draft: JSON.stringify(st.draft) });
+      const params = new URLSearchParams({ project: st.project, chapter: st.chapter, page: st.page, draft: JSON.stringify(st.draft), _t: String(Date.now()) });
       return `/api/letter/preview.jpg?${params}`;
     }
     function loadImage() {

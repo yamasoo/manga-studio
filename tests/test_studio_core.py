@@ -253,3 +253,17 @@ def test_api_system_and_projects_roundtrip(tmp_path, monkeypatch):
     assert {"林月", "陳海"}.issubset(card_names)
     # 確認來源 NS 目錄原封不動
     assert (ns_book / "manuscript" / "ch-0001.md").is_file()
+
+    # t2x-suite（2026-12-03）：記下來源書，摘要帶 ns_dir，/api/projects/find 可用書資料夾名或完整路徑找回
+    assert ns_res["project"]["ns_dir"] == ns_book.name
+    assert ns_res["project"]["source"]["kind"] == "novel_studio"
+    pid = ns_res["project"]["id"]
+    for key in (ns_book.name, str(ns_book)):
+        rf = client.get("/api/projects/find", params={"ns": key}, headers=headers)
+        assert rf.status_code == 200, rf.text
+        assert [p["id"] for p in rf.json()["projects"]] == [pid]
+    rmiss = client.get("/api/projects/find", params={"ns": "不存在的書"}, headers=headers)
+    assert rmiss.json() == {"projects": [], "suggest_path": ""}
+    other = tmp_path / "另一本書"
+    rabs = client.get("/api/projects/find", params={"ns": str(other)}, headers=headers)
+    assert rabs.json()["projects"] == [] and rabs.json()["suggest_path"] == str(other)

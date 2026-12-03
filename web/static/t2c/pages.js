@@ -35,9 +35,10 @@
         ? h("a", { class: "btn btn-sm", href: `/api/chapter/export?${new URLSearchParams(q)}`, download: "" }, label)
         : h("button", { class: "btn btn-sm", type: "button", disabled: true, title: data.export.message }, label);
     };
+    const cacheBust = String(Date.now());
     const pageCard = (p) => {
       const src = live
-        ? `/api/letter/preview.jpg?${new URLSearchParams({ project: T2C.project(), chapter: n, page: p.page })}`
+        ? `/api/letter/preview.jpg?${new URLSearchParams({ project: T2C.project(), chapter: n, page: p.page, _t: cacheBust })}`
         : p.png ? T2C.img(p.png, 900, Math.round(p.mtime)) : "";
       return h("figure", { class: "card card-flat stack t2c-tight pg-page" },
         h("div", { class: "row" }, h("b", { class: "grow" }, `第 ${p.page} 頁`), T2C.chip(`模板 ${p.template}・${p.panels} 格`),

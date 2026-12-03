@@ -223,14 +223,73 @@ def _count_files(folder: Path, pattern: str) -> int:
     return len(list(folder.glob(pattern))) if folder.is_dir() else 0
 
 
+def _count_unique_stems(folders: tuple[Path, ...], patterns: tuple[str, ...]) -> int:
+    """跨多個對等目錄統計去重後的檔名（stem），兼容新版 create/* 與原版 t2c 根目錄結構。"""
+    stems: set[str] = set()
+    for folder in folders:
+        if not folder.is_dir():
+            continue
+        for pat in patterns:
+            for p in folder.glob(pat):
+                if p.is_file():
+                    stems.add(p.stem.lower())
+    return len(stems)
+
+
+def _count_unique_rel(folders: tuple[Path, ...], pattern: str) -> int:
+    """跨多個對等目錄遞迴統計去重後的相對路徑（支援平鋪 *.png 與 chNNN/pNNN.png 子目錄）。"""
+    rels: set[str] = set()
+    for folder in folders:
+        if not folder.is_dir():
+            continue
+        for p in folder.rglob(pattern):
+            if p.is_file():
+                rels.add(p.relative_to(folder).as_posix().lower())
+    return len(rels)
+
+
+def _norm_key(value: str) -> str:
+    return str(value or "").strip().replace("\\", "/").rstrip("/").lower()
+
+
+def ns_dir_of(meta: dict) -> str:
+    """這個專案對應的 Novel Studio 書資料夾名（沒有就回空字串）。
+
+    comic.json 的 source：
+    - {"kind": "novel_studio", "dir": <書資料夾名>, "path": <完整路徑>}（從 NS 匯入）
+    - {"kind": "t2vn", "ns_dir": <書資料夾名>, ...}（從 T2VN 舊漫畫專案搬來）
+    """
+    src = meta.get("source") if isinstance(meta, dict) else None
+    if not isinstance(src, dict):
+        return ""
+    if src.get("kind") == "novel_studio":
+        return str(src.get("dir") or Path(str(src.get("path") or "")).name or "")
+    return str(src.get("ns_dir") or "")
+
+
+def find_by_ns(library: Path, key: str) -> list[dict]:
+    """用 Novel Studio 書資料夾名或完整路徑找作品櫃裡對應的專案（給 t2x-suite 深連結用）。"""
+    want = _norm_key(key)
+    if not want:
+        return []
+    want_name = want.rsplit("/", 1)[-1]
+    hits = []
+    for item in list_projects(library):
+        src = item.get("source") or {}
+        names = {_norm_key(item.get("ns_dir") or "")}
+        if isinstance(src, dict):
+            names.add(_norm_key(src.get("path") or ""))
+        names.discard("")
+        if want in names or want_name in {n.rsplit("/", 1)[-1] for n in names}:
+            hits.append(item)
+    return hits
+
+
 def project_summary(root: Path) -> dict:
     root = Path(root)
     meta = read_meta(root)
     src_pages = _count_files(root / "source" / "pages", "p*.png")
-    src_novels = len(
-        list((root / "source" / "novel").glob("ch*.txt"))
-        + list((root / "source" / "novel").glob("ch*.md"))
-    ) if (root / "source" / "novel").is_dir() else 0
+    src_novels = _count_unique_stems((root / "source" / "novel", root / "source"), ("ch*.txt", "ch*.md"))
 
     ocr_done = _count_files(root / "translate" / "ocr", "p*.json")
     clean_done = _count_files(root / "translate" / "clean", "p*.png")
@@ -239,9 +298,9 @@ def project_summary(root: Path) -> dict:
     frames_done = _count_files(root / "frames" / "detected", "ch*.json")
     overlays_done = _count_files(root / "frames" / "overlays", "*.png")
 
-    scripts_done = _count_files(root / "create" / "script", "ch*.md")
-    storyboards_done = _count_files(root / "create" / "storyboard", "ch*.json")
-    composed_done = _count_files(root / "create" / "composed", "*.png")
+    scripts_done = _count_unique_stems((root / "create" / "script", root / "script"), ("ch*.md",))
+    storyboards_done = _count_unique_stems((root / "create" / "storyboard", root / "storyboard"), ("ch*.json",))
+    composed_done = _count_unique_rel((root / "create" / "composed", root / "pages"), "*.png")
     chars_count = _count_files(root / "bible" / "characters", "*.md")
     locs_count = _count_files(root / "bible" / "locations", "*.md")
 
@@ -288,6 +347,8 @@ def project_summary(root: Path) -> dict:
         "target_lang": meta.get("target_lang", "繁體中文（台灣用語）"),
         "style": meta.get("style", "jp_bw"),
         "comfy_profile": meta.get("comfy_profile", ""),
+        "source": meta.get("source") if isinstance(meta.get("source"), dict) else {},
+        "ns_dir": ns_dir_of(meta),
         "created_at": meta.get("created_at", 0),
         "updated_at": meta.get("updated_at", 0),
         "stats": {

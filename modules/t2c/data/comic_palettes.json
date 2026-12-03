@@ -15,6 +15,25 @@
       "dither": 0.04,
       "blend": 1.0
     },
+    "jp_color_to_bw": {
+      "name": "彩圖轉黑白日漫（銳利高對比）",
+      "description": "專為彩色原圖轉黑白網點設計：強化對比與前置銳化、二值硬邊壓黑墨線、拉開純白留白與實黑陰影",
+      "mode": "screentone",
+      "tone_style": "dots",
+      "tone_cell": 3.5,
+      "tone_angle": 45,
+      "black_cut": 0.26,
+      "white_cut": 0.68,
+      "contrast": 1.3,
+      "sharpen": 1.4,
+      "line_strength": 1.8,
+      "line_crisp": true,
+      "ink_color": "#000000",
+      "paper_color": "#FFFFFF",
+      "colors": ["#000000", "#FFFFFF"],
+      "dither": 0.03,
+      "blend": 1.0
+    },
     "jp_warm_manga": {
       "name": "日式紙本單行本（米紙網點）",
       "description": "溫潤紙本色調搭配細密 45° 圓點網點，減少純白刺眼感",
