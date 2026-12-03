@@ -147,9 +147,20 @@
       const [x0, y0, x1, y1] = panel.rect;
       return [r4(clamp01((x - x0) / (x1 - x0))), r4(clamp01((y - y0) / (y1 - y0)))];
     }
+    function toRatioFree(panel, x, y) {
+      const [x0, y0, x1, y1] = panel.rect;
+      const cx = Math.min(pw, Math.max(0, x));
+      const cy = Math.min(ph, Math.max(0, y));
+      return [r4((cx - x0) / (x1 - x0)), r4((cy - y0) / (y1 - y0))];
+    }
     function boxRatio(panel, box) {
       const a = toRatio(panel, box[0], box[1]);
       const b = toRatio(panel, box[2], box[3]);
+      return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
+    }
+    function boxRatioFree(panel, box) {
+      const a = toRatioFree(panel, box[0], box[1]);
+      const b = toRatioFree(panel, box[2], box[3]);
       return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])];
     }
     function svgPoint(event) {
@@ -382,7 +393,11 @@
       const corner = handle(x1, y1, u, "lt-handle-sfx");
       const group = svg("g", {}, box, corner, svg("title", {}, `狀聲詞：${s.text}`));
       const sel = { type: "sfx", pid: panel.id, index: s.index };
-      const commit = (next) => { listItem(panel.id, "sfx", s.index).box = boxRatio(panel, next); changed(); };
+      const commit = (next) => {
+        const item = listItem(panel.id, "sfx", s.index);
+        item.box = s.break_frame ? boxRatioFree(panel, next) : boxRatio(panel, next);
+        changed();
+      };
       draggable(box, {
         sel,
         preview: (dx, dy) => group.setAttribute("transform", `translate(${dx} ${dy})`),
@@ -507,6 +522,22 @@
               if (event.target.value === "auto") delete o.vertical; else o.vertical = event.target.value === "v";
             }),
           }, h("option", { value: "auto" }, "自動"), h("option", { value: "v" }, "直排"), h("option", { value: "h" }, "橫排"))),
+        h("div", { class: "field" },
+          h("label", { class: "row" },
+            h("input", {
+              type: "checkbox",
+              checked: !!s.break_frame,
+              onchange: (event) => set((o) => {
+                if (event.target.checked) {
+                  o.break_frame = true;
+                } else {
+                  delete o.break_frame;
+                  if (o.box) o.box = boxRatio(panel, s.box);
+                }
+              }),
+            }),
+            " 允許跨格（破格）"),
+          h("span", { class: "field-hint" }, "勾選後可拖出格框，壓在框線與格間空白上。")),
         h("button", {
           class: "btn btn-sm btn-ghost", type: "button",
           onclick: () => set((o) => { for (const k of Object.keys(o)) delete o[k]; }),

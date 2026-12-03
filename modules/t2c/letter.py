@@ -193,6 +193,19 @@ def _box(value, label):
         raise LetterError(str(error))
 
 
+def _box_free(value, label, lo=-5.0, hi=6.0):
+    """跨格（破格）用的框座標：允許超出單格 0–1 範圍，但仍須是合法矩形 [x0, y0, x1, y1]。"""
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        raise LetterError("%s 要是 [x0, y0, x1, y1] 四個數字，目前是 %r" % (label, value))
+    try:
+        x0, y0, x1, y1 = (float(v) for v in value)
+    except (TypeError, ValueError):
+        raise LetterError("%s 要是數字，目前是 %r" % (label, value))
+    if not (lo <= x0 < x1 <= hi and lo <= y0 < y1 <= hi):
+        raise LetterError("%s 座標超出允許範圍或 x0>=x1 / y0>=y1：%r" % (label, value))
+    return [x0, y0, x1, y1]
+
+
 def _entries(value, label, check):
     if value is None:
         return []
@@ -238,16 +251,21 @@ def _sfx_override(item, label):
     if item is None:
         return {}
     if not isinstance(item, dict):
-        raise LetterError("%s 要是 {box, angle, vertical} 的形式" % label)
-    allowed = {"box", "angle", "vertical"}
+        raise LetterError("%s 要是 {box, angle, vertical, break_frame} 的形式" % label)
+    allowed = {"box", "angle", "vertical", "break_frame"}
     out = {}
+    bf = item.get("break_frame")
+    if bf is not None:
+        if not isinstance(bf, bool):
+            raise LetterError("%s 的 break_frame 要是 true 或 false，目前是 %r" % (label, bf))
+        out["break_frame"] = bf
     for key, value in item.items():
-        if key.startswith("_"):
+        if key.startswith("_") or key == "break_frame":
             continue
         if key not in allowed:
             raise LetterError("%s：不認得的欄位「%s」（可用：%s）" % (label, key, "、".join(sorted(allowed))))
         if key == "box":
-            out["box"] = _box(value, label + " 的 box")
+            out["box"] = _box_free(value, label + " 的 box") if out.get("break_frame") else _box(value, label + " 的 box")
         elif key == "angle":
             try:
                 angle = float(value)
@@ -927,18 +945,23 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
         if sfx_overlay:
             for index, sfx in enumerate(panel.get("sfx") or []):
                 over = tweak["sfx"][index] if index < len(tweak["sfx"]) else {}
+                break_frame = bool(over.get("break_frame", sfx.get("break_frame", False)))
                 if "box" in over:
                     box = _box_px(over["box"], rect)
                 else:
-                    mapped = map_box(layout.check_box(sfx.get("box", [0.6, 0.05, 0.95, 0.4])), window)
-                    if mapped is None:
-                        warn("%s 第 %d 個狀聲詞被裁切到格子外了，請在介面調整" % (where, index + 1))
-                        continue
-                    box = _box_px(mapped, rect)
+                    raw_box = sfx.get("box", [0.6, 0.05, 0.95, 0.4])
+                    if break_frame:
+                        box = _box_px(_box_free(raw_box, "%s 第 %d 個狀聲詞的 box" % (where, index + 1)), rect)
+                    else:
+                        mapped = map_box(layout.check_box(raw_box), window)
+                        if mapped is None:
+                            warn("%s 第 %d 個狀聲詞被裁切到格子外了，請在介面調整" % (where, index + 1))
+                            continue
+                        box = _box_px(mapped, rect)
                 vertical = over.get("vertical", (box[3] - box[1]) > (box[2] - box[0]) * 1.1)
                 out["sfx"].append({"index": index, "text": str(sfx.get("text") or ""),
                                    "box": [round(v, 1) for v in box], "angle": over.get("angle", -8.0),
-                                   "vertical": vertical})
+                                   "vertical": vertical, "break_frame": break_frame})
         result["panels"].append(out)
     return result
 
@@ -1263,7 +1286,8 @@ def render_sfx(canvas, rect, s, settings):
         mask = mask.rotate(angle, resample=Image.BICUBIC, fillcolor=0)
     x = int(round((box[0] + box[2]) / 2 - side / 2))
     y = int(round((box[1] + box[3]) / 2 - side / 2))
-    clip = [max(x, rect[0]), max(y, rect[1]), min(x + side, rect[2]), min(y + side, rect[3])]
+    bound = (0, 0, canvas.width, canvas.height) if s.get("break_frame") else rect
+    clip = [max(x, int(bound[0])), max(y, int(bound[1])), min(x + side, int(bound[2])), min(y + side, int(bound[3]))]
     if clip[2] <= clip[0] or clip[3] <= clip[1]:
         return
     crop = (clip[0] - x, clip[1] - y, clip[2] - x, clip[3] - y)
@@ -1292,8 +1316,9 @@ def draw_page(canvas, plan, settings, guides=False):
         if panel.get("poly"):                    # 斜格（V3）：先記下原圖，畫完再把多邊形外（框線、白邊）還原
             box = tuple(int(round(v)) for v in rect)
             keep = (box, canvas.crop(box))
-        for s in panel["sfx"]:                               # 狀聲詞在下、對話框在上
-            render_sfx(canvas, rect, s, settings)
+        for s in panel["sfx"]:                               # 狀聲詞在下、對話框在上（跨格狀聲詞留到最後畫）
+            if not s.get("break_frame"):
+                render_sfx(canvas, rect, s, settings)
         for b in panel["bubbles"]:
             render_bubble(canvas, rect, b, settings, "%s#%d" % (panel["id"], b["index"]))
         if keep is not None:
@@ -1301,6 +1326,11 @@ def draw_page(canvas, plan, settings, guides=False):
             local = [(x - box[0], y - box[1]) for x, y in panel["poly"]]
             outside = ImageChops.invert(compose.polygon_mask(original.size, local))
             canvas.paste(original, box[:2], outside)
+    # 跨格狀聲詞：在全部格子與斜格裁切完成後才繪製，壓在框線與格間空白上
+    for panel in plan["panels"]:
+        for s in panel["sfx"]:
+            if s.get("break_frame"):
+                render_sfx(canvas, panel["rect"], s, settings)
     if guides:
         draw_guides(canvas, plan)
     return canvas

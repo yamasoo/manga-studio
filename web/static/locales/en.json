@@ -1471,5 +1471,7 @@
   "錯誤：{0}": "Error: {0}",
   "開啟失敗：{0}": "Failed to open: {0}",
   "預覽切出 {0} 章：{1}": "Preview split {0} chapter(s): {1}",
-  "：你是不是要對應到{0}？": ": did you mean {0}?"
+  "：你是不是要對應到{0}？": ": did you mean {0}?",
+  "允許跨格（破格）": "Allow break frame",
+  "勾選後可拖出格框，壓在框線與格間空白上。": "When checked, drag outside the panel to overlay frame borders and gutters."
 }
