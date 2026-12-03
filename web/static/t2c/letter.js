@@ -364,7 +364,11 @@
       draggable(shape, {
         sel,
         preview: (dx, dy) => body.setAttribute("transform", `translate(${dx} ${dy})`),
-        drop: (dx, dy) => { bubbleOver(panel.id, b.index).center = toRatio(panel, cx + dx, cy + dy); changed(); },
+        drop: (dx, dy) => {
+          const fn = b.break_frame ? toRatioFree : toRatio;
+          bubbleOver(panel.id, b.index).center = fn(panel, cx + dx, cy + dy);
+          changed();
+        },
       });
       if (b.tail) {
         const [tx, ty] = b.tail;
@@ -381,7 +385,11 @@
             line.setAttribute("x2", tx + dx);
             line.setAttribute("y2", ty + dy);
           },
-          drop: (dx, dy) => { bubbleOver(panel.id, b.index).tail = toRatio(panel, tx + dx, ty + dy); changed(); },
+          drop: (dx, dy) => {
+            const fn = b.break_frame ? toRatioFree : toRatio;
+            bubbleOver(panel.id, b.index).tail = fn(panel, tx + dx, ty + dy);
+            changed();
+          },
         });
       }
       return group;
@@ -467,6 +475,23 @@
             }),
           }),
           h("span", { class: "field-hint" }, "改這個可以讓對話框變瘦長或矮胖；空白＝自動。")),
+        h("div", { class: "field" },
+          h("label", { class: "row" },
+            h("input", {
+              type: "checkbox",
+              checked: !!b.break_frame,
+              onchange: (event) => set((o) => {
+                if (event.target.checked) {
+                  o.break_frame = true;
+                } else {
+                  delete o.break_frame;
+                  if (o.center) o.center = toRatio(panel, b.center[0], b.center[1]);
+                  if (o.tail) o.tail = toRatio(panel, b.tail[0], b.tail[1]);
+                }
+              }),
+            }),
+            " 允許跨格（破格）"),
+          h("span", { class: "field-hint" }, "勾選後可拖出格框，壓在框線、格間空白或鄰格上，並自動避開鄰格人臉。")),
         h("div", { class: "row" },
           h("button", { class: "btn btn-sm", type: "button", disabled: b.auto_center, onclick: () => set((o) => delete o.center) }, "位置回到自動"),
           b.kind === "narration" ? null : h("button", { class: "btn btn-sm", type: "button", disabled: b.auto_tail, onclick: () => set((o) => delete o.tail) }, "尾巴回到自動"),

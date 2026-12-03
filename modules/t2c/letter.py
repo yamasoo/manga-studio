@@ -186,6 +186,17 @@ def _point(value, label):
     return [x, y]
 
 
+def _point_free(value, label, lo=-5.0, hi=6.0):
+    """跨格（破格）用的點座標：允許超出單格 0–1 範圍。"""
+    try:
+        x, y = (float(v) for v in value)
+    except (TypeError, ValueError):
+        raise LetterError("%s 要是 [x, y] 兩個數字，目前是 %r" % (label, value))
+    if not (lo <= x <= hi and lo <= y <= hi):
+        raise LetterError("%s 座標超出允許範圍：%r" % (label, value))
+    return [x, y]
+
+
 def _box(value, label):
     try:
         return list(layout.check_box(value, label))
@@ -218,20 +229,26 @@ def _bubble_override(item, label):
     if item is None:
         return {}
     if not isinstance(item, dict):
-        raise LetterError("%s 要是 {center, tail, scale, rows} 的形式" % label)
-    allowed = {"text", "center", "tail", "scale", "rows"}
+        raise LetterError("%s 要是 {center, tail, scale, rows, break_frame} 的形式" % label)
+    allowed = {"text", "center", "tail", "scale", "rows", "break_frame"}
     out = {}
+    bf = item.get("break_frame")
+    if bf is not None:
+        if not isinstance(bf, bool):
+            raise LetterError("%s 的 break_frame 要是 true 或 false，目前是 %r" % (label, bf))
+        out["break_frame"] = bf
+    pt_fn = _point_free if out.get("break_frame") else _point
     for key, value in item.items():
-        if key.startswith("_"):
+        if key.startswith("_") or key == "break_frame":
             continue
         if key not in allowed:
             raise LetterError("%s：不認得的欄位「%s」（可用：%s）" % (label, key, "、".join(sorted(allowed))))
         if key == "text":
             out["text"] = str(value)
         elif key == "center":
-            out["center"] = _point(value, label + " 的 center")
+            out["center"] = pt_fn(value, label + " 的 center")
         elif key == "tail":
-            out["tail"] = None if value is None else _point(value, label + " 的 tail")
+            out["tail"] = None if value is None else pt_fn(value, label + " 的 tail")
         elif key == "scale":
             try:
                 scale = float(value)
@@ -805,47 +822,97 @@ def _qa_data(project, chapter):
     return data if data.get("images") else None
 
 
+def _panel_faces_and_chars(info, tweak, qa_data):
+    """計算單格的角色框與臉框清單，供本頁與跨格避臉共用。"""
+    panel, rect, window = info["panel"], info["rect"], info["window"]
+    chars = {}
+    for entry in panel.get("characters") or []:
+        box = map_box(layout.check_box(entry.get("box", [0.25, 0.1, 0.75, 1])), window)
+        chars[entry.get("id")] = _box_px(box, rect) if box else None
+    detected = None
+    if tweak["faces"] is None and qa_data is not None:
+        found = qa.faces_for(qa_data, info.get("source"))
+        if found is not None:
+            detected = [_box_px(m, rect) for m in (map_box(box, window) for box in found) if m]
+    if tweak["faces"] is not None or detected is not None:
+        faces = detected if tweak["faces"] is None else [_box_px(box, rect) for box in tweak["faces"]]
+        face_of = {}
+        for cid, body in chars.items():
+            inside = [f for f in faces if body and body[0] <= (f[0] + f[2]) / 2 <= body[2]
+                      and body[1] - 0.1 * (body[3] - body[1]) <= (f[1] + f[3]) / 2 <= body[3]]
+            face_of[cid] = min(inside, key=lambda f: f[1]) if inside else None
+            if face_of[cid] is None and detected is not None and body:
+                face_of[cid] = estimate_face(body, panel.get("shot"))
+        source_kind = "manual" if tweak["faces"] is not None else "detected"
+    else:
+        face_of = {cid: estimate_face(body, panel.get("shot")) if body else None for cid, body in chars.items()}
+        faces = [f for f in face_of.values() if f]
+        source_kind = "estimate"
+    return chars, faces, face_of, source_kind
+
+
+def check_cross_panel_order(panels_out, page_inner, warn):
+    """跨格（break_frame）閱讀順序檢查：右翻漫畫以整頁內框為基準，檢查跨格對話框是否比前格先被讀到。"""
+    pw = max(1.0, page_inner[2] - page_inner[0])
+    ph = max(1.0, page_inner[3] - page_inner[1])
+    seq = []
+    for p_idx, p in enumerate(panels_out):
+        for b in p.get("bubbles") or []:
+            ox, oy = outer_axes(b["kind"], b["rx"], b["ry"])
+            box = [b["center"][0] - ox, b["center"][1] - oy, b["center"][0] + ox, b["center"][1] + oy]
+            seq.append((p_idx, p["id"], b, box))
+    for j in range(len(seq)):
+        pj, pid_j, bj, box_j = seq[j]
+        for i in range(j):
+            pi, pid_i, bi, box_i = seq[i]
+            if pi == pj:
+                continue
+            if not (bi.get("break_frame") or bj.get("break_frame")):
+                continue
+            if order_conflict(box_i, box_j, pw, ph):
+                if bj.get("order_issue") is None:
+                    bj["order_issue"] = "%s#%d" % (pid_i, bi["index"] + 1)
+                warn("%s 第 %d 個跨格對話框（%s）會比前格 %s 第 %d 個（%s）先讀到：右翻是右邊、上面的先讀，請調整位置"
+                     % (pid_j, bj["index"] + 1, _quote(bj["text"]), pid_i, bi["index"] + 1, _quote(bi["text"])))
+                break
+
+
 def plan_page(project, chapter, page, pages_data, picks, letters, settings):
     """算出一頁所有對話框與狀聲詞的位置。回傳可以轉 JSON 的 dict（座標都是整頁像素）：
     {"page", "size", "dpi", "warnings", "panels": [{"id", "slot", "rect", "window", "faces", "faces_auto",
       "bubbles": [{"index", "kind", "text", "speaker", "offscreen", "center", "rx", "ry", "tail", "anchor", "cell",
-                   "lines", "auto_center", "auto_tail", "scale", "rows", "clip"}],
-      "sfx": [{"index", "text", "box", "angle", "vertical"}]}]}"""
+                   "lines", "auto_center", "auto_tail", "scale", "rows", "clip", "break_frame"}],
+      "sfx": [{"index", "text", "box", "angle", "vertical", "break_frame"}]}]}"""
     cfg = pages_data["page"]
     dpi = compose.page_dpi(cfg)
     frame = int(cfg.get("frame_px", 0))
     sfx_overlay = project.config.get("sfx_mode", "overlay") == "overlay"
     infos, _ = compose.page_panels(project, chapter, page, pages_data, picks)   # 警告已由組版回報
     qa_data = _qa_data(project, chapter)          # V6a：偵測到的臉框（build/qa/chNNN.json；沒有就是 None）
-    result = {"page": int(page["page"]), "size": list(layout.page_size(cfg)), "dpi": dpi, "warnings": [], "panels": []}
+    page_w, page_h = layout.page_size(cfg)
+    result = {"page": int(page["page"]), "size": [page_w, page_h], "dpi": dpi, "warnings": [], "panels": []}
     warn = result["warnings"].append
 
+    if infos:
+        page_inner = [
+            max(0, min(i["rect"][0] for i in infos) + frame),
+            max(0, min(i["rect"][1] for i in infos) + frame),
+            min(page_w, max(i["rect"][2] for i in infos) - frame),
+            min(page_h, max(i["rect"][3] for i in infos) - frame),
+        ]
+    else:
+        page_inner = [frame, frame, page_w - frame, page_h - frame]
+
+    pre_panels = []
+    all_page_faces = []
     for info in infos:
-        panel, rect, window, where = info["panel"], info["rect"], info["window"], info["where"]
         tweak = letters.get(info["id"]) or {"faces": None, "bubbles": [], "sfx": []}
-        chars = {}
-        for entry in panel.get("characters") or []:
-            box = map_box(layout.check_box(entry.get("box", [0.25, 0.1, 0.75, 1])), window)
-            chars[entry.get("id")] = _box_px(box, rect) if box else None
-        detected = None
-        if tweak["faces"] is None and qa_data is not None:
-            found = qa.faces_for(qa_data, info.get("source"))
-            if found is not None:                     # 偵測到的框是相對於原圖：照裁切窗換成格子比例
-                detected = [_box_px(m, rect) for m in (map_box(box, window) for box in found) if m]
-        if tweak["faces"] is not None or detected is not None:
-            faces = detected if tweak["faces"] is None else [_box_px(box, rect) for box in tweak["faces"]]
-            face_of = {}
-            for cid, body in chars.items():           # 說話者的臉＝中心落在角色框裡、最上面的那個臉框
-                inside = [f for f in faces if body and body[0] <= (f[0] + f[2]) / 2 <= body[2]
-                          and body[1] - 0.1 * (body[3] - body[1]) <= (f[1] + f[3]) / 2 <= body[3]]
-                face_of[cid] = min(inside, key=lambda f: f[1]) if inside else None
-                if face_of[cid] is None and detected is not None and body:
-                    face_of[cid] = estimate_face(body, panel.get("shot"))   # 偵測不到（背影、遮住）：尾巴照推估，但不當作要避開的臉
-            source_kind = "manual" if tweak["faces"] is not None else "detected"
-        else:
-            face_of = {cid: estimate_face(body, panel.get("shot")) if body else None for cid, body in chars.items()}
-            faces = [f for f in face_of.values() if f]
-            source_kind = "estimate"
+        chars, faces, face_of, source_kind = _panel_faces_and_chars(info, tweak, qa_data)
+        pre_panels.append((info, tweak, chars, faces, face_of, source_kind))
+        all_page_faces.extend(faces)
+
+    for info, tweak, chars, faces, face_of, source_kind in pre_panels:
+        panel, rect, window, where = info["panel"], info["rect"], info["window"], info["where"]
         bodies = [b for b in chars.values() if b]
         objects = []
         for obj in panel.get("objects") or []:
@@ -874,6 +941,7 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
                 raise LetterError("%s：對話框種類「%s」不認得" % (where, kind))
             text = str(bubble.get("text") or "")
             over = tweak["bubbles"][index] if index < len(tweak["bubbles"]) else {}
+            break_frame = bool(over.get("break_frame", bubble.get("break_frame", False)))
             if "text" in over and over["text"] != text:
                 warn("%s 第 %d 個對話框：台詞改過了（微調時是「%s」），微調可能不適用" % (where, index + 1, _quote(over["text"], 20)))
             speaker = bubble.get("speaker") if kind != "narration" else None
@@ -883,7 +951,11 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
             role = ROLE_OF_KIND[kind]
             pt = settings.narration_pt if kind == "narration" else settings.dialogue_pt
             margin = frame + (3 if kind == "narration" else 10)
-            avail_w, avail_h = rect[2] - rect[0] - 2 * margin, rect[3] - rect[1] - 2 * margin
+            place_rect = page_inner if break_frame else rect
+            clip_box = page_inner if break_frame else inner
+            avoid_faces = all_page_faces if break_frame else faces
+            place_poly = None if break_frame else poly
+            avail_w, avail_h = place_rect[2] - place_rect[0] - 2 * margin, place_rect[3] - place_rect[1] - 2 * margin
             scale = over.get("scale", 1.0)
             for fit in FIT_SCALES:
                 cell = pt * dpi / 72.0 * scale * fit * (1.08 if kind == "shout" else 1.0)
@@ -897,13 +969,13 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
             ox, oy = outer_axes(kind, rx, ry)
             if "center" in over:
                 cx, cy = _px(over["center"], rect)
-                cx = min(max(cx, rect[0] + ox), rect[2] - ox) if rect[2] - rect[0] > 2 * ox else (rect[0] + rect[2]) / 2
-                cy = min(max(cy, rect[1] + oy), rect[3] - oy) if rect[3] - rect[1] > 2 * oy else (rect[1] + rect[3]) / 2
+                cx = min(max(cx, place_rect[0] + ox), place_rect[2] - ox) if place_rect[2] - place_rect[0] > 2 * ox else (place_rect[0] + place_rect[2]) / 2
+                cy = min(max(cy, place_rect[1] + oy), place_rect[3] - oy) if place_rect[3] - place_rect[1] > 2 * oy else (place_rect[1] + place_rect[3]) / 2
                 shape = {"kind": kind, "cx": cx, "cy": cy, "rx": ox, "ry": oy}
-                face_hit = sum(shape_overlap(shape, f) / max(_area(f), 1.0) for f in faces)
+                face_hit = sum(shape_overlap(shape, f) / max(_area(f), 1.0) for f in avoid_faces)
             else:
-                cx, cy, face_hit = _place(kind, rx, ry, anchor, rect, margin, faces, bodies, placed, cell, objects, poly)
-            if poly and outside_fraction(kind, cx, cy, ox, oy, poly) > 0:
+                cx, cy, face_hit = _place(kind, rx, ry, anchor, place_rect, margin, avoid_faces, bodies, placed, cell, objects, place_poly)
+            if place_poly and outside_fraction(kind, cx, cy, ox, oy, place_poly) > 0:
                 warn("%s 第 %d 個對話框（%s）：有一部分在斜格被切掉的角裡，會被裁掉，請在介面調整或縮短台詞"
                      % (where, index + 1, _quote(text)))
             if face_hit > 0.02:
@@ -915,7 +987,7 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
             elif "tail" in over:
                 tail, auto_tail_flag = over["tail"] and _px(over["tail"], rect), False
             elif offscreen:
-                tail, auto_tail_flag = (None if kind == "radio" else offscreen_tail(item, inner, cell)), True
+                tail, auto_tail_flag = (None if kind == "radio" else offscreen_tail(item, clip_box, cell)), True
             elif speaker:
                 if speaker not in chars:
                     raise LetterError("%s 第 %d 個對話框：說話的角色「%s」不在這一格（人在畫面外就加 \"offscreen\": true）"
@@ -930,7 +1002,7 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
                 "cell": round(cell, 2), "lines": lines, "vertical": settings.vertical,
                 "auto_center": "center" not in over, "auto_tail": auto_tail_flag,
                 "scale": scale, "rows": over.get("rows"), "role": role,
-                "clip": [round(v, 1) for v in inner], "order_issue": None,
+                "clip": [round(v, 1) for v in clip_box], "break_frame": break_frame, "order_issue": None,
             })
 
         w, h = rect[2] - rect[0], rect[3] - rect[1]
@@ -963,6 +1035,7 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
                                    "box": [round(v, 1) for v in box], "angle": over.get("angle", -8.0),
                                    "vertical": vertical, "break_frame": break_frame})
         result["panels"].append(out)
+    check_cross_panel_order(result["panels"], page_inner, warn)
     return result
 
 
@@ -1316,21 +1389,26 @@ def draw_page(canvas, plan, settings, guides=False):
         if panel.get("poly"):                    # 斜格（V3）：先記下原圖，畫完再把多邊形外（框線、白邊）還原
             box = tuple(int(round(v)) for v in rect)
             keep = (box, canvas.crop(box))
-        for s in panel["sfx"]:                               # 狀聲詞在下、對話框在上（跨格狀聲詞留到最後畫）
+        for s in panel["sfx"]:                               # 狀聲詞在下、對話框在上（跨格元素留到最後畫）
             if not s.get("break_frame"):
                 render_sfx(canvas, rect, s, settings)
         for b in panel["bubbles"]:
-            render_bubble(canvas, rect, b, settings, "%s#%d" % (panel["id"], b["index"]))
+            if not b.get("break_frame"):
+                render_bubble(canvas, rect, b, settings, "%s#%d" % (panel["id"], b["index"]))
         if keep is not None:
             box, original = keep
             local = [(x - box[0], y - box[1]) for x, y in panel["poly"]]
             outside = ImageChops.invert(compose.polygon_mask(original.size, local))
             canvas.paste(original, box[:2], outside)
-    # 跨格狀聲詞：在全部格子與斜格裁切完成後才繪製，壓在框線與格間空白上
+    # 跨格狀聲詞與對話框：在全部格子與斜格裁切完成後才繪製，壓在框線與格間空白上（對話框蓋在狀聲詞上）
     for panel in plan["panels"]:
         for s in panel["sfx"]:
             if s.get("break_frame"):
                 render_sfx(canvas, panel["rect"], s, settings)
+    for panel in plan["panels"]:
+        for b in panel["bubbles"]:
+            if b.get("break_frame"):
+                render_bubble(canvas, panel["rect"], b, settings, "%s#%d" % (panel["id"], b["index"]))
     if guides:
         draw_guides(canvas, plan)
     return canvas
