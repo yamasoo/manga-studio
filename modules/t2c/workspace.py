@@ -341,6 +341,16 @@ def set_rating(project, raw_rating):
     return {"path": str(path), "rating": rating}
 
 
+def set_outfit_states_file(project, raw_path):
+    """寫入或移除 project.yaml 的 outfit_states_file（額外自訂著裝狀態 JSON 路徑）。"""
+    text = str(raw_path or "").strip()
+    if text:
+        path = _replace_yaml_keys(project, ("outfit_states_file",), {"outfit_states_file": text})
+    else:
+        path = _replace_yaml_keys(project, ("outfit_states_file",), None)
+    return {"path": str(path), "outfit_states_file": text}
+
+
 def set_pacing(project, raw_pacing):
     """寫入 project.yaml 的 pacing（出血比例％與每章破格頁數範圍）。"""
     spec = normalize_pacing(raw_pacing)
@@ -476,6 +486,7 @@ def overview(project):
     config_out["finish"] = fin
     config_out["pacing"] = normalize_pacing(cfg.get("pacing"))
     config_out["rating"] = normalize_rating(cfg.get("rating"))
+    config_out["outfit_states_file"] = str(cfg.get("outfit_states_file") or "").strip()
     config_out["loras"] = list(cfg.get("loras") or []) if isinstance(cfg.get("loras"), list) else []
     config_out["lora_mode"] = str(cfg.get("lora_mode") or "append").strip().lower()
     config_out["lettering"] = dict(cfg.get("lettering") or {}) if isinstance(cfg.get("lettering"), dict) else {}

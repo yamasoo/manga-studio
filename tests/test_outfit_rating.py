@@ -108,3 +108,73 @@ def test_workspace_overview_returns_saved_rating_and_pacing(tmp_path):
     ov = workspace.overview(reopened)
     assert ov["config"]["rating"] == "nsfw"
     assert ov["config"]["pacing"] == {"bleed_min": 35, "bleed_max": 55, "break_frame_min": 2, "break_frame_max": 4}
+
+
+def test_extra_outfit_states_json_adds_custom_state_and_negative_prompt(tmp_path):
+    import json
+
+    custom_json = tmp_path / "my_states.json"
+    custom_json.write_text(json.dumps({
+        "battle_damaged": {
+            "label": {"zh-TW": "戰損破衣", "en": "Battle damaged", "ja": "戦闘ダメージ"},
+            "outfit_mode": "keep",
+            "default": {
+                "positive": "torn clothes, tattered fabric, battle scratches",
+                "negative": "pristine uniform, clean clothes",
+            },
+        }
+    }, ensure_ascii=False), encoding="utf-8")
+
+    pages_data = layout.load_pages()
+    settings = {
+        "page": pages_data["page"],
+        "style": "black and white manga",
+        "negative": "lowres",
+        "megapixels": 1.0,
+        "candidates": 1,
+        "seed_base": 0,
+    }
+    card = _sample_card()
+    proj = SimpleNamespace(
+        root=tmp_path,
+        characters={"heroine": card},
+        locations={},
+        config={"candidates": 1, "seed_base": 0, "rating": "nsfw", "outfit_states_file": str(custom_json)},
+    )
+    tpl_box = pages_data["templates"]["2v"]["panels"][0]
+
+    # 1. 自訂新狀態 battle_damaged：保留原服裝＋附加正負面詞
+    j_custom = t2c_compile.compile_panel(
+        proj,
+        {"page": 1, "template": "2v"},
+        {
+            "slot": 1,
+            "shot": "medium",
+            "angle": "eye",
+            "scene": "After a fierce fight.",
+            "characters": [{"id": "heroine", "outfit": "default", "outfit_state": "battle_damaged", "box": [0.25, 0.1, 0.75, 1.0]}],
+        },
+        tpl_box,
+        settings,
+    )
+    assert "white sailor blouse" in j_custom["prompt"].lower()
+    assert "torn clothes" in j_custom["prompt"].lower()
+    assert "pristine uniform" in j_custom["negative"].lower()
+    assert "lowres" in j_custom["negative"].lower()
+
+    # 2. 內建 nsfw + nude：自動把衣服詞併入 negative
+    j_nude = t2c_compile.compile_panel(
+        proj,
+        {"page": 1, "template": "2v"},
+        {
+            "slot": 1,
+            "shot": "medium",
+            "angle": "eye",
+            "scene": "In a hot spring.",
+            "characters": [{"id": "heroine", "outfit": "none", "outfit_state": "nude", "box": [0.25, 0.1, 0.75, 1.0]}],
+        },
+        tpl_box,
+        settings,
+    )
+    assert "underwear" in j_nude["negative"].lower()
+    assert "clothes" in j_nude["negative"].lower()

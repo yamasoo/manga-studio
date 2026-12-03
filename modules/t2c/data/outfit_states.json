@@ -1,0 +1,95 @@
+{
+  "_note": "內建著裝狀態詞庫（固定於版控內）。可在專案設定指定額外 JSON 檔覆寫或擴充新狀態。",
+  "normal": {
+    "label": {
+      "zh-TW": "正常穿著",
+      "en": "Normal",
+      "ja": "通常着衣"
+    },
+    "outfit_mode": "keep",
+    "default": {
+      "positive": "",
+      "negative": ""
+    }
+  },
+  "disheveled": {
+    "label": {
+      "zh-TW": "衣衫不整／半褪",
+      "en": "Disheveled / half-off",
+      "ja": "着崩れ・半脱ぎ"
+    },
+    "outfit_mode": "keep",
+    "all_ages": {
+      "positive": "disheveled clothes, collar loose or slightly askew",
+      "negative": ""
+    },
+    "ecchi": {
+      "positive": "disheveled clothes, partially unbuttoned or slipping off shoulder",
+      "negative": ""
+    },
+    "nsfw": {
+      "positive": "disheveled clothes, partially unbuttoned or slipping off",
+      "negative": ""
+    }
+  },
+  "partial": {
+    "label": {
+      "zh-TW": "部分裸露",
+      "en": "Partially undressed",
+      "ja": "一部露出"
+    },
+    "outfit_mode": "bottom_only",
+    "all_ages": {
+      "positive": "bare shoulders, modestly obscured by steam, towel, shadows, or framing",
+      "negative": "nude, nipples, explicit"
+    },
+    "ecchi": {
+      "positive": "partially undressed, bare upper body or exposed skin, tasteful framing",
+      "negative": ""
+    },
+    "nsfw": {
+      "positive": "partially undressed, bare upper body, exposed skin",
+      "negative": "shirt, blouse, jacket, uniform top"
+    }
+  },
+  "nude": {
+    "label": {
+      "zh-TW": "全裸／未著裝",
+      "en": "Unclothed / nude",
+      "ja": "全裸・未着用"
+    },
+    "outfit_mode": "skip",
+    "all_ages": {
+      "positive": "bathing or changing scene, unclothed silhouette tastefully obscured by dense steam, water, or foreground framing",
+      "negative": "nude, nipples, explicit"
+    },
+    "ecchi": {
+      "positive": "unclothed, strategically obscured by steam, hair, lighting, or framing",
+      "negative": ""
+    },
+    "nsfw": {
+      "positive": "completely unclothed, nude, no clothing",
+      "negative": "clothes, shirt, blouse, skirt, pants, dress, uniform, underwear"
+    }
+  },
+  "towel": {
+    "label": {
+      "zh-TW": "只圍浴巾",
+      "en": "Wrapped in towel",
+      "ja": "バスタオル姿"
+    },
+    "outfit_mode": "skip",
+    "all_ages": {
+      "positive": "wrapped in a bath towel, bare shoulders, steamy bathroom",
+      "negative": "nude, explicit"
+    },
+    "ecchi": {
+      "positive": "wrapped loosely in a bath towel, bare shoulders, wet skin",
+      "negative": ""
+    },
+    "nsfw": {
+      "positive": "wrapped loosely in a bath towel, bare shoulders, wet skin",
+      "negative": "uniform, shirt, blouse, skirt, pants"
+    }
+  }
+}

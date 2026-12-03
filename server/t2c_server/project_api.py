@@ -93,16 +93,25 @@ def project_finish(body: dict = Body(...)):
 
 @router.post("/api/project/pacing")
 def project_pacing(body: dict = Body(...)):
-    """設定這部作品的出血頁比例（%）、每章破格頁數範圍與內容分級，寫入 project.yaml。"""
+    """設定這部作品的出血頁比例（%）、每章破格頁數範圍、內容分級與額外著裝狀態 JSON，寫入 project.yaml。"""
     proj = body_project(body)
     with guard("pacing_failed"):
         result = workspace.set_pacing(proj, body.get("pacing"))
         if "rating" in body:
             r = workspace.set_rating(proj, body.get("rating"))
             result["rating"] = r["rating"]
+        if "outfit_states_file" in body:
+            f = workspace.set_outfit_states_file(proj, body.get("outfit_states_file"))
+            result["outfit_states_file"] = f["outfit_states_file"]
     proj = _open(str(proj.root))
     with guard():
-        return {"path": result["path"], "pacing": result["pacing"], "rating": proj.config.get("rating", "all_ages"), "overview": workspace.overview(proj)}
+        return {
+            "path": result["path"],
+            "pacing": result["pacing"],
+            "rating": proj.config.get("rating", "all_ages"),
+            "outfit_states_file": str(proj.config.get("outfit_states_file") or ""),
+            "overview": workspace.overview(proj),
+        }
 
 
 @router.post("/api/project/loras")
@@ -447,13 +456,17 @@ def _project_candidates(proj):
 
 def _vocab(proj):
     """分鏡編輯器要的選單：角色（含服裝）、地點、模板、鏡頭、角度、對話框種類。"""
+    from t2c import look as t2c_look
     from t2c.compile import ANGLE, BUBBLE_KINDS, SHOT
     pages_data = proj.pages()
     info = proj.layout_info()
     from_project = set(info.get("templates") or [])
+    outfit_states = t2c_look.load_outfit_states(proj.config.get("outfit_states_file"), proj.root)
     return {
         "characters": [{"id": cid, "name": c.get("name", cid), "outfits": list((c.get("outfits") or {"default": ""}).keys())}
                        for cid, c in proj.characters.items()],
+        "outfit_states": [{"id": k, "label": v.get("label", k), "outfit_mode": v.get("outfit_mode", "keep")}
+                          for k, v in outfit_states.items()],
         "locations": [{"id": lid, "name": c.get("name", lid)} for lid, c in proj.locations.items()],
         "templates": {k: {"name": t.get("name", k), "panels": t["panels"], "shapes": t.get("shapes"),
                           "bleed": t.get("bleed"), "layers": t.get("layers"),

@@ -303,16 +303,32 @@
               field("服裝", select(c.outfit || "default",
                 [...((vocab.characters.find((x) => x.id === c.id) || {}).outfits || ["default"]).map((o) => [o, o]), ["none", "不帶服裝（none）"]],
                 (v) => { c.outfit = v; changed(); })),
-              field("著裝狀態", select(c.outfit_state || "normal", [
-                ["normal", "正常穿著"],
-                ["disheveled", "衣衫不整／半褪"],
-                ["partial", "部分裸露"],
-                ["nude", "全裸／未著裝"],
-              ], (v) => {
-                if (v === "normal") delete c.outfit_state;
-                else c.outfit_state = v;
-                changed();
-              })),
+              field("著裝狀態", (() => {
+                const uiLang = (FE.i18n && FE.i18n.lang) || "zh-TW";
+                const rawStates = (vocab.outfit_states && vocab.outfit_states.length)
+                  ? vocab.outfit_states
+                  : [
+                      { id: "normal", label: "正常穿著" },
+                      { id: "disheveled", label: "衣衫不整／半褪" },
+                      { id: "partial", label: "部分裸露" },
+                      { id: "nude", label: "全裸／未著裝" },
+                    ];
+                const stateOpts = rawStates.map((st) => {
+                  const lbl = st.label && typeof st.label === "object"
+                    ? (st.label[uiLang] || st.label["zh-TW"] || st.label.en || st.id)
+                    : String(st.label || st.id);
+                  return [st.id, lbl];
+                });
+                const curSt = c.outfit_state || "normal";
+                if (!stateOpts.some(([id]) => id === curSt)) stateOpts.push([curSt, curSt]);
+                const selEl = select(curSt, stateOpts, (v) => {
+                  if (v === "normal") delete c.outfit_state;
+                  else c.outfit_state = v;
+                  changed();
+                });
+                if (vocab.outfit_states && vocab.outfit_states.length) selEl.setAttribute("data-i18n-skip", "");
+                return selEl;
+              })()),
               field("姿勢（英文）", text(c.pose, (v) => { c.pose = v; })),
               field("表情（英文）", text(c.expression, (v) => { c.expression = v; })),
               h("div", { class: "muted t2c-small sb-box" }, `框 ${(c.box || [0.25, 0.1, 0.75, 1]).join(", ")}`)),

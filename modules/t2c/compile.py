@@ -103,48 +103,31 @@ def side_sentence(card, side):
     return "%s is %s." % (_subject(card), _side_text(side))
 
 
-OUTFIT_STATE_HINTS = {
-    "disheveled": {
-        "all_ages": "disheveled clothes, collar loose or slightly askew",
-        "ecchi": "disheveled clothes, partially unbuttoned or slipping off shoulder",
-        "nsfw": "disheveled clothes, partially unbuttoned or slipping off",
-    },
-    "partial": {
-        "all_ages": "bare shoulders, modestly obscured by steam, towel, shadows, or framing",
-        "ecchi": "partially undressed, bare upper body or exposed skin, tasteful framing",
-        "nsfw": "partially undressed, bare upper body, exposed skin",
-    },
-    "nude": {
-        "all_ages": "bathing or changing scene, unclothed silhouette tastefully obscured by dense steam, water, or foreground framing",
-        "ecchi": "unclothed, strategically obscured by steam, hair, lighting, or framing",
-        "nsfw": "completely unclothed, nude, no clothing",
-    },
-}
+def outfit_state_spec(outfit_state, rating="all_ages", states=None):
+    """回傳 (outfit_mode, positive, negative)。"""
+    tbl = states if states is not None else look.load_outfit_states()
+    return look.resolve_outfit_state(tbl, outfit_state, rating)
 
 
-def outfit_state_hint(outfit_state, rating="all_ages"):
-    state = look.normalize_outfit_state(outfit_state)
-    if state == "normal":
-        return ""
-    r = str(rating or "all_ages").strip().lower()
-    table = OUTFIT_STATE_HINTS.get(state) or {}
-    return table.get(r) or table.get("all_ages") or ""
+def outfit_state_hint(outfit_state, rating="all_ages", states=None):
+    _, pos, _ = outfit_state_spec(outfit_state, rating, states)
+    return pos
 
 
-def character_caption(card, entry, side=None, shot=None, rating="all_ages"):
+def character_caption(card, entry, side=None, shot=None, rating="all_ages", states=None):
     """角色 item 的 caption：（多角色時的左右位置）＋這一格用得上的外觀段（逐字）＋服裝／著裝狀態＋姿勢、表情。
-    outfit 為 "none" 或 outfit_state 為 "nude" 時會跳過視覺聖經服裝段。"""
+    outfit 為 "none" 或 outfit_mode 為 "skip" 時會跳過視覺聖經服裝段。"""
     parts = [side_sentence(card, side)] if side else []
     outfits = card.get("outfits") or {}
     outfit_id = entry.get("outfit") or "default"
     if outfit_id not in ("default", look.OUTFIT_NONE) and outfit_id not in outfits:
         raise KeyError("服裝「%s」不在角色「%s」的 outfits 裡" % (outfit_id, card.get("id")))
-    outfit_state = look.normalize_outfit_state(entry.get("outfit_state"))
-    for part in look.caption_parts(card, shot, outfit_id, outfit_state):
+    outfit_state = entry.get("outfit_state") or "normal"
+    outfit_mode, state_pos, _ = outfit_state_spec(outfit_state, rating, states)
+    for part in look.caption_parts(card, shot, outfit_id, outfit_state, outfit_mode=outfit_mode):
         parts.append(_sentence(part["text"]))
-    state_hint = outfit_state_hint(outfit_state, rating)
-    if state_hint:
-        parts.append(_sentence(state_hint))
+    if state_pos:
+        parts.append(_sentence(state_pos))
     if entry.get("pose"):
         parts.append(_sentence(entry["pose"]))
     if entry.get("expression"):
@@ -198,6 +181,22 @@ def prompt_edit(panel):
         if value.strip():
             out[key] = value.strip()
     return out
+
+
+def _merge_neg(base, extra):
+    """將著裝狀態負面詞併入既有負面提示詞（自動去重、保留原順序）。"""
+    seen = set()
+    out = []
+    for chunk in (base, extra):
+        for part in str(chunk or "").split(","):
+            s = part.strip()
+            if not s:
+                continue
+            key = s.lower()
+            if key not in seen:
+                seen.add(key)
+                out.append(s)
+    return ", ".join(out)
 
 
 def final_negative(job, profile=None):
@@ -285,6 +284,10 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
         # 帳單軌（D1）的指紋。這三件事以前混成一種，微5 把它們分開。
         explore, unresolved, fingerprints = [], [], {}
         keys = {}              # P4：分鏡寫的 id → 指紋的鍵（卡片 id、"extra:<id>"；探索用是 None），過期清單判斷「補上卡片了」用
+        proj_cfg = getattr(project, "config", None) or {}
+        rating = str(proj_cfg.get("rating") or "all_ages").strip().lower()
+        states = look.load_outfit_states(proj_cfg.get("outfit_states_file"), getattr(project, "root", None))
+        extra_negs = []
         for entry in chars:
             raw = entry.get("id")
             if raw in seen:
@@ -314,15 +317,16 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
             card = project.characters[cid]
             keys[raw] = cid
             outfit_id = entry.get("outfit") or "default"
-            outfit_state = look.normalize_outfit_state(entry.get("outfit_state"))
-            rating = str((getattr(project, "config", None) or {}).get("rating") or "all_ages").strip().lower()
-            fingerprints[cid] = {"outfit": outfit_id, "parts": look.fingerprint(card, shot, outfit_id, outfit_state)}
-            items.append({"label": "character", "caption": character_caption(card, entry, side, shot, rating=rating),
+            outfit_state = entry.get("outfit_state") or "normal"
+            outfit_mode, state_pos, state_neg = outfit_state_spec(outfit_state, rating, states)
+            if state_neg and state_neg not in extra_negs:
+                extra_negs.append(state_neg)
+            fingerprints[cid] = {"outfit": outfit_id, "parts": look.fingerprint(card, shot, outfit_id, outfit_state, outfit_mode=outfit_mode)}
+            items.append({"label": "character", "caption": character_caption(card, entry, side, shot, rating=rating, states=states),
                           "bbox": layout.to_moss_bbox(box, width, height)})
-            subj_look = [part["text"] for part in look.caption_parts(card, shot, outfit_id, outfit_state)]
-            state_hint = outfit_state_hint(outfit_state, rating)
-            if state_hint:
-                subj_look.append(state_hint)
+            subj_look = [part["text"] for part in look.caption_parts(card, shot, outfit_id, outfit_state, outfit_mode=outfit_mode)]
+            if state_pos:
+                subj_look.append(state_pos)
             subjects.append({"kind": "character", "id": cid, "gender": _gender(card), "box": list(box),
                              "look": subj_look,
                              "pose": entry.get("pose") or "", "expression": entry.get("expression") or ""})
@@ -362,7 +366,7 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
         "layout": doc, "prompt": prompt, "auto_prompt": auto_prompt, "prompt_edit": edit,
         # P3：moss_prompt 永遠是 MOSS 的 JSON（換格式時從這裡與 subjects 重算）；format 是 prompt／auto_prompt 目前的格式
         "moss_prompt": auto_prompt, "subjects": subjects, "caption": doc_caption, "format": "moss",
-        "negative": settings.get("negative", ""), "seeds": seeds,
+        "negative": _merge_neg(settings.get("negative", ""), ", ".join(extra_negs)) if extra_negs else settings.get("negative", ""), "seeds": seeds,
         "explore": sorted(explore),
         "cast": keys,
         # 待補的具名角色與「你是不是要對應到 X」的建議（D11 只給建議，不自動套用）

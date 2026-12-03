@@ -704,11 +704,33 @@
       const cur = Object.assign({ bleed_min: 25, bleed_max: 45, break_frame_min: 1, break_frame_max: 3 },
         (data.config && data.config.pacing) || {});
       const curRating = (data.config && data.config.rating) || "all_ages";
+      const curStatesFile = (data.config && data.config.outfit_states_file) || "";
       const numIn = (val, min, max) => h("input", { type: "number", min, max, value: String(val), style: "width:76px" });
       const bMin = numIn(cur.bleed_min, 0, 100);
       const bMax = numIn(cur.bleed_max, 0, 100);
       const bfMin = numIn(cur.break_frame_min, 0, 20);
       const bfMax = numIn(cur.break_frame_max, 0, 20);
+      const statesFileIn = h("input", {
+        type: "text",
+        class: "grow",
+        value: curStatesFile,
+        placeholder: "留空＝僅用內建 outfit_states.json（可指定本機 .json 覆寫或新增狀態）",
+      });
+      const pickStatesBtn = h("button", {
+        class: "btn btn-sm",
+        type: "button",
+        onclick: async () => {
+          try {
+            const res = await FE.api("/api/system/pick-path", {
+              method: "POST",
+              body: { mode: "file", title: "選擇額外著裝狀態 JSON", filetypes: [["JSON 檔", "*.json"], ["所有檔案", "*.*"]] },
+            });
+            if (res && res.path) statesFileIn.value = res.path;
+          } catch (err) {
+            FE.toast("無法開啟選擇視窗：" + (err.message || err), "err");
+          }
+        },
+      }, "選檔案…");
       const ratingSel = h("select", { value: curRating },
         h("option", { value: "all_ages", selected: curRating === "all_ages" }, "全年齡（all_ages：入浴／更衣以霧氣遮擋）"),
         h("option", { value: "ecchi", selected: curRating === "ecchi" }, "微露／殺必死（ecchi：允許衣衫不整、半露）"),
@@ -721,6 +743,7 @@
           try {
             await T2C.post("/api/project/pacing", {
               rating: ratingSel.value,
+              outfit_states_file: statesFileIn.value.trim(),
               pacing: {
                 bleed_min: parseInt(bMin.value || "0", 10),
                 bleed_max: parseInt(bMax.value || "0", 10),
@@ -739,6 +762,7 @@
         h("div", { class: "row" }, h("h2", { class: "card-title grow" }, "分鏡節奏與作品分級"), saveBtn),
         h("p", { class: "muted" }, "控制 AI 改編規劃的出血／破格目標範圍（上下限皆填 0 即停用），並設定劇本／分鏡與生圖的尺度分級。"),
         h("div", { class: "row" }, h("span", {}, "作品內容分級："), ratingSel),
+        h("div", { class: "row" }, h("span", {}, "額外著裝狀態 JSON："), statesFileIn, pickStatesBtn),
         h("div", { class: "row" },
           h("span", {}, "出血／疊格頁比例（%）："), bMin, h("span", {}, "～"), bMax, h("span", { class: "muted" }, "%（預設 25–45%）")),
         h("div", { class: "row" },

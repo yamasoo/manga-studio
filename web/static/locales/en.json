@@ -1507,5 +1507,9 @@
   "正常穿著": "Normal",
   "衣衫不整／半褪": "Disheveled / half-off",
   "部分裸露": "Partially undressed",
-  "全裸／未著裝": "Unclothed / nude"
+  "全裸／未著裝": "Unclothed / nude",
+  "留空＝僅用內建 outfit_states.json（可指定本機 .json 覆寫或新增狀態）": "Leave blank to use built-in outfit_states.json (or pick a local .json to override/add states)",
+  "選擇額外著裝狀態 JSON": "Select extra outfit states JSON",
+  "JSON 檔": "JSON files",
+  "額外著裝狀態 JSON：": "Extra outfit states JSON:"
 }

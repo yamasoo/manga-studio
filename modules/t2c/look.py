@@ -12,6 +12,7 @@
 只用標準函式庫。
 """
 import hashlib
+from pathlib import Path
 
 SECTIONS = ("head", "body", "upper", "lower", "accessory")
 OUTFIT_PARTS = ("top", "bottom", "set")
@@ -102,21 +103,98 @@ def shot_key(shot):
 
 OUTFIT_NONE = "none"
 OUTFIT_STATES = ("normal", "disheveled", "partial", "nude")
+OUTFIT_MODES = ("keep", "bottom_only", "skip")
+OUTFIT_STATES_FILE = Path(__file__).resolve().parent / "data" / "outfit_states.json"
 
 
-def normalize_outfit_state(value):
-    s = str(value or "").strip().lower()
-    return s if s in OUTFIT_STATES else "normal"
+def _read_states_json(path):
+    import json
+    p = Path(path)
+    if not p.is_file():
+        return {}
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if not str(k).startswith("_") and isinstance(v, dict)}
 
 
-def caption_parts(card, shot, outfit_id="default", outfit_state="normal"):
+def _merge_state_entry(base, override):
+    out = dict(base or {})
+    for k, v in (override or {}).items():
+        if str(k).startswith("_"):
+            continue
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            merged = dict(out[k])
+            merged.update(v)
+            out[k] = merged
+        else:
+            out[k] = v
+    return out
+
+
+def load_outfit_states(extra_file=None, project_root=None):
+    """載入著裝狀態詞庫：內建 data/outfit_states.json → 專案指定的額外 JSON 檔 → <專案>/outfit_states.json。"""
+    states = _read_states_json(OUTFIT_STATES_FILE)
+    if not states:
+        states = {"normal": {"label": {"zh-TW": "正常穿著", "en": "Normal", "ja": "通常着衣"}, "outfit_mode": "keep"}}
+    extra = str(extra_file or "").strip()
+    if extra:
+        p = Path(extra)
+        if not p.is_absolute() and project_root is not None:
+            p = Path(project_root) / p
+        for k, v in _read_states_json(p).items():
+            states[k] = _merge_state_entry(states.get(k), v)
+    if project_root is not None:
+        local_p = Path(project_root) / "outfit_states.json"
+        for k, v in _read_states_json(local_p).items():
+            states[k] = _merge_state_entry(states.get(k), v)
+    return states
+
+
+def resolve_outfit_state(states, state_id, rating="all_ages"):
+    """查出某個著裝狀態在指定分級下的 (outfit_mode, positive, negative)。"""
+    sid = str(state_id or "normal").strip() or "normal"
+    entry = (states or {}).get(sid)
+    if not isinstance(entry, dict):
+        return "keep", "", ""
+    mode = str(entry.get("outfit_mode") or "keep").strip().lower()
+    if mode not in OUTFIT_MODES:
+        mode = "keep"
+    r = str(rating or "all_ages").strip().lower()
+    block = entry.get(r) if isinstance(entry.get(r), dict) else (
+        entry.get("default") if isinstance(entry.get("default"), dict) else (
+            entry.get("all_ages") if isinstance(entry.get("all_ages"), dict) else {}
+        )
+    )
+    pos = str(block.get("positive") or "").strip()
+    neg = str(block.get("negative") or "").strip()
+    return mode, pos, neg
+
+
+def normalize_outfit_state(value, states=None):
+    s = str(value or "").strip()
+    if not s:
+        return "normal"
+    if states is not None:
+        return s if s in states else "normal"
+    return s.lower() if s.lower() in OUTFIT_STATES else s
+
+
+def caption_parts(card, shot, outfit_id="default", outfit_state="normal", outfit_mode=None):
     """這一格這一個角色要貼上的片段，依序 [{"source", "text"}]。
     source 是「哪一段」：section 名、"outfits.<id>.<part>"、"look_en"。指紋與過期清單都靠它。
-    outfit_id == "none" 或 outfit_state == "nude" 時跳過服裝段（只保留臉／髮／身形）；
-    outfit_state == "partial" 時只保留結構化下身段（bottom），跳過上衣與連身段。"""
+    outfit_id == "none" 或 outfit_mode == "skip" 時跳過服裝段（只保留臉／髮／身形）；
+    outfit_mode == "bottom_only" 時只保留結構化下身段（bottom），跳過上衣與連身段。"""
     card = card or {}
     shot = shot_key(shot)
-    state = normalize_outfit_state(outfit_state)
+    if outfit_mode is None:
+        st = str(outfit_state or "normal").strip().lower()
+        mode = "skip" if st == "nude" else ("bottom_only" if st == "partial" else "keep")
+    else:
+        mode = str(outfit_mode).strip().lower()
     parts = sections(card)
     out = []
     if parts:
@@ -128,10 +206,10 @@ def caption_parts(card, shot, outfit_id="default", outfit_state="normal"):
         text = look_en(card)
         if text:
             out.append({"source": "look_en", "text": text})
-    if outfit_id == OUTFIT_NONE or state == "nude":
+    if outfit_id == OUTFIT_NONE or mode == "skip":
         return out
     fit = outfit(card, outfit_id)
-    if state == "partial":
+    if mode == "bottom_only":
         if fit["parts"] and "bottom" in SHOT_OUTFIT[shot]:
             phrases = fit["parts"].get("bottom") or ()
             if phrases:
@@ -151,9 +229,9 @@ def _digest(text):
     return hashlib.sha1(" ".join(str(text or "").split()).encode("utf-8")).hexdigest()[:12]
 
 
-def fingerprint(card, shot, outfit_id="default", outfit_state="normal"):
+def fingerprint(card, shot, outfit_id="default", outfit_state="normal", outfit_mode=None):
     """這一格這一個角色用到的每一段 → {source: 指紋}。卡片改了哪一段，比對就知道。"""
-    return {part["source"]: _digest(part["text"]) for part in caption_parts(card, shot, outfit_id, outfit_state)}
+    return {part["source"]: _digest(part["text"]) for part in caption_parts(card, shot, outfit_id, outfit_state, outfit_mode)}
 
 
 def all_sources(card, outfit_id="default"):
