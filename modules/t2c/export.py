@@ -19,7 +19,7 @@ from PIL import Image
 
 from . import compose
 
-FORMATS = ("pdf", "cbz", "zip")
+FORMATS = ("pdf", "cbz", "zip", "psd")
 DEFAULT_QUALITY = 90               # PDF 內頁的 JPEG 品質；None 表示無損（Flate）
 DEFAULT_DPI = 254
 LANG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
@@ -289,10 +289,13 @@ def out_path(project, chapter, fmt, page=None, out=None):
 
 
 def export_chapter(project, chapter, fmt, page=None, out=None, quality=DEFAULT_QUALITY, spread=True):
-    """整章（或只有 page）→ PDF、CBZ 或純 PNG ZIP。回傳 (Path, 警告)。"""
+    """整章（或只有 page）→ PDF、CBZ、純 PNG ZIP 或分層 PSD（含未裁切原圖＋分鏡遮罩）。回傳 (Path, 警告)。"""
     fmt = str(fmt or "").lower()
     if fmt not in FORMATS:
         raise ExportError("格式要是 %s，目前是 %r" % ("、".join(FORMATS), fmt))
+    if fmt == "psd":
+        from . import psd_export
+        return psd_export.export_psd(project, chapter, page=page, out=out)
     pages, warnings = chapter_pages(project, chapter, page)
     meta = default_meta(project, chapter, page)
     target = out_path(project, chapter, fmt, page, out)

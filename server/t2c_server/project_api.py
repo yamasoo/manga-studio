@@ -705,5 +705,10 @@ def export_download(project: str = "", chapter_no: int = Query(1, alias="chapter
     with guard("export_failed"):
         path, _ = export.export_chapter(proj, n, format, page=page or None, spread=not single,
                                         quality=None if lossless else (quality or export.DEFAULT_QUALITY))
-    media = {".pdf": "application/pdf", ".cbz": "application/vnd.comicbook+zip", ".zip": "application/zip"}.get(path.suffix, "application/octet-stream")
+    media = {
+        ".pdf": "application/pdf",
+        ".cbz": "application/vnd.comicbook+zip",
+        ".zip": "application/zip",
+        ".psd": "image/vnd.adobe.photoshop",
+    }.get(path.suffix, "application/octet-stream")
     return FileResponse(path, media_type=media, filename=path.name, headers={"Cache-Control": "no-store"})

@@ -1474,5 +1474,9 @@
   "：你是不是要對應到{0}？": ": did you mean {0}?",
   "允許跨格（破格）": "Allow break frame",
   "勾選後可拖出格框，壓在框線與格間空白上。": "When checked, drag outside the panel to overlay frame borders and gutters.",
-  "勾選後可拖出格框，壓在框線、格間空白或鄰格上，並自動避開鄰格人臉。": "When checked, drag outside the panel to overlay borders, gutters, or adjacent panels while avoiding nearby faces."
+  "勾選後可拖出格框，壓在框線、格間空白或鄰格上，並自動避開鄰格人臉。": "When checked, drag outside the panel to overlay borders, gutters, or adjacent panels while avoiding nearby faces.",
+  "這頁 PSD": "Page PSD",
+  "整章分層 PSD（ZIP）": "Chapter Layered PSD (ZIP)",
+  "分層 PSD（保留完整未裁切原圖＋分鏡遮罩＋獨立框線與嵌字）": "Layered PSD (full uncropped artwork + panel masks + separate frame borders & lettering)",
+  "每頁各一份分層 PSD（保留完整未裁切原圖＋分鏡遮罩），打包為 ZIP": "One layered PSD per page (full uncropped artwork + panel masks), packed as ZIP"
 }

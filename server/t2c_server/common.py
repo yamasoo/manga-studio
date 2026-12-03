@@ -13,7 +13,7 @@ from pathlib import Path
 import yaml
 from fekit import ApiError, JobRunner
 
-from t2c import bible, comfy, compose, export, importer, layout, letter, llm, styles, workspace
+from t2c import bible, comfy, compose, export, importer, layout, letter, llm, psd_export, styles, workspace
 from t2c.adapt import AdaptError
 from t2c.compile import CompileError
 from t2c.project import ProjectError
@@ -42,6 +42,7 @@ CORE_ERRORS = (
     llm.LLMError,
     comfy.ComfyError,
     export.ExportError,
+    psd_export.PsdExportError,
     layout.LayoutError,
     styles.StylesError,
     importer.ImporterError,
