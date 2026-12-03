@@ -111,10 +111,11 @@ def _shape(aspect):
 
 
 _BLEED_LABEL = {"top": "上", "bottom": "下", "left": "左", "right": "右"}
+_BF_LABEL = {"top": "上", "bottom": "下", "left": "左", "right": "右", "all": "四周"}
 
 
 def panel_shapes(pages_data, key):
-    """某個模板每一格的（位置, 形狀）；斜格（V3）、出血與疊格都會註明構圖提醒。"""
+    """某個模板每一格的（位置, 形狀）；斜格（V3）、出血、疊格與破格都會註明構圖提醒。"""
     page = pages_data["page"]
     left, top, right, bottom = layout.inner_rect(page)
     w, h = right - left, bottom - top
@@ -122,9 +123,10 @@ def panel_shapes(pages_data, key):
     shapes = layout.template_shapes(tpl)
     bleeds = layout.template_bleeds(tpl)
     layers = layout.template_layers(tpl)
+    bfs = layout.template_break_frames(tpl)
     has_overlay = any(z > 0 for z in layers)
     out = []
-    for box, shape, bleed, z in zip(tpl["panels"], shapes, bleeds, layers):
+    for box, shape, bleed, z, bf in zip(tpl["panels"], shapes, bleeds, layers, bfs):
         text = _shape((box[2] - box[0]) * w / ((box[3] - box[1]) * h))
         notes = []
         cut = layout.cut_corners(box, shape)
@@ -140,6 +142,8 @@ def panel_shapes(pages_data, key):
             notes.append("疊格畫中畫，浮於底層大格之上，適合特寫或反應")
         elif has_overlay:
             notes.append("底層滿版主畫面，人物臉部請避開疊格覆蓋的位置")
+        if bf:
+            notes.append("預設往%s破格（break_frame=%s，主體保留完整空間）" % (_BF_LABEL.get(bf, bf), bf))
         if notes:
             text += "（%s）" % "；".join(notes)
         out.append((_position(box), text))
@@ -174,6 +178,8 @@ def template_catalog(pages_data):
             tags.append("出血")
         if any(z > 0 for z in layout.template_layers(tpl)):
             tags.append("疊格")
+        if any(layout.template_break_frames(tpl)):
+            tags.append("破格")
         tag_str = "（%s）" % "／".join(tags) if tags else ""
         lines.append("- 模板 %s「%s」%s共 %d 格：%s" % (key, tpl.get("name", ""), tag_str, len(tpl["panels"]), cells))
     return "\n".join(lines)
@@ -278,7 +284,8 @@ _PLAN_RULES = """# 任務：改編規劃
 4. **格數與大小格對比（無十字切線・錯位節奏）**：對話密集、情緒細膩的頁用 4–6 格；大場面、重要轉折用 1–3 格；**避免連續兩頁都塞滿 5–6 格高密度版型**。
    所有內建模板皆已消除標準十字切線，日常對話與節奏推進請在 `2v`、`3a`、`3b`、`3c`、`3e`、`3t`、`3v`、`4a`、`4ab`、`4b`、`4c`、`4e`、`4f`、`4g`、`4h`、`4sl`、`4sr`、`5a`、`5b`、`5c`、`6a`、`6ab`、`6b` 之間輪流變化（小錯位與左斜／右斜微傾模板皆適合日常與劇情轉折；鋪墊後大格爆發可用 `3e`、`4h`）。
    標「斜格・動作」的模板（`2d`、`3d`、`3s`、`4d`、`5d`、`5b_d`）只用在打鬥、追逐、衝突爆發、情緒崩潰這類高張力的頁；一章裡動作斜格頁不要超過三成。
-   標「出血」與「疊格」的商業日漫模板可穿插使用以拉開視覺層次：場景揭示或主角登場可用 `2b_top`、`3b_r`、`3b_top`、`4b_tr`、`4b_r`；翻頁前懸念收尾可用 `2b_bot`、`4b_bl`；高潮震撼或情緒滿溢（大背景配特寫反應）可用 `1b`、`2b_in`、`3b_in`；動作快節奏可用 `5b_tr`、`5b_d`、`6b_tb`。
+   %(bleed_rule)s
+   %(break_frame_rule)s
 5. **一格只放一個瞬間**：一格裡的動作與台詞要能在同一個畫面裡成立，台詞每格最多 %(max)d 個對話框。
 6. **角色只能用聖經裡的 id**。原著出現、但聖經沒有角色卡的人物，不要放進格子，把名字列在 unlisted_characters。
 7. 被你刪掉或大幅濃縮的原著內容，簡短列在 omitted（一句話寫明刪了什麼、為什麼），方便人工檢查。
@@ -304,9 +311,35 @@ _PLAN_RULES = """# 任務：改編規劃
 pages 依閱讀順序，page 從 1 開始連號；每頁 panels 的 slot 要剛好是 1 到該模板的格數。"""
 
 
-def plan_rules(look):
-    """改編規劃的規則；畫風描述跟著 look 走。"""
-    return _PLAN_RULES % {"look": look, "max": MAX_BUBBLES}
+def _pacing_rules(pacing=None):
+    from . import workspace
+    p = workspace.normalize_pacing(pacing)
+    bmin, bmax = p["bleed_min"], p["bleed_max"]
+    bfmin, bfmax = p["break_frame_min"], p["break_frame_max"]
+    if bmax == 0:
+        bleed_rule = "本章不使用標「出血」或「疊格」的模板，全部使用標準框線模板。"
+    else:
+        bleed_rule = (
+            "**出血與疊格比例**：整章請安排約 %d%%–%d%% 的頁數使用標「出血」或「疊格」的商業日漫模板以拉開視覺層次："
+            "場景揭示或主角登場優先用 `2b_top`、`3b_r`、`3b_top`、`4b_tr`、`4b_r`；翻頁前懸念收尾用 `2b_bot`、`4b_bl`；"
+            "高潮震撼或情緒滿溢（大背景配特寫反應）用 `1b`、`2b_in`、`3b_in`；動作快節奏用 `5b_tr`、`5b_d`、`6b_tb`。"
+            % (bmin, bmax)
+        )
+    if bfmax == 0:
+        bf_rule = "本章不使用標「破格」的模板。"
+    else:
+        bf_rule = (
+            "**破格頁數目標**：每章請挑選最關鍵的情緒爆點（反擊、大招、震撼登場、跨格衝擊），"
+            "安排 %d–%d 頁使用標「破格」的預設模板（`2bf_top`、`3bf_r`、`3bf_bot`、`3bf_b`、`4bf_top`、`4bf_bot`、`4bf_d`、`5bf_act`）。"
+            % (bfmin, bfmax)
+        )
+    return bleed_rule, bf_rule
+
+
+def plan_rules(look, pacing=None):
+    """改編規劃的規則；畫風描述跟著 look 走，出血與破格目標依專案 pacing 設定調整。"""
+    bleed_rule, bf_rule = _pacing_rules(pacing)
+    return _PLAN_RULES % {"look": look, "max": MAX_BUBBLES, "bleed_rule": bleed_rule, "break_frame_rule": bf_rule}
 
 
 def plan_messages(project, source, pages_data, want_pages=None, title_hint=""):
@@ -314,7 +347,8 @@ def plan_messages(project, source, pages_data, want_pages=None, title_hint=""):
         size = "請規劃成剛好 **%d 頁**。" % want_pages
     else:
         size = "頁數由你決定：大約每 400–600 字原著一頁；對話密集或動作場面可以多給幾頁，純敘述可以濃縮。"
-    parts = [plan_rules(_look(project)), "", "## 頁面模板（格子編號就是閱讀順序：右上先、同排由右到左、再往下一排）", template_catalog(pages_data), "",
+    pacing = project.config.get("pacing") if isinstance(getattr(project, "config", None), dict) else None
+    parts = [plan_rules(_look(project), pacing), "", "## 頁面模板（格子編號就是閱讀順序：右上先、同排由右到左、再往下一排）", template_catalog(pages_data), "",
              bible_block(project, with_body=True, with_look=False), "", "## 篇幅", size]
     if title_hint:
         parts += ["", "章名：" + title_hint]

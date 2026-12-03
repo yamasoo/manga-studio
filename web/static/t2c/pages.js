@@ -51,7 +51,7 @@
           h("a", { class: "btn btn-sm", href: FE.hash("chapter", n, { tab: "letter", page: p.page }) }, "嵌字微調"),
           h("button", { class: "btn btn-sm", type: "button", onclick: () => T2C.run("/api/task/pages", { chapter: n, page: p.page }) }, "只輸出這一頁"),
           p.png ? h("a", { class: "btn btn-sm", download: "", href: `/api/chapter/export?${new URLSearchParams({ project: T2C.project(), chapter: n, format: "pdf", page: p.page })}` }, "這頁 PDF") : null,
-          h("a", { class: "btn btn-sm", download: "", title: "分層 PSD（保留完整未裁切原圖＋分鏡遮罩＋獨立框線與嵌字）", href: `/api/chapter/export?${new URLSearchParams({ project: T2C.project(), chapter: n, format: "psd", page: p.page })}` }, "這頁 PSD")));
+          h("button", { class: "btn btn-sm", type: "button", title: "分層 PSD（保留完整未裁切原圖＋分鏡遮罩＋獨立框線與嵌字）", onclick: () => T2C.run("/api/task/export-psd", { chapter: n, page: p.page }) }, "這頁 PSD")));
     };
     const renderSpreads = () => {
       // 日式右翻見開き：第 1 頁單頁起手，之後 (右=偶數頁, 左=奇數頁) 兩兩並排
@@ -80,7 +80,7 @@
           h("span", { class: "muted" }, data.export.ready ? "　用已輸出的頁面 PNG 打包，同時存在專案的 out/。" : `　${data.export.message}`)),
         h("label", { class: "check" }, singleBox, "PDF 用單頁檢視開啟"),
         download("pdf", "整章 PDF"), download("cbz", "整章 CBZ"), download("zip", "整章 PNG（ZIP）"),
-        h("a", { class: "btn btn-sm", download: "", title: "每頁各一份分層 PSD（保留完整未裁切原圖＋分鏡遮罩），打包為 ZIP", href: `/api/chapter/export?${new URLSearchParams({ project: T2C.project(), chapter: n, format: "psd" })}` }, "整章分層 PSD（ZIP）")),
+        h("button", { class: "btn btn-sm", type: "button", title: "每頁各一份分層 PSD（保留完整未裁切原圖＋分鏡遮罩），背景執行並顯示進度，完成後自動下載", onclick: () => T2C.run("/api/task/export-psd", { chapter: n }) }, "整章分層 PSD（ZIP）")),
       data.export.warnings.length ? h("div", { class: "alert alert-warn" }, data.export.warnings.join("；")) : null,
       // 頁面還沒輸出齊時 export.warnings 是空的：探索用的提醒另外顯示（輸出時任務也會再提醒一次）
       !data.export.ready && exploreCount ? h("div", { class: "alert alert-warn" },
@@ -92,5 +92,14 @@
         h("label", { class: "check" }, toggle, "即時預覽（關掉就看已輸出的 PNG）"),
         h("button", { class: "btn btn-primary", type: "button", onclick: () => T2C.run("/api/task/pages", { chapter: n }) }, "輸出整章頁面")),
       spreadView ? renderSpreads() : h("div", { class: "pg-grid" }, data.pages.map(pageCard))));
+    T2C.onJobEnd(ctx, (job, res) => {
+      if (job.kind === "export_psd" && res && res.download_url) {
+        FE.toast("分層 PSD 匯出完成，開始下載：" + (res.file || ""), "ok");
+        const a = h("a", { href: res.download_url, download: res.file || "" });
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+    });
   };
 })();

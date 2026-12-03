@@ -263,6 +263,19 @@ def template_layers(tpl):
     return [int(v or 0) for v in raw]
 
 
+def template_break_frames(tpl):
+    """模板每一格的預設破格方向（"" / "top" / "bottom" / "left" / "right" / "all"）。"""
+    valid = {"top", "bottom", "left", "right", "all"}
+    raw = tpl.get("break_frame") or [""] * len(tpl["panels"])
+    out = []
+    for item in raw:
+        s = str(item or "").strip().lower()
+        out.append(s if s in valid else "")
+    while len(out) < len(tpl["panels"]):
+        out.append("")
+    return out[:len(tpl["panels"])]
+
+
 def apply_bleed_rect(page, rect, edges):
     """將矩形格指定的出血邊（left/top/right/bottom）延伸至整頁紙邊。"""
     if not edges:

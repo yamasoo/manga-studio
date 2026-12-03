@@ -91,6 +91,17 @@ def project_finish(body: dict = Body(...)):
         return {"path": result["path"], "finish": result["finish"], "overview": workspace.overview(proj)}
 
 
+@router.post("/api/project/pacing")
+def project_pacing(body: dict = Body(...)):
+    """設定這部作品的出血頁比例（%）與每章破格頁數範圍，寫入 project.yaml。"""
+    proj = body_project(body)
+    with guard("pacing_failed"):
+        result = workspace.set_pacing(proj, body.get("pacing"))
+    proj = _open(str(proj.root))
+    with guard():
+        return {"path": result["path"], "pacing": result["pacing"], "overview": workspace.overview(proj)}
+
+
 @router.post("/api/project/loras")
 def project_loras(body: dict = Body(...)):
     """設定這部作品的專屬 LoRA 與套用模式（append／replace），寫入 project.yaml。"""
@@ -711,4 +722,23 @@ def export_download(project: str = "", chapter_no: int = Query(1, alias="chapter
         ".zip": "application/zip",
         ".psd": "image/vnd.adobe.photoshop",
     }.get(path.suffix, "application/octet-stream")
+    return FileResponse(path, media_type=media, filename=path.name, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/chapter/export-file")
+def export_download_existing(project: str = "", file: str = ""):
+    """下載已由背景任務產出在 <專案>/out/ 裡的輸出檔（例如分層 PSD 或 PSD ZIP）。"""
+    proj = _open(project)
+    name = Path(str(file or "")).name
+    if not name or name != file or name.startswith("."):
+        raise ApiError(400, "檔名無效", "bad_file")
+    path = proj.root / "out" / name
+    if not path.is_file():
+        raise ApiError(404, "找不到輸出檔：%s" % name, "not_found")
+    media = {
+        ".pdf": "application/pdf",
+        ".cbz": "application/vnd.comicbook+zip",
+        ".zip": "application/zip",
+        ".psd": "image/vnd.adobe.photoshop",
+    }.get(path.suffix.lower(), "application/octet-stream")
     return FileResponse(path, media_type=media, filename=path.name, headers={"Cache-Control": "no-store"})

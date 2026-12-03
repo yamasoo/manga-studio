@@ -278,7 +278,7 @@ def build_page_psd_bytes(project, chapter: int, page: dict, pages_data: dict,
 
 
 def export_psd(project, chapter: int, page: int | None = None, out: Path | None = None,
-               raw: bool = True) -> tuple[Path, list[str]]:
+               raw: bool = True, on_page=None) -> tuple[Path, list[str]]:
     """匯出單頁分層 PSD（chNNN_pNNN.psd）或整章分層 PSD 壓縮包（chNNN_psd.zip）。"""
     storyboard = project.load_storyboard(chapter)
     pages_data = project.pages() if hasattr(project, "pages") else layout.load_pages()
@@ -293,25 +293,34 @@ def export_psd(project, chapter: int, page: int | None = None, out: Path | None 
     ch_name = compose.chapter_name(chapter)
     if page is not None:
         target_page = compose.find_page(storyboard, page)
+        if on_page:
+            on_page(0, 1, int(page), "start")
         data, warnings = build_page_psd_bytes(project, chapter, target_page, pages_data, picks, letters, settings, raw=raw)
         target = Path(out) if out is not None else (project.root / "out" / ("%s_p%03d.psd" % (ch_name, int(page))))
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(target.name + ".tmp")
         tmp.write_bytes(data)
         tmp.replace(target)
+        if on_page:
+            on_page(1, 1, int(page), "done")
         return target, warnings
 
     warnings: list[str] = []
+    total = len(all_pages)
     zbuf = BytesIO()
     with zipfile.ZipFile(zbuf, "w") as archive:
-        for pg in all_pages:
+        for idx, pg in enumerate(all_pages, 1):
             pno = int(pg["page"])
+            if on_page:
+                on_page(idx - 1, total, pno, "start")
             data, w = build_page_psd_bytes(project, chapter, pg, pages_data, picks, letters, settings, raw=raw)
             warnings.extend(w)
             info = zipfile.ZipInfo("p%03d.psd" % pno)
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
             archive.writestr(info, data)
+            if on_page:
+                on_page(idx, total, pno, "done")
     target = Path(out) if out is not None else (project.root / "out" / ("%s_psd.zip" % ch_name))
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")

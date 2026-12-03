@@ -700,8 +700,47 @@
         h("p", {}, `地點 ${b.locations.length}：${b.locations.map((c) => c.name).join("、") || "無"}`),
         drafts ? h("div", { class: "alert alert-warn" }, `有 ${drafts} 張草稿還沒確認入庫（分鏡只會用確認過的卡片）。`) : null));
 
+    function pacingCard(ctx, data) {
+      const cur = Object.assign({ bleed_min: 25, bleed_max: 45, break_frame_min: 1, break_frame_max: 3 },
+        (data.config && data.config.pacing) || {});
+      const numIn = (val, min, max) => h("input", { type: "number", min, max, value: String(val), style: "width:76px" });
+      const bMin = numIn(cur.bleed_min, 0, 100);
+      const bMax = numIn(cur.bleed_max, 0, 100);
+      const bfMin = numIn(cur.break_frame_min, 0, 20);
+      const bfMax = numIn(cur.break_frame_max, 0, 20);
+      const saveBtn = h("button", {
+        class: "btn btn-sm btn-primary",
+        type: "button",
+        onclick: async () => {
+          saveBtn.disabled = true;
+          try {
+            await T2C.post("/api/project/pacing", {
+              pacing: {
+                bleed_min: parseInt(bMin.value || "0", 10),
+                bleed_max: parseInt(bMax.value || "0", 10),
+                break_frame_min: parseInt(bfMin.value || "0", 10),
+                break_frame_max: parseInt(bfMax.value || "0", 10),
+              },
+            }, ctx);
+            FE.toast("已儲存出血與破格範圍設定", "ok");
+            FE.route();
+          } finally {
+            saveBtn.disabled = false;
+          }
+        },
+      }, "儲存範圍");
+      return h("section", { class: "card stack" },
+        h("div", { class: "row" }, h("h2", { class: "card-title grow" }, "分鏡節奏：出血與破格範圍"), saveBtn),
+        h("p", { class: "muted" }, "控制 AI 改編規劃時選用「出血／疊格」與「破格」模板的目標範圍（上下限皆填 0 即停用）。"),
+        h("div", { class: "row" },
+          h("span", {}, "出血／疊格頁比例（%）："), bMin, h("span", {}, "～"), bMax, h("span", { class: "muted" }, "%（預設 25–45%）")),
+        h("div", { class: "row" },
+          h("span", {}, "每章破格頁數："), bfMin, h("span", {}, "～"), bfMax, h("span", { class: "muted" }, "頁（預設 1–3 頁）")));
+    }
+
     const paneStyle = h("div", { class: "stack" },
       styleCard(ctx, data),
+      pacingCard(ctx, data),
       finishCard(ctx, data),
       lorasCard(ctx, data));
 

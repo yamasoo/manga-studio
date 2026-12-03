@@ -208,7 +208,7 @@ def break_frame_canvas(aspect, megapixels, direction):
     return layout.gen_size(aspect, mp)
 
 
-def compile_panel(project, page, panel, template_box, settings):
+def compile_panel(project, page, panel, template_box, settings, default_break_frame=""):
     """回傳一格的生圖工作：{id, page, slot, width, height, layout, prompt, negative, seeds}。"""
     pid = panel.get("id") or "p%03d_k%d" % (page["page"], panel["slot"])
     where = "第 %s 頁第 %s 格（%s）" % (page["page"], panel.get("slot"), pid)
@@ -216,7 +216,11 @@ def compile_panel(project, page, panel, template_box, settings):
         page_cfg = settings["page"]
         rect = layout.panel_rect_px(page_cfg, template_box)
         aspect = (rect[2] - rect[0]) / float(rect[3] - rect[1])
-        bf = normalize_break_frame(panel.get("break_frame"))
+        raw_bf = panel.get("break_frame")
+        if raw_bf == "none":
+            bf = ""
+        else:
+            bf = normalize_break_frame(raw_bf) or normalize_break_frame(default_break_frame)
         width, height = break_frame_canvas(aspect, settings.get("megapixels", 1.0), bf)
 
         chars = panel.get("characters") or []
@@ -413,8 +417,10 @@ def compile_chapter(project, storyboard, pages_data=None, only_page=None, overri
         if sorted(slots) != list(range(1, len(boxes) + 1)):
             raise CompileError("第 %s 頁：模板「%s」有 %d 格，分鏡的 slot 要剛好是 1–%d，目前是 %s"
                                % (page["page"], page["template"], len(boxes), len(boxes), slots))
+        tpl_bfs = layout.template_break_frames(tpl)
         for panel in sorted(page["panels"], key=lambda p: p["slot"]):
-            jobs.append(compile_panel(project, page, panel, boxes[panel["slot"] - 1], settings))
+            idx = panel["slot"] - 1
+            jobs.append(compile_panel(project, page, panel, boxes[idx], settings, default_break_frame=tpl_bfs[idx]))
     if only_page is not None and not jobs:
         raise CompileError("分鏡裡沒有第 %s 頁" % only_page)
     return jobs

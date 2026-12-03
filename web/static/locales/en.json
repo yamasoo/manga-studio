@@ -1484,5 +1484,15 @@
   "往右破格": "Pop out right",
   "往左破格": "Pop out left",
   "往下破格": "Pop out bottom",
-  "四周留白破格": "Pop out all sides"
+  "四周留白破格": "Pop out all sides",
+  "已儲存出血與破格範圍設定": "Saved bleed & break-frame range settings",
+  "儲存範圍": "Save Ranges",
+  "分鏡節奏：出血與破格範圍": "Storyboard Pacing: Bleed & Break-Frame Ranges",
+  "控制 AI 改編規劃時選用「出血／疊格」與「破格」模板的目標範圍（上下限皆填 0 即停用）。": "Control target ranges for bleed/inset and break-frame templates during AI planning (set both to 0 to disable).",
+  "出血／疊格頁比例（%）：": "Bleed / Inset pages (%):",
+  "%（預設 25–45%）": "% (default 25–45%)",
+  "每章破格頁數：": "Break-frame pages / chapter:",
+  "頁（預設 1–3 頁）": "pages (default 1–3)",
+  "每頁各一份分層 PSD（保留完整未裁切原圖＋分鏡遮罩），背景執行並顯示進度，完成後自動下載": "One layered PSD per page (uncropped artwork + panel masks), runs in background with progress and auto-downloads",
+  "分層 PSD 匯出完成，開始下載：{0}": "Layered PSD export complete, downloading: {0}"
 }

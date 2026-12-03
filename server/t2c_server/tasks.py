@@ -479,6 +479,41 @@ def start_pages(body: dict = Body(...)):
                         title="第 %d 章輸出頁面%s" % (n, "（第 %d 頁）" % page if page else "")).summary()
 
 
+def export_psd_task(job, root, n, page=None):
+    from urllib.parse import quote
+    from t2c import psd_export
+
+    proj = workspace.open_project(root)
+    job.set(progress=(0, 1), note="準備分層 PSD…")
+
+    def on_page(done, total, pno, phase):
+        job.checkpoint()
+        if phase == "start":
+            job.set(progress=(done, total), note="第 %d 頁（%d/%d）組裝分層 PSD…" % (pno, done + 1, total))
+        else:
+            job.say("第 %d 頁分層 PSD 完成（%d/%d）" % (pno, done, total))
+            job.set(progress=(done, total))
+
+    try:
+        path, warnings = psd_export.export_psd(proj, n, page=page, raw=True, on_page=on_page)
+    except CORE_ERRORS as error:
+        _fail(error)
+    for w in warnings:
+        job.say("提醒：%s" % w, "warn")
+    size_mb = round(path.stat().st_size / (1024 * 1024), 2)
+    job.say("已輸出：%s（%.2f MB）" % (path.name, size_mb))
+    dl_url = "/api/chapter/export-file?project=%s&file=%s" % (quote(str(proj.root), safe=""), quote(path.name, safe=""))
+    return {"file": path.name, "size_mb": size_mb, "download_url": dl_url, "warnings": warnings}
+
+
+@router.post("/api/task/export-psd")
+def start_export_psd(body: dict = Body(...)):
+    proj, n = body_project(body), chapter(body.get("chapter"))
+    page = int(body["page"]) if body.get("page") else None
+    return runner.start(export_psd_task, str(proj.root), n, page, kind="export_psd",
+                        title="第 %d 章匯出分層 PSD%s" % (n, "（第 %d 頁）" % page if page else "")).summary()
+
+
 # ---------------------------------------------------------------------------
 # 整章批次
 # ---------------------------------------------------------------------------

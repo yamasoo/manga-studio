@@ -45,3 +45,29 @@ def test_compile_panel_break_frame_expands_canvas_and_adds_prompt_hint():
     # 往右破格：畫布變得更寬（長寬比更大）且 prompt 含右側留白指示
     assert (right_job["width"] / right_job["height"]) > (base_job["width"] / base_job["height"])
     assert "extra space on the right" in right_job["prompt"]
+
+
+def test_preset_break_frame_templates_and_pacing_rules():
+    from modules.t2c import workspace
+
+    pages_data = layout.load_pages()
+    bf_keys = [k for k, tpl in pages_data["templates"].items() if any(layout.template_break_frames(tpl))]
+    assert len(bf_keys) >= 8
+    assert "2bf_top" in bf_keys and "5bf_act" in bf_keys
+
+    # 驗證模板目錄有標註「破格」
+    catalog = prompts.template_catalog(pages_data)
+    assert "破格" in catalog
+
+    # 驗證專案 pacing 範圍寫入規劃規則
+    rules_custom = prompts.plan_rules("黑白日漫", {"bleed_min": 40, "bleed_max": 60, "break_frame_min": 2, "break_frame_max": 4})
+    assert "40%–60%" in rules_custom
+    assert "2–4 頁" in rules_custom
+
+    rules_off = prompts.plan_rules("黑白日漫", {"bleed_min": 0, "bleed_max": 0, "break_frame_min": 0, "break_frame_max": 0})
+    assert "不使用標「出血」" in rules_off
+    assert "不使用標「破格」" in rules_off
+
+    # 驗證 normalize_pacing 自動校正上下限順序
+    p = workspace.normalize_pacing({"bleed_min": 60, "bleed_max": 30, "break_frame_min": 4, "break_frame_max": 1})
+    assert p == {"bleed_min": 30, "bleed_max": 60, "break_frame_min": 1, "break_frame_max": 4}

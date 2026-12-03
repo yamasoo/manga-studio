@@ -284,6 +284,49 @@ def set_finish(project, raw_finish):
     return {"path": str(path), "finish": spec}
 
 
+DEFAULT_PACING = {
+    "bleed_min": 25,
+    "bleed_max": 45,
+    "break_frame_min": 1,
+    "break_frame_max": 3,
+}
+
+
+def normalize_pacing(raw):
+    """正規化專案的出血比例（%）與每章破格頁數範圍設定。"""
+    src = raw if isinstance(raw, dict) else {}
+    def _int(key, lo, hi):
+        val = src.get(key, DEFAULT_PACING[key])
+        try:
+            n = int(val)
+        except (TypeError, ValueError):
+            raise WorkspaceError("pacing.%s 要是整數，目前是 %r" % (key, val))
+        if not (lo <= n <= hi):
+            raise WorkspaceError("pacing.%s 要在 %d–%d 之間，目前是 %d" % (key, lo, hi, n))
+        return n
+    bmin = _int("bleed_min", 0, 100)
+    bmax = _int("bleed_max", 0, 100)
+    if bmin > bmax:
+        bmin, bmax = bmax, bmin
+    bfmin = _int("break_frame_min", 0, 20)
+    bfmax = _int("break_frame_max", 0, 20)
+    if bfmin > bfmax:
+        bfmin, bfmax = bfmax, bfmin
+    return {
+        "bleed_min": bmin,
+        "bleed_max": bmax,
+        "break_frame_min": bfmin,
+        "break_frame_max": bfmax,
+    }
+
+
+def set_pacing(project, raw_pacing):
+    """寫入 project.yaml 的 pacing（出血比例％與每章破格頁數範圍）。"""
+    spec = normalize_pacing(raw_pacing)
+    path = _replace_yaml_keys(project, ("pacing",), {"pacing": spec})
+    return {"path": str(path), "pacing": spec}
+
+
 def _replace_yaml_keys(project, drop_keys, append_data=None):
     """移除 project.yaml 指定的頂層鍵區塊並附加新的 YAML 區塊（保留其他註解與順序）。"""
     import yaml
