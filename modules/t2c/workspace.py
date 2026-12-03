@@ -474,6 +474,8 @@ def overview(project):
         fin = finish_mod.default_finish()
     config_out = {k: cfg.get(k) for k in ("title", "style", "style_preset", "candidates", "megapixels", "sfx_mode", "reading", "comfy_profile")}
     config_out["finish"] = fin
+    config_out["pacing"] = normalize_pacing(cfg.get("pacing"))
+    config_out["rating"] = normalize_rating(cfg.get("rating"))
     config_out["loras"] = list(cfg.get("loras") or []) if isinstance(cfg.get("loras"), list) else []
     config_out["lora_mode"] = str(cfg.get("lora_mode") or "append").strip().lower()
     config_out["lettering"] = dict(cfg.get("lettering") or {}) if isinstance(cfg.get("lettering"), dict) else {}

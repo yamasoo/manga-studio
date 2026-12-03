@@ -95,3 +95,16 @@ def test_workspace_rating_and_prompts():
     assert "outfit_state" in prompts.STORYBOARD_RULES
     note = prompts._rating_note(SimpleNamespace(config={"rating": "nsfw"}))
     assert "nsfw" in note
+
+
+def test_workspace_overview_returns_saved_rating_and_pacing(tmp_path):
+    (tmp_path / "project.yaml").write_text("title: demo\nstyle: manga\n", encoding="utf-8")
+    (tmp_path / "bible" / "characters").mkdir(parents=True)
+    (tmp_path / "bible" / "locations").mkdir(parents=True)
+    proj = workspace.open_project(tmp_path)
+    workspace.set_pacing(proj, {"bleed_min": 35, "bleed_max": 55, "break_frame_min": 2, "break_frame_max": 4})
+    workspace.set_rating(proj, "nsfw")
+    reopened = workspace.open_project(tmp_path)
+    ov = workspace.overview(reopened)
+    assert ov["config"]["rating"] == "nsfw"
+    assert ov["config"]["pacing"] == {"bleed_min": 35, "bleed_max": 55, "break_frame_min": 2, "break_frame_max": 4}
