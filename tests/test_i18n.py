@@ -42,3 +42,12 @@ def test_locale_files_parity():
     ja_keys = {k for k in ja if not k.startswith("_")}
     assert en_keys == ja_keys
     assert len(en_keys) > 0
+
+
+def test_check_i18n_strict_passes():
+    import sys
+
+    sys.path.insert(0, str(ROOT / "tools"))
+    import check_i18n
+
+    assert check_i18n.main(["--strict"]) == 0
