@@ -12,10 +12,18 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageFilter
 
+from . import stylize
+
 PALETTES_FILE = Path(__file__).resolve().parent / "data" / "comic_palettes.json"
 
 FINISH_MODES = ("off", "screentone", "palette")
 TONE_STYLES = ("dots", "hatch", "crosshatch", "bayer", "flat")
+# 分區網點：人物／背景（第 1 階段）、背景遠近（第 2 階段，深度）、人物的皮膚／頭髮／衣服（第 3 階段）。
+# same＝沿用上面的主設定；custom＝這一區自己的樣式／大小／角度；lines＝不上網點，只留線稿與實黑；
+# solid＝整區塗墨（只留高光與線稿），例如黑髮
+REGION_NAMES = ("person", "background", "far", "skin", "hair", "clothes")
+REGION_TONES = ("same", "custom", "lines", "solid")
+PART_INDEX = {"skin": 1, "hair": 2, "clothes": 3}
 _HEX_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
 
 # 4x4 Bayer 矩陣，值域 0..15
@@ -82,7 +90,98 @@ def default_finish():
         "colors": ["#141414", "#555555", "#B8B8B8", "#FFFFFF"],
         "dither": 0.05,
         "blend": 1.0,
+        "regions": default_regions(),
+        "style": stylize.default_style(),
     }
+
+
+def default_regions():
+    """預設關閉；打開後背景網點換角度（避免和人物重疊處產生摩爾紋）並稍微淡一點。"""
+    def r(tone="same", style="dots", cell=4.5, angle=45.0, lighten=0.0):
+        return {"tone": tone, "tone_style": style, "tone_cell": cell, "tone_angle": angle, "lighten": lighten}
+    return {
+        "enabled": False,
+        "use_depth": False,
+        "depth_split": 0.35,
+        "use_parts": False,
+        "person": r(),
+        "background": r("custom", cell=4.0, angle=75.0, lighten=0.25),
+        "far": r("custom", cell=3.5, angle=75.0, lighten=0.55),
+        "skin": r(lighten=0.5),
+        "hair": r(),
+        "clothes": r(),
+    }
+
+
+def _normalize_region(raw, base, label):
+    if raw in (None, ""):
+        return dict(base)
+    if not isinstance(raw, dict):
+        raise ValueError("%s 要是物件" % label)
+    tone = str(raw.get("tone") or base["tone"]).strip().lower()
+    if tone not in REGION_TONES:
+        raise ValueError("%s.tone 只能是 %s（收到 %r）" % (label, "、".join(REGION_TONES), raw.get("tone")))
+    style = str(raw.get("tone_style") or base["tone_style"]).strip().lower()
+    if style not in TONE_STYLES:
+        raise ValueError("%s.tone_style 只能是 %s（收到 %r）" % (label, "、".join(TONE_STYLES), raw.get("tone_style")))
+    return {
+        "tone": tone,
+        "tone_style": style,
+        "tone_cell": _clamp_float(raw.get("tone_cell"), 2.0, 16.0, base["tone_cell"], label + ".tone_cell"),
+        "tone_angle": _clamp_float(raw.get("tone_angle"), 0.0, 90.0, base["tone_angle"], label + ".tone_angle"),
+        "lighten": _clamp_float(raw.get("lighten"), 0.0, 0.9, base["lighten"], label + ".lighten"),
+    }
+
+
+def normalize_regions(raw):
+    base = default_regions()
+    if not raw:
+        return base
+    if not isinstance(raw, dict):
+        raise ValueError("finish.regions 要是物件")
+    out = {
+        "enabled": bool(raw.get("enabled", False)),
+        "use_depth": bool(raw.get("use_depth", False)),
+        "depth_split": _clamp_float(raw.get("depth_split"), 0.05, 0.95, base["depth_split"], "finish.regions.depth_split"),
+        "use_parts": bool(raw.get("use_parts", False)),
+    }
+    for name in REGION_NAMES:
+        out[name] = _normalize_region(raw.get(name), base[name], "finish.regions." + name)
+    return out
+
+
+def _used_regions(reg):
+    names = ["person", "background"]
+    if reg.get("use_depth"):
+        names.append("far")
+    if reg.get("use_parts"):
+        names += ["skin", "hair", "clothes"]
+    return names
+
+
+def _trivial(region):
+    return region["tone"] == "same" and region["lighten"] <= 0
+
+
+def regions_active(spec):
+    """這組設定需不需要遮罩（網點模式、開了分區、而且用到的區不是全部「沿用、不淡化」）。"""
+    reg = spec.get("regions") or {}
+    if spec.get("mode") != "screentone" or not reg.get("enabled"):
+        return False
+    return any(not _trivial(reg[n]) for n in _used_regions(reg))
+
+
+def needed_masks(spec):
+    """組版要準備哪些遮罩：person 一定要；開了遠近要 depth；開了部位要 parts。"""
+    if not regions_active(spec):
+        return []
+    reg = spec["regions"]
+    out = ["person"]
+    if reg.get("use_depth"):
+        out.append("depth")
+    if reg.get("use_parts"):
+        out.append("parts")
+    return out
 
 
 def _clamp_float(val, lo, hi, fallback, label):
@@ -136,6 +235,8 @@ def normalize_finish(raw):
         "colors": colors or list(base["colors"]),
         "dither": _clamp_float(raw.get("dither"), 0.0, 0.25, base["dither"], "dither"),
         "blend": _clamp_float(raw.get("blend"), 0.0, 1.0, base["blend"], "blend"),
+        "regions": normalize_regions(raw.get("regions")),
+        "style": stylize.normalize_style(raw.get("style")),
     }
 
 
@@ -290,7 +391,9 @@ def _extract_lineart_mask(lum, strength=1.0, crisp=False):
     return diff.point(lut)
 
 
-def _apply_screentone(rgb_img, spec):
+def _apply_screentone(rgb_img, spec, lighten=0.0, lines_only=False, solid=False):
+    """lighten：把中間調往白推（0..0.9，網點變稀）；lines_only：不上網點，只留線稿與實黑；
+    solid：整區塗墨，只留高光（亮過白切的地方）。"""
     w, h = rgb_img.size
     lum = rgb_img.convert("L")
     sharpen = float(spec.get("sharpen", 0.0))
@@ -316,8 +419,14 @@ def _apply_screentone(rgb_img, spec):
         for i in range(256)
     ]
     t_img = lum.point(t_lut)
-
-    if style == "flat":
+    if lighten > 0.0:
+        k = float(lighten)
+        t_img = t_img.point(lambda v: int(round(v + (255 - v) * k)))
+    if solid:
+        mask = Image.new("L", (w, h), 0)                 # 全部當墨色；高光在下面留白
+    elif lines_only:
+        mask = Image.new("L", (w, h), 255)               # 全部當紙色；實黑與線稿在下面壓回
+    elif style == "flat":
         mask = t_img
     elif style == "crosshatch":
         # 交叉排線（借鏡 aibrushmanga）：亮灰單向排線、暗灰加上垂直 90° 第二層交叉排線
@@ -385,17 +494,88 @@ def _apply_palette(rgb_img, spec):
     return c_img.quantize(palette=pal_img, dither=Image.Dither.NONE).convert("RGB")
 
 
-def apply_finish(image, raw_spec):
-    """把限定色碼或漫畫網點套到單張圖上；``mode == 'off'`` 時原樣回傳。"""
+def _region_tone(rgb_img, spec, region):
+    sub = dict(spec)
+    if region["tone"] == "custom":
+        sub.update(tone_style=region["tone_style"], tone_cell=region["tone_cell"], tone_angle=region["tone_angle"])
+    return _apply_screentone(rgb_img, sub, lighten=region["lighten"],
+                             lines_only=region["tone"] == "lines", solid=region["tone"] == "solid")
+
+
+def _hard_mask(person, size, grow=True):
+    """遮罩 → 純黑白；grow 時往外擴 1–2 像素：輪廓線旁不會冒出背景網點的鋸齒。"""
+    m = person.convert("L")
+    if m.size != size:
+        m = m.resize(size, Image.BILINEAR)
+    m = m.point(lambda v: 255 if v >= 128 else 0)
+    if not grow:
+        return m
+    return m.filter(ImageFilter.MaxFilter(3 if max(size) < 1600 else 5))
+
+
+def _label_mask(parts, label, size):
+    p = parts.convert("L")
+    if p.size != size:
+        p = p.resize(size, Image.NEAREST)
+    return p.point(lambda v: 255 if v == label else 0)
+
+
+def apply_regions(rgb_img, spec, person, depth=None, parts=None):
+    """分區上網點：背景 →（遠景）→ 人物 →（皮膚／頭髮／衣服）依序疊上。同樣設定的區只算一次。"""
+    reg = spec["regions"]
+    size = rgb_img.size
+    cache = {}
+
+    def tone(name):
+        r = reg[name]
+        key = json.dumps(r, sort_keys=True)
+        if key not in cache:
+            cache[key] = _region_tone(rgb_img, spec, r)
+        return cache[key]
+
+    person_m = _hard_mask(person, size)
+    result = tone("background")
+    if reg.get("use_depth") and depth is not None:
+        d = depth.convert("L")
+        if d.size != size:
+            d = d.resize(size, Image.BILINEAR)
+        cut = int(round(float(reg["depth_split"]) * 255))
+        far = d.point(lambda v: 255 if v < cut else 0)
+        far = ImageChops.subtract(far, person_m)            # 人物永遠不算遠景
+        result = Image.composite(tone("far"), result, far)
+    result = Image.composite(tone("person"), result, person_m)
+    if reg.get("use_parts") and parts is not None:
+        inside = _hard_mask(person, size, grow=False)
+        for name, label in PART_INDEX.items():
+            lm = ImageChops.multiply(_label_mask(parts, label, size), inside)
+            if lm.getbbox():
+                result = Image.composite(tone(name), result, lm)
+    return result
+
+
+def apply_finish(image, raw_spec, person=None, depth=None, parts=None):
+    """把限定色碼或漫畫網點套到單張圖上；``mode == 'off'`` 時原樣回傳。
+
+    person／depth／parts：這張圖的遮罩（已經和 image 對齊；見 t2c/regions.py）。網點模式且開了分區時，
+    各區用 finish.regions 的設定；沒給人物遮罩就整張用主設定。"""
     spec = normalize_finish(raw_spec)
-    if spec["mode"] == "off":
-        return image
-    blend = float(spec["blend"])
-    if blend <= 0.0:
+    style = spec["style"]
+    toning = spec["mode"] != "off" and float(spec["blend"]) > 0.0
+    if not toning and not stylize.active(style):
         return image
     orig_mode = image.mode
-    rgb_img = image.convert("RGB")
-    result = _apply_screentone(rgb_img, spec) if spec["mode"] == "screentone" else _apply_palette(rgb_img, spec)
-    if blend < 1.0:
-        result = Image.blend(rgb_img, result, blend)
+    source = image.convert("RGB")
+    rgb_img = stylize.apply_filter(source, style)            # 畫風濾鏡（網點之前）
+    if not toning:
+        result = rgb_img
+    else:
+        blend = float(spec["blend"])
+        if spec["mode"] == "screentone" and person is not None and regions_active(spec):
+            result = apply_regions(rgb_img, spec, person, depth=depth, parts=parts)
+        else:
+            result = _apply_screentone(rgb_img, spec) if spec["mode"] == "screentone" else _apply_palette(rgb_img, spec)
+        if blend < 1.0:
+            result = Image.blend(rgb_img, result, blend)
+    result = stylize.apply_outline(result.convert("RGB"), source, style)   # 描邊（網點之後）
+    result = stylize.apply_paper(result, style)                            # 紙材（最後）
     return result.convert(orig_mode) if orig_mode in ("L", "RGBA") else result

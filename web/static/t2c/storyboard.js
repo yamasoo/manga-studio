@@ -282,14 +282,23 @@
       canvasEl = h("div", { class: "sb-canvas-wrap" });
       promptEl = h("div", { class: "sb-prompt" });
       const lists = h("div", { class: "stack" });
-      const list = (title, key, row, add) => h("section", { class: "stack t2c-tight" },
-        h("div", { class: "row" }, h("b", { class: "grow" }, title), h("button", { class: "btn btn-sm", type: "button", onclick: add }, "＋ 新增")),
-        (panel[key] || []).map((item, i) => h("div", { class: ["sb-item", st.item && st.item.key === key && st.item.index === i && "sb-sel"], onclick: (e) => { if (e.target === e.currentTarget) pickItem(key, i); } },
-          row(item, i),
-          h("div", { class: "row t2c-tight" },
-            i > 0 ? h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "往前", onclick: () => move(key, i, -1) }, "↑") : null,
-            h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => pickItem(key, i) }, "在圖上選取"),
-            h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => { panel[key].splice(i, 1); st.item = null; changed({ editor: true }); } }, "刪除")))));
+      const LIST_COLORS = { characters: "accent", bubbles: "info", objects: "ok", sfx: "warn" };
+      const list = (title, key, row, add) => {
+        const items = panel[key] || [];
+        return FE.section(title, {
+          color: LIST_COLORS[key] || "neutral",
+          id: "ms-sb-list-" + key,
+          collapsed: (key === "objects" || key === "sfx") && items.length === 0,
+          sub: String(items.length),
+          badge: h("button", { class: "btn btn-sm", type: "button", onclick: add }, "＋ 新增"),
+        },
+          items.map((item, i) => h("div", { class: ["sb-item", st.item && st.item.key === key && st.item.index === i && "sb-sel"], onclick: (e) => { if (e.target === e.currentTarget) pickItem(key, i); } },
+            row(item, i),
+            h("div", { class: "row t2c-tight" },
+              i > 0 ? h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "往前", onclick: () => move(key, i, -1) }, "↑") : null,
+              h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => pickItem(key, i) }, "在圖上選取"),
+              h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => { panel[key].splice(i, 1); st.item = null; changed({ editor: true }); } }, "刪除")))));
+      };
 
       lists.append(
         list("角色", "characters", (c) => {
@@ -422,8 +431,7 @@
           h("div", { class: "sb-span" }, field("畫面（英文，不寫角色外觀）", text(panel.scene, (v) => { panel.scene = v; }, { multi: true, rows: 3 })))),
         canvasEl,
         lists,
-        h("details", { class: "card card-flat", open: FE.store.get("sb.prompt", false), ontoggle: (e) => FE.store.set("sb.prompt", e.target.open) },
-          h("summary", {}, "送給 MOSS 的提示詞（依目前的編輯即時編譯）"), promptEl));
+        FE.section("送給 MOSS 的提示詞（依目前的編輯即時編譯）", { color: "neutral", id: "ms-sb-prompt", collapsed: true }, promptEl));
       drawCanvas();
       drawPrompt();
     }

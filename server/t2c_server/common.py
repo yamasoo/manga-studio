@@ -149,3 +149,59 @@ def body_project(body):
     if not isinstance(body, dict):
         raise ApiError(400, "請求內容要是 JSON 物件", "bad_request")
     return project(body.get("project"))
+
+
+def _find_model(spec_id, configured):
+    """設定裡的路徑有檔就用，否則到模型資料夾（含 models.extra_dirs）找推薦清單裡的那一個。"""
+    from studio import models_mgr
+    if configured is not None and Path(configured).is_file():
+        return Path(configured)
+    found = models_mgr.find_installed(spec_id, cs_common.cfg(), ROOT)
+    return Path(found) if found else None
+
+
+def install_region_generator():
+    """網點分區的遮罩產生器（人物／深度／皮膚頭髮衣服）：第一次需要時才載入模型；模型位置每次照目前設定找。"""
+    from t2c import regions
+    from t2c_extra import depth, face_detect, parts, segment
+
+    if not segment.available():
+        for kind in regions.KINDS:
+            regions.set_generator(None, segment.missing_hint(), kind=kind)
+        return
+
+    def person(image):
+        path = _find_model("anime_seg", segment.model_path(cs_common.cfg(), ROOT))
+        if not path:
+            raise segment.SegmentError("找不到人物遮罩模型（到「設定 → 模型」下載「動漫人物去背」）")
+        return segment.get(path).mask(image)
+
+    def depth_map(image):
+        path = _find_model("depth_anything_v2_small", None)
+        if not path:
+            raise depth.DepthError("找不到深度模型（到「設定 → 模型」下載「深度估計 Depth Anything V2 Small」）")
+        return depth.get(path).depth(image)
+
+    def body_parts(image, person_mask):
+        faces = []
+        try:                                               # 有臉框模型就用臉的位置，分得準很多；沒有也能跑
+            opts = face_detect.settings_of(cs_common.cfg(), ROOT)
+            if face_detect.available() and opts["model"].is_file():
+                key = str(opts["model"])
+                if _FACE.get("key") != key:
+                    _FACE["det"] = face_detect.FaceDetector(opts["model"], opts["threshold"], opts["iou"])
+                    _FACE["key"] = key
+                faces = [f["box"] for f in _FACE["det"].detect(image)]
+        except Exception:                                  # noqa: BLE001  臉框只是輔助
+            faces = []
+        return parts.split(image, person_mask, faces)
+
+    regions.set_generator(person, kind="person")
+    regions.set_generator(depth_map, kind="depth")
+    if parts.available():
+        regions.set_generator(body_parts, kind="parts")
+    else:
+        regions.set_generator(None, "皮膚／頭髮／衣服分區需要 opencv-python-headless", kind="parts")
+
+
+_FACE = {}

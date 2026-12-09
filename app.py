@@ -53,9 +53,13 @@ for _mod_name in ("frames_api", "translate_api", "create_api"):
         pass
 
 # 原版 text2comics 完整後端 Router（專案/畫風/網點/LoRA/視覺聖經/分鏡/出圖/嵌字/輸出/看圖校對）
-for _t2c_mod in ("project_api", "bible_api", "tasks", "letter_api"):
+for _t2c_mod in ("project_api", "bible_api", "tasks", "letter_api", "finish_lab_api"):
     _m = __import__("server.t2c_server." + _t2c_mod, fromlist=["router"])
     app.include_router(_m.router)
+
+# 網點分區（人物／背景）的遮罩產生器：沒裝 onnxruntime／numpy 時只會在組版警告裡說明
+from server.t2c_server import common as _t2c_common  # noqa: E402
+_t2c_common.install_region_generator()
 
 if (KIT / "css").is_dir():
     app.mount("/fekit/css", NoCacheStaticFiles(directory=KIT / "css"), name="fekit-css")

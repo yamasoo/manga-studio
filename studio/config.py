@@ -74,7 +74,7 @@ def default_config(example_path: Path = EXAMPLE_PATH) -> dict:
         "providers": [],
         "default_provider": "",
         "stage_providers": {},
-        "llama": {"server_bin": "", "model_path": "", "host": "127.0.0.1", "port": 8080, "args": "", "auto_start": True},
+        "llama": {"server_bin": "", "basalt_bin": "", "model_path": "", "host": "127.0.0.1", "port": 8080, "args": "", "auto_start": True},
         "comfy": {"url": "http://127.0.0.1:8188", "default_profile": "moss", "profiles": {}},
         "models": {"dir": "", "extra_dirs": []},
         "ocr": {"max_edge": 1600, "jpeg_quality": 88, "default_source_lang": "日文", "default_target_lang": "繁體中文（台灣用語）", "default_reading": "rtl"},

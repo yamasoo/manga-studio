@@ -34,13 +34,17 @@
         ),
       );
 
-      const groups = ["translate", "frames", "create"];
-      const sections = groups.map((mod) => {
+      const groups = [
+        ["translate", "accent"],
+        ["frames", "info"],
+        ["create", "ok"],
+      ];
+      const sections = groups.map(([mod, color]) => {
         const list = models.filter((m) => m.module === mod);
-        return h(
-          "div",
-          { style: "margin-bottom:24px" },
-          h("h2", { style: "font-size:1.1rem;margin:0 0 10px" }, MOD_LABELS[mod] || mod),
+        const installed = list.filter((m) => m.installed).length;
+        return FE.section(MOD_LABELS[mod] || mod, {
+          color, id: "ms-models-" + mod, sub: `${installed}/${list.length}`,
+        },
           h(
             "div",
             { class: "cs-grid" },

@@ -185,22 +185,110 @@
     };
     preset.addEventListener("change", apply);
 
-    return h("section", { class: "card stack" },
-      h("div", { class: "row" }, h("h2", { class: "card-title grow" }, "畫風"), preset),
+    return FE.section("畫風", { color: "accent", id: "ms-prj-style", badge: preset },
       h("p", {}, "畫風：", current, custom),
       note,
+      baseStylesRow(ctx, cfg.base_styles || []),
       h("p", { class: "muted t2c-small" }, "畫風改了要在分鏡／編劇本之前改；已畫好的圖不會重畫。"));
+  }
+
+  /* ──────────────── 基本畫風（GET /api/base-styles、POST /api/project/base-styles） ──────────────── */
+
+  // 短畫風詞（Danbooru 標籤）：出圖提示詞一律放最前面（Anima 在前綴標籤之前；MOSS 在整格描述第一句）。
+  // 同一組只能選一個，「畫面效果」可以疊加。清單和 Novel Studio 同一份。
+  let baseCache = null;
+  function loadBaseStyles(ctx) {
+    if (!baseCache) {
+      baseCache = T2C.get("/api/base-styles", {}, ctx).catch((error) => { baseCache = null; throw error; });
+    }
+    return baseCache;
+  }
+
+  function baseStylesRow(ctx, initial) {
+    let names = Array.isArray(initial) ? initial.slice() : [];
+    let catalog = null;
+    const chips = h("span", {});
+    const byName = () => {
+      const map = {};
+      ((catalog && catalog.groups) || []).forEach((g) => g.items.forEach((it) => { map[it.name] = it; }));
+      return map;
+    };
+    const renderChips = () => {
+      const map = byName();
+      chips.replaceChildren(...(names.length
+        ? names.map((n) => h("span", { class: "badge", title: (map[n] && map[n].tag) || n, style: { marginRight: "4px" } },
+          map[n] ? `${map[n].zh}（${map[n].tag}）` : n))
+        : [h("span", { class: "muted" }, "（沒有）")]));
+    };
+    loadBaseStyles(ctx).then((data) => { catalog = data; renderChips(); }).catch((error) => {
+      if (error.name !== "AbortError") renderChips();
+    });
+    renderChips();
+
+    const open = () => {
+      if (!catalog) return FE.toast("基本畫風清單還在載入", "warn");
+      let sel = names.slice();
+      const boxes = {};
+      const groupOf = {};
+      const body = catalog.groups.map((g) => h("div", { class: "stack", style: { gap: "4px", marginBottom: "10px" } },
+        h("b", {}, g.name + (g.multi ? "（可以複選）" : "（單選）")),
+        h("div", { class: "row t2c-tight", style: { flexWrap: "wrap", gap: "6px 14px" } },
+          g.items.map((it) => {
+            groupOf[it.name] = g;
+            const box = h("input", { type: "checkbox", checked: sel.includes(it.name) });
+            boxes[it.name] = box;
+            box.addEventListener("change", () => {
+              if (box.checked && !g.multi) {                   // 同組只留這一個
+                g.items.forEach((other) => {
+                  if (other.name !== it.name && boxes[other.name]) boxes[other.name].checked = false;
+                });
+                sel = sel.filter((n) => groupOf[n] !== g);
+              }
+              sel = box.checked ? sel.filter((n) => n !== it.name).concat([it.name]) : sel.filter((n) => n !== it.name);
+            });
+            return h("label", { class: "row t2c-tight", title: it.note || it.tag, style: { gap: "4px" } }, box,
+              h("span", {}, it.zh), h("span", { class: "muted t2c-small" }, it.tag));
+          }))));
+      FE.modal({
+        title: "基本畫風",
+        body: h("div", { class: "stack" }, h("p", { class: "muted t2c-small" }, "出圖時放在提示詞最前面；一個詞就能明顯改變畫風，建議合計不超過 3 個。"), h("p", { class: "muted t2c-small" }, "和畫風預設集、Anima 前綴標籤衝突時以基本畫風為準：例如選了色調，就拿掉 monochrome、black and white；選了上色方式，就拿掉 screentone。"), ...body),
+        foot: (done) => [
+          h("button", { class: "btn", type: "button", onclick: () => { Object.values(boxes).forEach((b) => { b.checked = false; }); sel = []; } }, "全部取消"),
+          h("span", { class: "grow" }),
+          h("button", { class: "btn", type: "button", onclick: () => done(false) }, "取消"),
+          h("button", {
+            class: "btn btn-primary", type: "button",
+            onclick: async () => {
+              try {
+                const reply = await T2C.post("/api/project/base-styles", { names: sel }, ctx);
+                names = reply.base_styles || [];
+                renderChips();
+                FE.toast("基本畫風已儲存；之後出的圖才會套用", "ok");
+                done(true);
+              } catch (error) { FE.fail(error); }
+            },
+          }, "儲存"),
+        ],
+      });
+    };
+
+    return h("div", { class: "row t2c-tight", style: { flexWrap: "wrap" } },
+      h("span", {}, "基本畫風："), chips,
+      h("button", { class: "btn", type: "button", onclick: open }, "選基本畫風"));
   }
 
   /* ──────────────── 總覽的組版後處理（網點／限定色碼表） ──────────────── */
 
-  function finishCard(ctx, data) {
+  // 組版後處理的設定表單（專案設定頁和「組版測試／單圖處理」頁共用）。
+  // 回傳 { el, value(), onchange }；value() 是送給後端的 finish 設定。
+  function finishForm(ctx, initial, opts) {
+    const onchange = (opts && opts.onchange) || null;
     const fin = Object.assign({
       mode: "off", preset: "", tone_style: "dots", tone_cell: 4.5, tone_angle: 45,
       black_cut: 0.18, white_cut: 0.86, contrast: 1.0, sharpen: 0.0, line_strength: 1.0, line_crisp: false,
       ink_color: "#141414", paper_color: "#FFFFFF",
       colors: ["#141414", "#555555", "#B8B8B8", "#FFFFFF"], dither: 0.05, blend: 1.0,
-    }, (data.config && data.config.finish) || {});
+    }, initial || {});
 
     let activePreset = fin.preset || "";
     const modeSel = h("select", { "aria-label": "組版後處理模式" },
@@ -241,12 +329,12 @@
     };
     const inkPair = makeColorPair(fin.ink_color || "#141414");
     const paperPair = makeColorPair(fin.paper_color || "#FFFFFF");
-    const colorsIn = h("input", { type: "text", class: "grow", value: (fin.colors || []).join(", "), spellcheck: "false", placeholder: "#141414, #555555, #B8B8B8, #FFFFFF" });
+    const colorsIn = h("input", { type: "text", class: "grow", value: Array.isArray(fin.colors) ? fin.colors.join(", ") : String(fin.colors || ""), spellcheck: "false", placeholder: "#141414, #555555, #B8B8B8, #FFFFFF" });
     const ditherIn = numInput(fin.dither, 0.01, 0, 0.25);
     const blendIn = numInput(fin.blend, 0.05, 0, 1);
     const descEl = h("p", { class: "muted t2c-small" }, "在組版縮放後、疊上對話框前套用；調整後無需重跑 ComfyUI，直接看頁面預覽或重新輸出頁面即可生效。");
     const swatches = h("div", { class: "row t2c-tight" });
-    const presetBar = h("div", { class: "row t2c-tight", style: { flexWrap: "wrap" } }, h("span", { class: "muted t2c-small" }, "載入色表預設中…"));
+    const presetBar = h("div", { class: "row t2c-tight t2c-presets", style: { flexWrap: "wrap" } }, h("span", { class: "muted t2c-small" }, "載入色表預設中…"));
 
     const swatchDots = (colors) => h("span", { style: { display: "inline-flex", gap: "2px", verticalAlign: "middle", marginRight: "4px" } },
       (colors || []).slice(0, 6).map((c) => h("span", {
@@ -279,6 +367,84 @@
         h("label", { class: "field" }, "墨色", h("div", { class: "row t2c-tight" }, inkPair.picker, inkPair.text)),
         h("label", { class: "field" }, "紙色", h("div", { class: "row t2c-tight" }, paperPair.picker, paperPair.text))));
 
+    // 分區網點：人物／背景（動漫人物去背）、背景分遠近（深度）、人物分皮膚／頭髮／衣服（顏色分群）
+    const regDefaults = {
+      person: { tone: "same", tone_style: "dots", tone_cell: 4.5, tone_angle: 45, lighten: 0 },
+      background: { tone: "custom", tone_style: "dots", tone_cell: 4.0, tone_angle: 75, lighten: 0.25 },
+      far: { tone: "custom", tone_style: "dots", tone_cell: 3.5, tone_angle: 75, lighten: 0.55 },
+      skin: { tone: "same", tone_style: "dots", tone_cell: 4.5, tone_angle: 45, lighten: 0.5 },
+      hair: { tone: "same", tone_style: "dots", tone_cell: 4.5, tone_angle: 45, lighten: 0 },
+      clothes: { tone: "same", tone_style: "dots", tone_cell: 4.5, tone_angle: 45, lighten: 0 },
+    };
+    const reg = fin.regions || {};
+    const regEnabled = h("input", { type: "checkbox", checked: Boolean(reg.enabled) });
+    const useDepth = h("input", { type: "checkbox", checked: Boolean(reg.use_depth) });
+    const depthSplit = numInput(reg.depth_split ?? 0.35, 0.05, 0.05, 0.95);
+    const useParts = h("input", { type: "checkbox", checked: Boolean(reg.use_parts) });
+    const regionRow = (key, label, toneAria, styleAria) => {
+      const r = Object.assign({}, regDefaults[key], reg[key] || {});
+      const toneSel = h("select", { "aria-label": toneAria },
+        h("option", { value: "same" }, "沿用上面的網點設定"),
+        h("option", { value: "custom" }, "這一區自己設定"),
+        h("option", { value: "lines" }, "不上網點（只留線稿與實黑）"),
+        h("option", { value: "solid" }, "整區塗墨（只留高光）"));
+      toneSel.value = r.tone;
+      const styleSel = toneStyleSel.cloneNode(true);
+      styleSel.setAttribute("aria-label", styleAria);
+      styleSel.value = r.tone_style;
+      const cell = numInput(r.tone_cell, 0.5, 2, 16);
+      const angle = numInput(r.tone_angle, 5, 0, 90);
+      const lighten = numInput(r.lighten, 0.05, 0, 0.9);
+      const customBits = h("span", { class: "row t2c-tight" },
+        h("label", { class: "field" }, "樣式", styleSel),
+        h("label", { class: "field" }, "網格（px）", cell),
+        h("label", { class: "field" }, "角度（°）", angle));
+      const lightenField = h("label", { class: "field", title: "0＝不變；越大中間調越亮、網點越稀（背景常用 0.2–0.4）" }, "淡化（0–0.9）", lighten);
+      const sync = () => {
+        customBits.hidden = toneSel.value !== "custom";
+        lightenField.hidden = toneSel.value === "lines" || toneSel.value === "solid";
+      };
+      toneSel.addEventListener("change", sync);
+      sync();
+      return {
+        el: h("div", { class: "row", style: { flexWrap: "wrap", alignItems: "flex-end" } },
+          h("strong", { style: { minWidth: "3rem" } }, label), h("label", { class: "field" }, "網點", toneSel), customBits, lightenField),
+        value: () => ({ tone: toneSel.value, tone_style: styleSel.value, tone_cell: Number(cell.value),
+          tone_angle: Number(angle.value), lighten: Number(lighten.value) }),
+      };
+    };
+    const rows = {
+      person: regionRow("person", "人物", "人物的網點", "人物的網點樣式"),
+      background: regionRow("background", "背景", "背景的網點", "背景的網點樣式"),
+      far: regionRow("far", "遠景", "遠景的網點", "遠景的網點樣式"),
+      skin: regionRow("skin", "皮膚", "皮膚的網點", "皮膚的網點樣式"),
+      hair: regionRow("hair", "頭髮", "頭髮的網點", "頭髮的網點樣式"),
+      clothes: regionRow("clothes", "衣服", "衣服的網點", "衣服的網點樣式"),
+    };
+    const depthBody = h("div", { class: "stack t2c-tight", style: { paddingLeft: "1.2rem" } },
+      h("label", { class: "field", title: "深度低於這個值（0＝最遠、1＝最近）的背景算遠景；人物永遠不算遠景" }, "遠景界線（0.05–0.95）", depthSplit),
+      rows.far.el);
+    const partsBody = h("div", { class: "stack t2c-tight", style: { paddingLeft: "1.2rem" } },
+      rows.skin.el, rows.hair.el, rows.clothes.el,
+      h("p", { class: "muted t2c-small" },
+        "依顏色分群，不是語意分割：同色的頭髮和衣服、膚色系的衣服可能分錯。有臉框偵測模型時會準很多。分錯可以到「組版測試／單圖處理」下載遮罩修正後傳回。"));
+    const regBody = h("div", { class: "stack t2c-tight" }, rows.person.el, rows.background.el,
+      h("label", { class: "check" }, useDepth, " 背景再分遠近（需要深度模型）"), depthBody,
+      h("label", { class: "check" }, useParts, " 人物再分皮膚／頭髮／衣服"), partsBody,
+      h("p", { class: "muted t2c-small" },
+        "需要在「設定 → 模型」下載「動漫人物去背」。每張生成圖第一次組版時算一次人物遮罩（CPU 約 1–3 秒），存在作品的 build/regions/，之後直接重用；遮罩不準可以用修圖軟體修那張 PNG。背景和人物的網點角度錯開（例如 45° 和 75°），重疊處比較不會出現摩爾紋。"));
+    const syncReg = () => {
+      regBody.hidden = !regEnabled.checked;
+      depthBody.hidden = !useDepth.checked;
+      partsBody.hidden = !useParts.checked;
+    };
+    [regEnabled, useDepth, useParts].forEach((box) => box.addEventListener("change", syncReg));
+    syncReg();
+    const regionBox = h("div", { class: "stack t2c-tight", style: { borderTop: "1px dashed var(--border)", paddingTop: "8px" } },
+      h("label", { class: "check" }, regEnabled, " 人物／背景分開上網點"),
+      regBody);
+    // 分區網點改放在自己的摺疊區（見下面的 folds）
+
     const palBox = h("div", { class: "row" },
       h("label", { class: "field grow" }, "色碼清單（逗號分隔 Hex）", colorsIn),
       h("label", { class: "field" }, "抖動（0–0.25）", ditherIn));
@@ -286,6 +452,96 @@
     const commonRow = h("div", { class: "row" },
       h("label", { class: "field" }, "套用強度（0–1）", blendIn),
       swatches);
+
+    // 畫風濾鏡（固定濾鏡，網點之前）＋描邊與紙材（網點之後）；模式「關閉」時也能單獨用
+    const st = Object.assign({ filter: "none", strength: 1, edge: 0.5, line_width: 1, keep_shading: 0, colors: 10, smooth: 2,
+      misregister: 3, cell: 6, threshold: 0.5, ink: "pink_blue", outline: false, paper: "none", paper_strength: 0.5 }, fin.style || {});
+    const filterSel = h("select", { "aria-label": "畫風濾鏡" },
+      h("option", { value: "none" }, "不用"),
+      h("option", { value: "lineart" }, "純線稿"),
+      h("option", { value: "cel" }, "賽璐璐平塗"),
+      h("option", { value: "pencil" }, "鉛筆素描"),
+      h("option", { value: "retro_print" }, "復古印刷（套色錯位）"),
+      h("option", { value: "watercolor" }, "水彩"),
+      h("option", { value: "ink_wash" }, "水墨"),
+      h("option", { value: "woodcut" }, "木刻版畫"),
+      h("option", { value: "riso" }, "孔版印刷（Riso 雙色）"),
+      h("option", { value: "pixel" }, "像素風"),
+      h("option", { value: "dither" }, "點陣（1-bit 黑白）"),
+      h("option", { value: "stipple" }, "點描"),
+      h("option", { value: "crosshatch" }, "排線"),
+      h("option", { value: "pop_art" }, "普普風（大圓點）"));
+    filterSel.value = st.filter;
+    const fStrength = numInput(st.strength, 0.05, 0, 1);
+    const fEdge = numInput(st.edge, 0.05, 0, 1);
+    const fWidth = numInput(st.line_width, 1, 1, 4);
+    const fKeep = numInput(st.keep_shading, 0.05, 0, 1);
+    const fColors = numInput(st.colors, 1, 3, 24);
+    const fSmooth = numInput(st.smooth, 1, 0, 6);
+    const fMis = numInput(st.misregister, 1, 0, 10);
+    const fCell = numInput(st.cell, 1, 2, 32);
+    const fThreshold = numInput(st.threshold, 0.05, 0, 1);
+    const inkSel = h("select", { "aria-label": "油墨" },
+      h("option", { value: "pink_blue" }, "螢光粉＋藍"),
+      h("option", { value: "red_teal" }, "紅＋青綠"),
+      h("option", { value: "orange_navy" }, "橘＋深藍"),
+      h("option", { value: "green_purple" }, "綠＋紫"),
+      h("option", { value: "yellow_black" }, "黃＋黑"));
+    inkSel.value = st.ink || "pink_blue";
+    const outlineBox = h("input", { type: "checkbox", checked: Boolean(st.outline) });
+    const paperSel = h("select", { "aria-label": "紙材" },
+      h("option", { value: "none" }, "不用"),
+      h("option", { value: "newsprint" }, "新聞紙"),
+      h("option", { value: "washi" }, "和紙"),
+      h("option", { value: "watercolor" }, "水彩紙"),
+      h("option", { value: "aged" }, "泛黃舊紙"),
+      h("option", { value: "canvas" }, "畫布"),
+      h("option", { value: "kraft" }, "牛皮紙"));
+    paperSel.value = st.paper;
+    const paperStrength = numInput(st.paper_strength, 0.05, 0, 1);
+    const fld = (label, input, title) => h("label", { class: "field", title: title || null }, label, input);
+    const keepField = fld("保留明暗（0–1）", fKeep, "0＝純黑白線稿；0.3–0.5 再把模式設成網點，就是「線稿＋淡網點」");
+    const colorsField = fld("顏色數（3–24）", fColors);
+    const smoothField = fld("平滑（0–6）", fSmooth, "越大色塊越乾淨，但細節越少");
+    const misField = fld("錯位（px）", fMis, "色版錯開的像素，0＝不錯位");
+    const cellField = fld("格子／點大小（2–32 px）", fCell, "像素格、點陣、點描的點、排線與刀痕的間距、普普圓點的大小");
+    const thresholdField = fld("黑的比例（0–1）", fThreshold, "越大黑的部分越多；依整張圖的明暗分布算，暗圖亮圖都適用");
+    const inkField = fld("油墨", inkSel, "第一色印彩色部分，第二色印暗部");
+    const edgeField = fld("線條靈敏度（0–1）", fEdge, "越大抓到越多細線");
+    const widthField = fld("線寬（1–4）", fWidth);
+    const lineFields = h("div", { class: "row" },
+      edgeField,
+      widthField,
+      fld("濾鏡強度（0–1）", fStrength, "濾鏡結果和原圖混合的比例"));
+    const filterExtra = h("div", { class: "row" }, keepField, colorsField, smoothField, misField, cellField, thresholdField, inkField);
+    const show = (node, on) => { node.style.display = on ? "" : "none"; };   // .field／.row 有 display，hidden 屬性壓不過
+    const syncFilter = () => {
+      const f = filterSel.value;
+      show(lineFields, f !== "none" || outlineBox.checked);
+      show(fStrength.closest("label"), f !== "none");
+      const noLines = ["pixel", "dither", "riso"].includes(f) && !outlineBox.checked;   // 這幾種不抓線
+      show(edgeField, !noLines);
+      show(widthField, !noLines);
+      const uses = {
+        keep: ["lineart"], colors: ["cel", "watercolor", "ink_wash", "pixel", "pop_art"],
+        smooth: ["cel", "watercolor", "ink_wash", "woodcut", "pop_art"], mis: ["retro_print", "riso"],
+        cell: ["woodcut", "riso", "pixel", "dither", "stipple", "crosshatch", "pop_art"], threshold: ["woodcut"], ink: ["riso"],
+      };
+      const pairs = [[keepField, "keep"], [colorsField, "colors"], [smoothField, "smooth"], [misField, "mis"],
+        [cellField, "cell"], [thresholdField, "threshold"], [inkField, "ink"]];
+      pairs.forEach(([node, key]) => show(node, uses[key].includes(f)));
+      show(filterExtra, pairs.some(([, key]) => uses[key].includes(f)));
+      show(paperStrength.closest("label"), paperSel.value !== "none");
+    };
+    [filterSel, outlineBox, paperSel].forEach((x) => x.addEventListener("change", syncFilter));
+    const styleBox = h("div", { class: "stack t2c-tight", style: { borderTop: "1px dashed var(--line)", paddingTop: "8px" } },
+      h("div", { class: "row" }, fld("畫風濾鏡", filterSel), h("label", { class: "check" }, outlineBox, " 最後再描一次墨線")),
+      lineFields,
+      filterExtra,
+      h("div", { class: "row" }, fld("紙材", paperSel), fld("紙材強度（0–1）", paperStrength)),
+      h("p", { class: "muted t2c-small" },
+        "順序：畫風濾鏡 → 網點／色表 → 描邊 → 紙材。模式設成「關閉」時只套濾鏡與紙材；純線稿保留一點明暗再開網點，就是傳統的線稿＋網點。"));
+    syncFilter();
 
     let palettes = {};
     const drawPresetBar = () => {
@@ -311,20 +567,28 @@
             lineCrispBox.checked = Boolean(p.line_crisp);
             inkPair.set(p.ink_color || "#141414");
             paperPair.set(p.paper_color || "#FFFFFF");
-            colorsIn.value = (p.colors || []).join(", ");
+            colorsIn.value = Array.isArray(p.colors) ? p.colors.join(", ") : String(p.colors || "");
             ditherIn.value = String(p.dither ?? 0.05);
             blendIn.value = String(p.blend ?? 1.0);
             if (p.description) descEl.textContent = p.description;
             syncVisibility();
+            if (onchange) onchange();
           },
         }, swatchDots(p.colors || [p.ink_color, p.paper_color].filter(Boolean)), p.name || id);
       }));
     };
 
+    let folds = null;                 // 二層摺疊區（下面建好後才有）
     const syncVisibility = () => {
       const m = modeSel.value;
-      toneBox.hidden = m !== "screentone";
-      palBox.hidden = m !== "palette";
+      if (folds) {
+        folds.tone.hidden = m !== "screentone";
+        folds.regions.hidden = m !== "screentone";
+        folds.palette.hidden = m !== "palette";
+        refreshNotes();
+      }
+      toneBox.hidden = false;
+      palBox.hidden = false;
       commonRow.hidden = m === "off";
       renderSwatches();
       drawPresetBar();
@@ -340,28 +604,97 @@
       presetBar.replaceChildren(h("span", { class: "muted t2c-small" }, "讀不到預設清單"));
     });
 
+    const value = () => ({
+      mode: modeSel.value,
+      preset: activePreset || "",
+      tone_style: toneStyleSel.value,
+      tone_cell: Number(cellIn.value),
+      tone_angle: Number(angleIn.value),
+      black_cut: Number(blackIn.value),
+      white_cut: Number(whiteIn.value),
+      contrast: Number(contrastIn.value),
+      sharpen: Number(sharpenIn.value),
+      line_strength: Number(lineStrengthIn.value),
+      line_crisp: Boolean(lineCrispBox.checked),
+      ink_color: inkPair.text.value.trim(),
+      paper_color: paperPair.text.value.trim(),
+      colors: colorsIn.value,
+      dither: Number(ditherIn.value),
+      blend: Number(blendIn.value),
+      regions: Object.assign({
+        enabled: Boolean(regEnabled.checked),
+        use_depth: Boolean(useDepth.checked),
+        depth_split: Number(depthSplit.value),
+        use_parts: Boolean(useParts.checked),
+      }, Object.fromEntries(Object.entries(rows).map(([k, row]) => [k, row.value()]))),
+      style: {
+        filter: filterSel.value, strength: Number(fStrength.value), edge: Number(fEdge.value),
+        line_width: Number(fWidth.value), keep_shading: Number(fKeep.value), colors: Number(fColors.value),
+        smooth: Number(fSmooth.value), misregister: Number(fMis.value), outline: Boolean(outlineBox.checked),
+        cell: Number(fCell.value), threshold: Number(fThreshold.value), ink: inkSel.value,
+        paper: paperSel.value, paper_strength: Number(paperStrength.value),
+      },
+    });
+
+    // 二層摺疊：設定項目很多，分成幾個可收合的小區；開合狀態記在瀏覽器裡
+    const fold = (key, title, body, openByDefault) => {
+      const stored = FE.store.get("finish.fold." + key, null);
+      const det = h("details", { class: "t2c-fold", open: stored === null ? Boolean(openByDefault) : Boolean(stored) },
+        h("summary", {}, h("span", { class: "t2c-fold-title" }, title), h("span", { class: "t2c-fold-note" })),
+        h("div", { class: "t2c-fold-body" }, body));
+      det.addEventListener("toggle", () => FE.store.set("finish.fold." + key, det.open));
+      return det;
+    };
+    const presetFold = fold("presets", "色表預設", presetBar, false);
+    const styleFold = fold("style", "畫風濾鏡與紙材", styleBox, filterSel.value !== "none" || paperSel.value !== "none" || outlineBox.checked);
+    const toneFold = fold("tone", "網點設定", toneBox, true);
+    const regionFold = fold("regions", "分區網點（人物／背景／遠近／皮膚頭髮衣服）", regionBox, regEnabled.checked);
+    const palFold = fold("palette", "色碼表", palBox, true);
+    styleBox.style.borderTop = "0";
+    styleBox.style.paddingTop = "0";
+    regionBox.style.borderTop = "0";
+    regionBox.style.paddingTop = "0";
+    // 收起來時，在標題旁邊顯示目前的重點設定
+    const setNote = (det, text) => { det.querySelector(".t2c-fold-note").textContent = text || ""; };
+    const refreshNotes = () => {
+      setNote(presetFold, activePreset && palettes[activePreset] ? palettes[activePreset].name : "");
+      const fl = filterSel.options[filterSel.selectedIndex];
+      const pp = paperSel.options[paperSel.selectedIndex];
+      setNote(styleFold, [filterSel.value !== "none" ? fl.textContent : "", outlineBox.checked ? "描線" : "",
+        paperSel.value !== "none" ? pp.textContent : ""].filter(Boolean).join("・"));
+      setNote(toneFold, toneStyleSel.options[toneStyleSel.selectedIndex].textContent + " " + cellIn.value + " px");
+      setNote(regionFold, regEnabled.checked ? "開" : "關");
+      setNote(palFold, (colorsIn.value.match(/#[0-9a-f]{3,8}/gi) || []).length + " 色");
+    };
+    const el = h("div", { class: "stack" },
+      h("div", { class: "row" }, h("label", { class: "field" }, "模式", modeSel)),
+      presetFold,
+      styleFold,
+      toneFold,
+      regionFold,
+      palFold,
+      commonRow,
+      descEl);
+    folds = { tone: toneFold, regions: regionFold, palette: palFold };
+    syncVisibility();
+    el.addEventListener("change", refreshNotes);
+    el.addEventListener("input", refreshNotes);
+    refreshNotes();
+    if (onchange) {
+      el.addEventListener("change", () => onchange());
+      el.addEventListener("input", (ev) => { if (ev.target && ev.target.type !== "text") onchange(); });
+    }
+    return { el, value };
+  }
+  T2C.finishForm = finishForm;
+
+  function finishCard(ctx, data) {
+    const form = finishForm(ctx, (data.config && data.config.finish) || {});
     const saveBtn = h("button", { class: "btn btn-primary btn-sm", type: "button" }, "儲存組版後處理");
     saveBtn.addEventListener("click", async () => {
       saveBtn.disabled = true;
       try {
-        const payload = {
-          mode: modeSel.value,
-          preset: activePreset || "",
-          tone_style: toneStyleSel.value,
-          tone_cell: Number(cellIn.value),
-          tone_angle: Number(angleIn.value),
-          black_cut: Number(blackIn.value),
-          white_cut: Number(whiteIn.value),
-          contrast: Number(contrastIn.value),
-          sharpen: Number(sharpenIn.value),
-          line_strength: Number(lineStrengthIn.value),
-          line_crisp: Boolean(lineCrispBox.checked),
-          ink_color: inkPair.text.value.trim(),
-          paper_color: paperPair.text.value.trim(),
-          colors: colorsIn.value,
-          dither: Number(ditherIn.value),
-          blend: Number(blendIn.value),
-        };
+        const payload = form.value();
         await T2C.post("/api/project/finish", { finish: payload }, ctx);
         FE.toast(payload.mode === "off" ? "已關閉組版後處理" : "已儲存組版後處理設定", "ok");
       } catch (err) {
@@ -370,20 +703,13 @@
         saveBtn.disabled = false;
       }
     });
-
-    syncVisibility();
-    return h("section", { class: "card stack" },
-      h("div", { class: "row" },
-        h("h2", { class: "card-title grow" }, "組版後處理（網點／限定色碼表）"),
+    const finMode = ((data.config || {}).finish || {}).mode || "off";
+    return FE.section("組版後處理（網點／限定色碼表）", {
+      color: "ok", id: "ms-prj-finish", collapsed: finMode === "off", sub: finMode === "off" ? "" : finMode,
+      badge: h("div", { class: "row" },
+        h("a", { class: "btn btn-sm", href: "#/finish-lab" }, "到單圖測試調整"),
         saveBtn),
-      h("div", { class: "row" }, h("label", { class: "field" }, "模式", modeSel)),
-      h("div", { class: "stack t2c-tight" },
-        h("span", { class: "muted t2c-small" }, "快速套用主流漫畫／藝術色表預設："),
-        presetBar),
-      toneBox,
-      palBox,
-      commonRow,
-      descEl);
+    }, form.el);
   }
 
   /* ──────────────── 專案專屬 LoRA（疊加／取代 ComfyUI profile） ──────────────── */
@@ -436,10 +762,10 @@
       } catch (err) { FE.fail(err); } finally { saveBtn.disabled = false; }
     });
 
-    return h("section", { class: "card stack" },
-      h("div", { class: "row" },
-        h("h2", { class: "card-title grow" }, "專案專屬 LoRA"),
-        saveBtn),
+    return FE.section("專案專屬 LoRA", {
+      color: "warn", id: "ms-prj-loras", collapsed: !rows.length, sub: rows.length ? String(rows.length) : "",
+      badge: saveBtn,
+    },
       h("div", { class: "row" }, h("label", { class: "field" }, "套用模式", modeSel)),
       tableHost,
       h("div", { class: "row t2c-tight" },
@@ -758,8 +1084,9 @@
           }
         },
       }, "儲存範圍");
-      return h("section", { class: "card stack" },
-        h("div", { class: "row" }, h("h2", { class: "card-title grow" }, "分鏡節奏與作品分級"), saveBtn),
+      return FE.section("分鏡節奏與作品分級", {
+        color: "info", id: "ms-prj-pacing", collapsed: true, badge: saveBtn,
+      },
         h("p", { class: "muted" }, "控制 AI 改編規劃的出血／破格目標範圍（上下限皆填 0 即停用），並設定劇本／分鏡與生圖的尺度分級。"),
         h("div", { class: "row" }, h("span", {}, "作品內容分級："), ratingSel),
         h("div", { class: "row" }, h("span", {}, "額外著裝狀態 JSON："), statesFileIn, pickStatesBtn),

@@ -97,9 +97,14 @@ def _subject_line(item):
     return "%s: %s." % (where, _clean(item.get("text")))
 
 
-def anima(caption, subjects, tags=ANIMA_TAGS):
-    """Anima 的正向提示詞。caption：compile 的整格描述（summary.caption）；subjects：compile_panel 的 subjects。"""
-    head = [t.strip() for t in str(tags or "").replace("\n", ",").split(",") if t.strip()]
+def anima(caption, subjects, tags=ANIMA_TAGS, base="", base_names=None):
+    """Anima 的正向提示詞。caption：compile 的整格描述（summary.caption）；subjects：compile_panel 的 subjects。
+    base：作品的基本畫風標籤（project.yaml 的 base_styles），放在最前面、前綴標籤之前；
+    base_names：選到的基本畫風名稱，前綴標籤裡和它衝突的會拿掉（以基本畫風為優先）。"""
+    from . import base_styles
+    prefix = [t.strip() for t in str(tags or "").replace("\n", ",").split(",") if t.strip()]
+    prefix = base_styles.drop_conflicts(prefix, base_names or [])
+    head = [t.strip() for t in str(base or "").split(",") if t.strip()] + prefix
     head = [t.rstrip(".") for t in head] + count_tags(subjects)
     lines = [", ".join(head) + ".", " ".join(str(caption or "").split())]
     lines += [_subject_line(item) for item in subjects]

@@ -79,6 +79,7 @@
   },
   "llama": {
     "server_bin": "",
+    "basalt_bin": "",
     "model_path": "",
     "host": "127.0.0.1",
     "port": 8080,

@@ -183,7 +183,7 @@
         h("h2", { class: "t2c-h2" }, doc.title ? `《${doc.title}》` : "切對話"),
         h("span", { class: "muted t2c-small grow" }, `${scenes.length} 場　${data.path}`),
         genBtn),
-      data.fidelity ? h("details", { class: "card card-flat" }, h("summary", {}, "忠實度報告"), FE.md.render(data.fidelity)) : null,
+      data.fidelity ? FE.section("忠實度報告", { color: "info", id: "ms-ch-ann-fidelity", collapsed: true }, FE.md.render(data.fidelity)) : null,
       scenes.map(sceneBlock),
       h("div", { class: "row" }, h("a", { class: "btn btn-primary", href: FE.hash("chapter", n, { tab: "plan" }) }, "下一步：改編規劃 →"))));
   };
@@ -211,9 +211,13 @@
     const plan = data.plan;
     const names = Object.fromEntries((overview.bible.characters || []).map((c) => [c.id, c.name]));
     const charName = (id) => names[id] || id;
-    const pageCards = plan.pages.map((p) => h("section", { class: "card card-flat stack t2c-tight" },
-      h("div", { class: "row" }, h("b", {}, `第 ${p.page} 頁`), T2C.chip(`模板 ${p.template}${data.templates[p.template] ? "：" + data.templates[p.template].name : ""}`),
-        h("span", { class: "grow" }, p.purpose || ""), p.hook ? h("span", { class: "muted" }, `翻頁點：${p.hook}`) : null),
+    const pageCards = plan.pages.map((p, idx) => FE.section(`第 ${p.page} 頁`, {
+      color: "accent", collapsed: idx > 2,
+      sub: p.purpose || "",
+      badge: h("span", { class: "row t2c-tight" },
+        T2C.chip(`模板 ${p.template}${data.templates[p.template] ? "：" + data.templates[p.template].name : ""}`),
+        p.hook ? h("span", { class: "muted t2c-small" }, `翻頁點：${p.hook}`) : null),
+    },
       h("table", { class: "table" },
         h("thead", {}, h("tr", {}, ["格", "節拍", "角色", "地點", "原著依據"].map((t) => h("th", {}, t)))),
         h("tbody", {}, (p.panels || []).map((k) => h("tr", {},
@@ -239,11 +243,11 @@
         ? h("div", { class: "alert alert-warn" }, `聖經沒有卡片的人物：${plan.unlisted_characters.join("、")}。他們只能當旁白或刪掉；要入鏡請先到 `, h("a", { href: "#/bible" }, "視覺聖經"), " 新增卡片。")
         : null,
       pageCards,
-      plan.omitted && plan.omitted.length ? h("details", { class: "card card-flat" }, h("summary", {}, `刪減的原著內容（${plan.omitted.length}）`),
+      plan.omitted && plan.omitted.length ? FE.section(`刪減的原著內容（${plan.omitted.length}）`, { color: "warn", id: "ms-ch-plan-omitted", collapsed: true },
         h("ul", {}, plan.omitted.map((x) => h("li", {}, x)))) : null,
-      h("details", { class: "card card-flat" }, h("summary", {}, "直接編輯 JSON（進階）"),
+      FE.section("直接編輯 JSON（進階）", { color: "neutral", id: "ms-ch-plan-json", collapsed: true },
         h("div", { class: "stack" }, raw, h("div", { class: "row" }, h("button", { class: "btn btn-primary", type: "button", onclick: saveRaw }, "存檔（先過檢查）")))),
-      h("details", { class: "card card-flat" }, h("summary", {}, "重新產生"), genRow)));
+      FE.section("重新產生", { color: "warn", id: "ms-ch-plan-regen", collapsed: true }, genRow)));
   };
 
   /* ──────────────── 劇本 ──────────────── */
@@ -290,7 +294,7 @@
         h("a", { class: "btn btn-primary", href: FE.hash("chapter", n, { tab: "storyboard" }) }, "下一步：分鏡 →")),
       T2C.issues(data.issues, { title: "劇本檢查" }),
       holder,
-      data.fidelity ? h("details", { class: "card card-flat" }, h("summary", {}, "忠實度報告（台詞和原著的對照）"), FE.md.render(data.fidelity)) : null,
-      h("details", { class: "card card-flat" }, h("summary", {}, "重新產生"), genRow)));
+      data.fidelity ? FE.section("忠實度報告（台詞和原著的對照）", { color: "info", id: "ms-ch-script-fidelity", collapsed: true }, FE.md.render(data.fidelity)) : null,
+      FE.section("重新產生", { color: "warn", id: "ms-ch-script-regen", collapsed: true }, genRow)));
   };
 })();

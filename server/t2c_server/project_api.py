@@ -11,7 +11,7 @@ from PIL import Image
 
 from fekit import ApiError
 
-from t2c import comfy, compile as t2c_compile, compose, export, finish, gpu, importer, layout, llm, render, stale, styles, vision, workspace
+from t2c import base_styles, comfy, compile as t2c_compile, compose, export, finish, gpu, importer, layout, llm, render, stale, styles, vision, workspace
 
 from .common import SAMPLE, body_project, chapter, config, guard, project_profile
 from .common import project as open_project
@@ -71,6 +71,23 @@ def project_style(body: dict = Body(...)):
         return {"path": result["path"], "preset": resolved["preset"], "dropped": result["dropped"],
                 "resolved": {"name": resolved["name"], "style": resolved["style"], "meta": resolved["meta"]},
                 "overview": workspace.overview(proj)}
+
+
+@router.get("/api/base-styles")
+def base_style_catalog():
+    """基本畫風清單（分組；和 Novel Studio 同一份）。"""
+    return base_styles.catalog()
+
+
+@router.post("/api/project/base-styles")
+def project_base_styles(body: dict = Body(...)):
+    """設定這部作品的基本畫風（project.yaml 的 base_styles）。"""
+    proj = body_project(body)
+    with guard("style_failed"):
+        result = workspace.set_base_styles(proj, body.get("names") or [])
+    proj = _open(str(proj.root))
+    with guard():
+        return {"path": result["path"], "base_styles": result["base_styles"], "overview": workspace.overview(proj)}
 
 
 @router.get("/api/finish/palettes")

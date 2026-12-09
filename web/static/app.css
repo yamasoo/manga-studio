@@ -1,4 +1,8 @@
 /* Comic Studio 統一介面樣式（建構於 fekit tokens 之上） */
+
+/* .row／.stack／.field 都有 display，會壓過瀏覽器內建的 [hidden]；統一讓 hidden 屬性生效 */
+[hidden] { display: none !important; }
+
 .cs-page {
   max-width: 1180px;
   margin: 0 auto;
@@ -409,3 +413,187 @@
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 0.85rem;
 }
+
+/* ── 組版測試／單圖處理（#/finish-lab） ───────────────────────────────────── */
+/* 版面依「主畫面實際可用寬度」切換（左邊選單、右邊任務欄都會吃掉寬度），所以用 container query */
+.fl-page { container-type: inline-size; padding: 4px 0 24px; }
+.fl-top { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 10px 16px; margin-bottom: 12px; }
+.fl-title h1 { margin: 0; font-size: 1.3rem; }
+.fl-title .cs-sub { max-width: 46rem; }
+.fl-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.fl-actions .check { margin-right: 6px; font-size: var(--fs-sm); color: var(--fg-muted); }
+
+.fl-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  grid-template-areas: "strip panel" "main panel";
+  grid-template-rows: auto 1fr;
+  gap: 12px 14px;
+  align-items: start;
+}
+.fl-side { grid-area: strip; }
+.fl-main { grid-area: main; }
+.fl-panel { grid-area: panel; }
+.fl-side, .fl-panel, .fl-main {
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  min-width: 0;
+}
+.fl-panel { position: sticky; top: 8px; max-height: calc(100vh - 120px); overflow-y: auto; padding: 2px 0; }
+.fl-main { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
+
+/* 測試圖：橫向一排（上傳格＋縮圖） */
+.fl-side { display: flex; gap: 8px; padding: 8px; overflow-x: auto; }
+.fl-drop {
+  flex: 0 0 96px; height: 96px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  padding: 6px; border: 1.5px dashed var(--line-strong); border-radius: var(--radius);
+  background: var(--bg-sunken); color: var(--fg-faint); font: inherit; font-size: var(--fs-xs); text-align: center; cursor: pointer;
+}
+.fl-drop strong { color: var(--accent); font-size: var(--fs-sm); }
+.fl-drop:hover, .fl-drop.over { border-color: var(--accent); background: var(--accent-soft); }
+.fl-thumbs { display: flex; gap: 8px; }
+.fl-thumbs > .fl-note { align-self: center; max-width: 22rem; }
+.fl-thumb {
+  position: relative; flex: 0 0 74px; height: 96px; border-radius: var(--radius); overflow: hidden; cursor: pointer;
+  border: 2px solid transparent; background: var(--bg-sunken);
+}
+.fl-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.fl-thumb.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.fl-thumb:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.fl-thumb-name {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 8px 4px 2px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, .75)); color: #fff; font-size: 10px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.fl-thumb-del {
+  position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; border-radius: 50%; border: 0; padding: 0;
+  background: rgba(0, 0, 0, .65); color: #fff; font-size: 11px; line-height: 20px; cursor: pointer; opacity: 0;
+}
+.fl-thumb:hover .fl-thumb-del, .fl-thumb-del:focus-visible { opacity: 1; }
+
+/* 檢視切換與預覽 */
+.fl-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.fl-bar-opts { display: flex; gap: 14px; }
+.fl-bar-opts .check { font-size: var(--fs-sm); color: var(--fg-muted); }
+.fl-bar-sub { min-height: 1.3em; justify-content: flex-start; gap: 12px; }
+.fl-seg { display: inline-flex; flex-wrap: wrap; padding: 3px; gap: 2px; border-radius: var(--radius); background: var(--bg-sunken); }
+.fl-seg-btn {
+  border: 0; background: transparent; color: var(--fg-muted); font: inherit; font-size: var(--fs-sm);
+  padding: 3px 11px; border-radius: calc(var(--radius) - 2px); cursor: pointer; white-space: nowrap;
+}
+.fl-seg-btn:hover { color: var(--fg); }
+.fl-seg-btn.active { background: var(--bg-elev); color: var(--fg); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, .12); }
+.fl-status { font-size: var(--fs-xs); color: var(--fg-faint); font-variant-numeric: tabular-nums; }
+.fl-dirty { font-size: var(--fs-xs); color: #b45309; }
+.fl-warns { display: flex; flex-direction: column; gap: 4px; }
+.fl-warns:empty { display: none; }
+.fl-warn, .fl-error { font-size: var(--fs-xs); padding: 4px 8px; border-radius: var(--radius-sm); }
+.fl-warn { color: #92400e; background: rgba(245, 158, 11, .14); }
+.fl-error { color: #a02a2a; background: rgba(220, 38, 38, .12); }
+.fl-stage {
+  display: flex; gap: 10px; align-items: stretch; justify-content: center;
+  height: calc(100vh - 470px); min-height: 360px; overflow: auto; padding: 10px;
+  border-radius: var(--radius);
+  background-color: var(--bg-sunken);
+  background-image: linear-gradient(45deg, rgba(127, 127, 127, .08) 25%, transparent 25%, transparent 75%, rgba(127, 127, 127, .08) 75%),
+                    linear-gradient(45deg, rgba(127, 127, 127, .08) 25%, transparent 25%, transparent 75%, rgba(127, 127, 127, .08) 75%);
+  background-size: 16px 16px; background-position: 0 0, 8px 8px;
+  transition: opacity .15s;
+}
+.fl-stage.busy { opacity: .55; }
+.fl-fig { margin: 0; flex: 1 1 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
+.fl-fig img { display: block; max-width: 100%; max-height: calc(100% - 1.4em); width: auto; height: auto; object-fit: contain; box-shadow: 0 1px 6px rgba(0, 0, 0, .2); }
+.fl-fig figcaption { font-size: var(--fs-xs); color: var(--fg-faint); }
+.fl-stage.actual { justify-content: flex-start; align-items: flex-start; }
+.fl-stage.actual .fl-fig { flex: 0 0 auto; justify-content: flex-start; }
+.fl-stage.actual .fl-fig img { max-width: none; max-height: none; image-rendering: pixelated; }
+.fl-empty { align-self: center; color: var(--fg-faint); }
+
+/* 右欄：可收合的設定區 */
+.fl-sec { border-bottom: 1px solid var(--line); }
+.fl-sec:last-child { border-bottom: 0; }
+.fl-sec > summary {
+  list-style: none; cursor: pointer; padding: 10px 14px; font-weight: 600; font-size: var(--fs-sm);
+  display: flex; align-items: center; justify-content: space-between; user-select: none;
+}
+.fl-sec > summary::-webkit-details-marker { display: none; }
+.fl-sec > summary::after { content: "▸"; color: var(--fg-faint); transition: transform .15s; }
+.fl-sec[open] > summary::after { transform: rotate(90deg); }
+.fl-sec > summary:hover { background: var(--bg-sunken); }
+.fl-sec-body { padding: 2px 14px 14px; }
+.fl-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 8px; }
+.fl-panel .field { font-size: var(--fs-xs); color: var(--fg-muted); margin-bottom: 8px; gap: 2px; }
+.fl-panel input[type="number"], .fl-panel input[type="text"], .fl-panel select { width: 100%; min-width: 0; font-size: var(--fs-sm); }
+.fl-panel .row { gap: 6px 8px; }
+.fl-panel .stack { gap: 8px; }
+.fl-form .btn.btn-sm { font-size: .76rem; padding: .1rem .5rem; min-height: 1.6rem; }
+.fl-form .t2c-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+.fl-form .t2c-presets > .btn { justify-content: flex-start; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.fl-tight { gap: 6px; }
+.fl-note { margin: 0; font-size: var(--fs-xs); color: var(--fg-faint); line-height: 1.55; }
+
+@container (max-width: 820px) {
+  .fl-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "strip" "main" "panel"; }
+  .fl-panel { position: static; max-height: none; }
+  .fl-stage { height: 65vh; }
+}
+
+/* 拖拉對比（覆蓋全畫面的對話框） */
+.fl-cmp-overlay {
+  position: fixed; inset: 0; z-index: 1000; background: rgba(10, 12, 16, .82);
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+}
+.fl-cmp-wrap { display: flex; flex-direction: column; gap: 8px; max-width: 100%; max-height: 100%; }
+.fl-cmp-head { display: flex; align-items: center; gap: 12px; color: #eee; font-size: var(--fs-sm); }
+.fl-cmp-meta { color: #aab; font-size: var(--fs-xs); }
+.fl-cmp {
+  position: relative; width: min(calc(100vw - 32px), calc((100vh - 150px) * var(--ar, 1))); margin: 0 auto;
+  overflow: hidden; border-radius: var(--radius); background: #000; cursor: ew-resize; touch-action: none; user-select: none;
+}
+.fl-cmp img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.fl-cmp .fl-cmp-before { clip-path: inset(0 calc(100% - var(--x)) 0 0); }
+.fl-cmp-bar { position: absolute; top: 0; bottom: 0; left: var(--x); width: 2px; margin-left: -1px; background: #fff; pointer-events: none; box-shadow: 0 0 4px rgba(0, 0, 0, .6); }
+.fl-cmp-knob {
+  position: absolute; top: 50%; left: var(--x); width: 38px; height: 38px; margin: -19px 0 0 -19px; border-radius: 50%;
+  background: #fff; color: #222; display: grid; place-items: center; font-weight: 700; pointer-events: none; box-shadow: 0 1px 6px rgba(0, 0, 0, .5);
+}
+.fl-cmp-tag { position: absolute; top: 10px; padding: 2px 10px; background: rgba(0, 0, 0, .7); color: #fff; font-size: var(--fs-xs); font-weight: 600; border-radius: var(--radius-sm); pointer-events: none; }
+.fl-cmp-tag.l { left: 10px; }
+.fl-cmp-tag.r { right: 10px; }
+.fl-cmp-wrap input[type="range"] { width: 100%; }
+.fl-cmp-hint { margin: 0; color: #99a; font-size: var(--fs-xs); text-align: center; }
+
+/* 事後重繪表單 */
+.fl-fields-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.fl-panel textarea { width: 100%; font-size: var(--fs-sm); resize: vertical; }
+.fl-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: -4px; }
+.fl-chip {
+  border: 1px solid var(--line); background: var(--bg-sunken); color: var(--fg-muted); font: inherit; font-size: var(--fs-xs);
+  padding: 1px 8px; border-radius: var(--radius-pill); cursor: pointer;
+}
+.fl-chip:hover { border-color: var(--accent); color: var(--fg); }
+
+/* 左下角連結（GitHub／回報問題），樣式同 Novel Studio */
+.nav-foot-links { display: flex; flex-wrap: wrap; gap: .35rem .65rem; align-items: center; font-size: 12px; color: var(--fg-muted); }
+.nav-foot-links a { color: var(--fg-muted); text-decoration: none; padding: 2px 3px; border-radius: 4px; }
+.nav-foot-links a:hover { color: var(--accent); background: var(--bg-sunken); }
+
+/* 組版後處理表單的二層摺疊 */
+.t2c-fold { border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-elev); }
+.t2c-fold > summary {
+  list-style: none; cursor: pointer; user-select: none; padding: 7px 10px;
+  display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); font-weight: 600;
+}
+.t2c-fold > summary::-webkit-details-marker { display: none; }
+.t2c-fold > summary::before { content: "▸"; color: var(--fg-faint); font-size: .8em; transition: transform .15s; }
+.t2c-fold[open] > summary::before { transform: rotate(90deg); }
+.t2c-fold > summary:hover { background: var(--bg-sunken); border-radius: var(--radius); }
+.t2c-fold-title { flex: 0 0 auto; }
+.t2c-fold-note { flex: 1 1 auto; min-width: 0; text-align: right; font-weight: 400; font-size: var(--fs-xs); color: var(--fg-faint);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.t2c-fold-body { padding: 4px 10px 10px; }
+
+/* FE.section 區塊間距（.stack 容器已有 gap，不重複加） */
+.fe-sec { margin-bottom: 14px; }
+.stack > .fe-sec, .cs-page > .fe-sec { margin-bottom: 0; }

@@ -268,13 +268,16 @@
     const state = rev.state || {};
     const drafts = Array.isArray(rev.drafts) ? rev.drafts : [];
     const chapters = Array.isArray(rev.chapters) ? rev.chapters : [];
-    if (!Object.keys(state).length) return h("section", { class: "card stack t2c-tight" },
-      h("h2", { class: "card-title" }, "反推設定"),
+    if (!Object.keys(state).length) return FE.section("反推設定", { color: "info", id: "ms-bb-reverse", collapsed: true },
       h("p", { class: "muted" }, "還沒跑過反推。按右上角的「反推設定（整本掃描＋成卡）…」：它會分批讀 source/ 的每一章，替出現夠多章的角色與地點寫卡片草稿。草稿不算定案，要你看過、改過才確認入庫。"));
     // 草稿的類別要看卡片本身；對不到的 id 當角色（草稿通常是角色）。
     const cardOf = (id) => (cards || []).find((c) => c.draft && c.id === id) || (cards || []).find((c) => c.id === id);
-    return h("section", { class: "card stack" },
-      h("h2", { class: "card-title" }, "反推設定（整本掃描＋成卡）"),
+    return FE.section("反推設定（整本掃描＋成卡）", {
+      color: "info", id: "ms-bb-reverse", collapsed: !drafts.length,
+      sub: h("span", { class: "row t2c-tight" },
+        T2C.chip(`已完成 ${chapters.length} 章`, "ok"),
+        T2C.chip(`草稿 ${drafts.length} 張`, drafts.length ? "warn" : "")),
+    },
       h("div", { class: "row t2c-tight" },
         T2C.chip(`已完成 ${chapters.length} 章`, "ok"),
         T2C.chip(`${state.batches || 0} 批`),
@@ -324,9 +327,10 @@
       } catch (error) { FE.fail(error); }
     };
 
-    const draftList = drafts.length ? h("section", { class: "card stack" },
-      h("div", { class: "row" }, h("h2", { class: "card-title grow" }, `草稿（${drafts.length}）`),
-        ready.length ? h("button", { class: "btn btn-primary", type: "button", onclick: acceptAll }, `沒有錯誤的 ${ready.length} 張全部確認入庫`) : null),
+    const draftList = drafts.length ? FE.section(`草稿（${drafts.length}）`, {
+      color: "warn", id: "ms-bb-drafts",
+      badge: ready.length ? h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: acceptAll }, `沒有錯誤的 ${ready.length} 張全部確認入庫`) : null,
+    },
       h("p", { class: "muted" }, "草稿不會被分鏡使用。打開每一張看「待確認」：哪些外觀是模型補的、哪裡和作者設定衝突；改好 look_en 再確認入庫。"),
       h("table", { class: "table" }, h("tbody", {}, drafts.map((c) => {
         const errList = c.issues.filter((i) => i.level === "error");
@@ -372,10 +376,9 @@
     };
     function staleCard() {
       if (stale.error) return h("div", { class: "alert alert-warn" }, `過期格讀不到：${stale.error}`);
-      if (!stale.total) return h("section", { class: "card stack t2c-tight" },
-        h("h2", { class: "card-title" }, "過期格"), h("p", { class: "muted" }, "沒有過期的格"));
-      return h("section", { class: "card stack" },
-        h("h2", { class: "card-title" }, `過期格（有 ${stale.total} 格過期）`),
+      if (!stale.total) return FE.section("過期格", { color: "neutral", id: "ms-bb-stale", collapsed: true, sub: "0" },
+        h("p", { class: "muted" }, "沒有過期的格"));
+      return FE.section(`過期格（有 ${stale.total} 格過期）`, { color: "warn", id: "ms-bb-stale" },
         h("p", { class: "muted" }, "卡片的外觀（分段或服裝）改了：這些格當初貼的是舊句子，重畫才會換成新的。同一格用同一個 seed，重畫會蓋掉那些格原本的候選圖。"),
         (stale.chapters || []).map((ch) => h("div", { class: "stack t2c-tight" },
           h("div", { class: "row" }, h("b", { class: "grow" }, `第 ${ch.chapter} 章${ch.title ? "｜" + ch.title : ""}：${ch.count} 格`),
@@ -400,10 +403,10 @@
       draftList,
       unlisted.length ? h("div", { class: "alert alert-warn stack t2c-tight" }, "改編規劃裡出現、但還沒有卡片的人物：",
         h("div", { class: "row t2c-tight" }, unlisted.map(([name, chs]) => h("button", { class: "btn btn-sm", type: "button", onclick: () => newCardDialog(name) }, `${name}（第 ${chs.join("、")} 章）＋`)))) : null,
-      h("h2", { class: "t2c-h2" }, `角色（${confirmed("character").length}）`),
-      h("div", { class: "bb-grid" }, confirmed("character").map(card)),
-      h("h2", { class: "t2c-h2" }, `地點（${confirmed("location").length}）`),
-      h("div", { class: "bb-grid" }, confirmed("location").map(card))));
+      FE.section(`角色（${confirmed("character").length}）`, { color: "accent", id: "ms-bb-chars" },
+        h("div", { class: "bb-grid" }, confirmed("character").map(card))),
+      FE.section(`地點（${confirmed("location").length}）`, { color: "ok", id: "ms-bb-locs" },
+        h("div", { class: "bb-grid" }, confirmed("location").map(card)))));
     T2C.onJobEnd(ctx, (job, r) => { if ((r.refresh || []).includes("bible") && !FE.dirty.is()) FE.route(); });
   };
 
@@ -552,17 +555,20 @@
     const shotTable = h("table", { class: "table bb-shots" }, h("tbody", {}, SHOT_TABLE.map(([key, label, text]) =>
       h("tr", {}, h("td", {}, label, " ", h("code", { class: "t2c-small" }, key)), h("td", { class: "t2c-small" }, text)))));
     const secBlock = kind === "character"
-      ? h("section", { class: "card stack t2c-tight" },
-        h("div", { class: "row" }, h("b", { class: "grow" }, "分段（一行一個英文短語）"),
-          h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: saveSections }, "儲存分段")),
+      ? FE.section("分段（一行一個英文短語）", {
+        color: "accent", id: "ms-bb-card-sec",
+        badge: h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: saveSections }, "儲存分段"),
+      },
         parsed.sections ? null : h("div", { class: "alert alert-warn row t2c-tight" },
           h("span", { class: "grow" }, LEGACY_TEXT),
           h("button", { class: "btn btn-sm", type: "button", title: "用文字規則把 look_en 與整句服裝拆進下面五段（不會直接存檔）", onclick: splitLegacy }, "拆成分段（草稿）")),
-        h("p", { class: "muted t2c-small" }, "有分段就用分段，沒有才退回 look_en（t2c/look.py）。分鏡的 shot 決定這一格貼哪幾段："),
-        shotTable, secGrid,
-        fitCards.length ? h("div", { class: "stack t2c-tight" }, h("b", { class: "t2c-small" }, "服裝（outfits）"), fitCards) : null,
+        FE.section("有分段就用分段，沒有才退回 look_en（t2c/look.py）。分鏡的 shot 決定這一格貼哪幾段：", {
+          color: "neutral", id: "ms-bb-card-shots", collapsed: true,
+        }, shotTable),
+        secGrid,
+        fitCards.length ? FE.section("服裝（outfits）", { color: "info", id: "ms-bb-card-outfits", sub: String(fitCards.length) }, fitCards) : null,
         secErr)
-      : h("section", { class: "card stack t2c-tight" }, h("b", {}, "分段"),
+      : FE.section("分段", { color: "neutral", id: "ms-bb-card-sec-loc", collapsed: true },
         h("p", { class: "muted t2c-small" }, "地點不分段：地點只有一張空鏡，外觀照 look_en 貼（t2c/look.py 的 sections／outfits 只用在角色）。"));
     async function save() {
       if (!draft && card.signature_used && !(await FE.confirm("這張卡片已經挑過定裝圖、可能已經用在分鏡出圖。改 look_en 或服裝之後，之後每一格的外觀都會變，挑好的定裝圖也會過期。確定要存？", { ok: "存檔", danger: true }))) return;
@@ -594,9 +600,10 @@
     const groupLabel = (f) => `${f.outfit || "地點"}／${{ full: "全身", bust: "胸像" }[f.view] || "空鏡"}`;
     for (const f of renders.files) (groups[groupLabel(f)] = groups[groupLabel(f)] || []).push(f);
     const sheets = draft ? h("div", { class: "alert alert-info" }, "草稿還不能出定裝圖：確認入庫之後再出。")
-      : h("section", { class: "stack" },
-        h("div", { class: "row" }, h("h2", { class: "t2c-h2 grow" }, "定裝圖"),
-          h("button", { class: "btn btn-primary", type: "button", onclick: () => withEnv(ctx, (env) => sheetDialog([id], env, ctx)) }, "出圖…")),
+      : FE.section("定裝圖", {
+        color: "ok", id: "ms-bb-card-sheets", sub: renders.files.length ? String(renders.files.length) : "",
+        badge: h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: () => withEnv(ctx, (env) => sheetDialog([id], env, ctx)) }, "出圖…"),
+      },
         renders.files.length ? Object.entries(groups).map(([label, files]) => h("div", { class: "stack t2c-tight" }, h("b", {}, label),
           h("div", { class: "pn-cands" }, files.map((f) => h("figure", { class: ["pn-cand", f.picked && "pn-picked"] },
             h("button", { class: "pn-thumb", type: "button", title: "選這張", onclick: () => pick(f.file) }, h("img", { src: T2C.img(f.path, 260), alt: f.file, loading: "lazy" })),
@@ -611,8 +618,10 @@
       h("p", { class: "muted t2c-small" }, card.path),
       issuesEl,
       h("div", { class: "bb-split" },
-        h("div", { class: "stack" }, secBlock, h("b", {}, "卡片（frontmatter 給程式，本文給人看）"), editor),
-        h("div", { class: "stack" }, h("b", {}, "本文：待確認、原文依據"), bodyEl)),
+        h("div", { class: "stack" }, secBlock,
+          FE.section("卡片（frontmatter 給程式，本文給人看）", { color: "neutral", id: "ms-bb-card-yaml", collapsed: kind === "character" && !!parsed.sections }, editor)),
+        h("div", { class: "stack" },
+          FE.section("本文：待確認、原文依據", { color: "info", id: "ms-bb-card-body" }, bodyEl))),
       sheets));
     T2C.onJobEnd(ctx, (job, r) => { if ((r.refresh || []).includes("bible") && !FE.dirty.is()) FE.route(); });
   };

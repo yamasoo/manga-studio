@@ -284,6 +284,40 @@ def set_finish(project, raw_finish):
     return {"path": str(path), "finish": spec}
 
 
+def set_base_styles(project, names):
+    """寫入或移除 project.yaml 的 base_styles（基本畫風，出圖提示詞放最前面）；空清單＝移除。"""
+    from . import base_styles
+    root = Path(getattr(project, "root", project)).resolve()
+    path = root / "project.yaml"
+    if not path.is_file():
+        raise WorkspaceError("「%s」不是漫畫專案資料夾（找不到 project.yaml）" % root)
+    try:
+        picked = base_styles.normalize(names)
+    except ValueError as error:
+        raise WorkspaceError(str(error)) from error
+    lines = path.read_text(encoding="utf-8").splitlines()
+    out, i, at = [], 0, None
+    while i < len(lines):
+        if re.match(r"^base_styles\s*:", lines[i]):
+            at = len(out)
+            i += 1
+            while i < len(lines) and lines[i].strip() and lines[i][:1] in (" ", "\t", "-"):
+                i += 1                              # 區塊清單的續行一起拿掉
+            continue
+        out.append(lines[i])
+        i += 1
+    if picked:
+        line = "base_styles: [%s]          # 基本畫風：出圖提示詞放最前面" % ", ".join(picked)
+        if at is None:
+            out.append(line)
+        else:
+            out.insert(at, line)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("\n".join(out).rstrip() + "\n", encoding="utf-8", newline="\n")
+    tmp.replace(path)
+    return {"path": str(path), "base_styles": picked}
+
+
 DEFAULT_PACING = {
     "bleed_min": 25,
     "bleed_max": 45,
@@ -484,6 +518,11 @@ def overview(project):
         fin = finish_mod.default_finish()
     config_out = {k: cfg.get(k) for k in ("title", "style", "style_preset", "candidates", "megapixels", "sfx_mode", "reading", "comfy_profile")}
     config_out["finish"] = fin
+    try:
+        from . import base_styles
+        config_out["base_styles"] = base_styles.normalize(cfg.get("base_styles"))
+    except ValueError:
+        config_out["base_styles"] = []
     config_out["pacing"] = normalize_pacing(cfg.get("pacing"))
     config_out["rating"] = normalize_rating(cfg.get("rating"))
     config_out["outfit_states_file"] = str(cfg.get("outfit_states_file") or "").strip()

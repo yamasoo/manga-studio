@@ -35,6 +35,7 @@
       { label: "作品櫃", href: "#/", page: "home" },
       { label: "匯入漫畫（譯嵌／分鏡）", href: "#/import-comic", page: "import-comic" },
       { label: "匯入小說（轉漫畫）", href: "#/import-novel", page: "import-novel" },
+      { label: "組版測試／單圖處理", href: "#/finish-lab", page: "finish-lab" },
     ];
     if (pid) {
       const enc = encodeURIComponent(pid);
@@ -138,7 +139,13 @@
       if (window.T2C) window.T2C.panel = CS.panel;
     },
     panel_label: "任務",
-    slots: { top: h("div", { class: "cs-row" }, ...topControls) },
+    slots: {
+      top: h("div", { class: "cs-row" }, ...topControls),
+      // 左下角：專案網址與回報問題（同 Novel Studio）
+      nav_foot: h("div", { class: "nav-foot-links" },
+        h("a", { href: "https://github.com/yamasoo/manga-studio", target: "_blank", rel: "noopener", title: "GitHub 專案" }, "GitHub"),
+        h("a", { href: "https://github.com/yamasoo/manga-studio/issues/new", target: "_blank", rel: "noopener", title: "回報問題" }, "回報問題")),
+    },
   });
 
   CS.shell = shell;

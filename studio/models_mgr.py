@@ -18,7 +18,7 @@ from . import config as studio_config
 
 USER_AGENT = "comic-studio-models/1.0"
 CHUNK = 256 * 1024
-SCAN_EXTS = (".onnx", ".gguf", ".safetensors")
+SCAN_EXTS = (".onnx", ".gguf", ".basalt", ".safetensors")
 
 _HF_FACE = "https://huggingface.co/deepghs/anime_face_detection/resolve/main/%s/model.onnx"
 
@@ -120,6 +120,28 @@ CATALOG: list[dict] = [
         "min_bytes": 10 * 1024 * 1024,
         "license": "MIT",
         "notes": "檔案小、速度快（F1 0.94）。",
+    },
+    {
+        "id": "anime_seg",
+        "module": "create",
+        "name": "動漫人物去背（網點分區：人物／背景）",
+        "relpath": "anime_seg/isnetis.onnx",
+        "url": "https://huggingface.co/skytnt/anime-seg/resolve/main/isnetis.onnx",
+        "size_mb": 176,
+        "min_bytes": 150 * 1024 * 1024,
+        "license": "Apache-2.0（模型頁標示）",
+        "notes": "SkyTNT anime-segmentation（ISNet）。組版網點開啟「人物／背景分區」時用來分出人物，每張圖只算一次並快取；CPU 約 1–3 秒一張。",
+    },
+    {
+        "id": "depth_anything_v2_small",
+        "module": "create",
+        "name": "深度估計 Depth Anything V2 Small（網點分區：背景遠近）",
+        "relpath": "depth_anything_v2_small/model.onnx",
+        "url": "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx",
+        "size_mb": 99,
+        "min_bytes": 60 * 1024 * 1024,
+        "license": "Apache-2.0（只有 Small；Base／Large 是 CC-BY-NC-4.0）",
+        "notes": "組版網點開啟「背景分遠近」時用來估計深度，遠景可以更淡、更細或留白。每張圖只算一次並快取。",
     },
 ]
 

@@ -16,6 +16,9 @@ work/
 .studio/
 .tmp-shots/
 
+# ComfyUI-Manga-Screentone 節點包是獨立的 git repo（見 vendor/manga_screentone/VENDORED.md）
+comfyui/
+
 # OS & editors
 .DS_Store
 Thumbs.db

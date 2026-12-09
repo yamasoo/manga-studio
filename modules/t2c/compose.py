@@ -281,6 +281,34 @@ def polygon_mask(size, points, ss=SUPERSAMPLE):
     return big.resize((w, h), Image.BOX)              # BOX＝每個像素的覆蓋率；LANCZOS 會在邊緣外振鈴
 
 
+def crop_cover_labels(img, size, focus=(0.5, 0.5), zoom=1.0):
+    """標籤圖（parts）的 cover 裁切：用最近鄰縮放，不會混出不存在的標籤值。"""
+    box = crop_box(img.size, size, focus, zoom)
+    return img.resize((int(size[0]), int(size[1])), Image.NEAREST, box=box)
+
+
+def _region_masks(project, source, kinds, size, info, where, missing, errors):
+    """這一格要用的分區遮罩（已裁成和格子一樣）：{"person": L, "depth": L, "parts": L}；拿不到的不放。"""
+    out = {}
+    if not kinds:
+        return out
+    from . import regions as regions_mod
+    for kind in kinds:
+        try:
+            full = regions_mod.get_mask(project, source, kind)
+        except Exception as err:                          # noqa: BLE001  遮罩失敗不能讓整頁組不出來
+            full = None
+            errors.append("%s：%s" % (where, err))
+        if full is None:
+            missing.setdefault(kind, []).append(where)
+            if kind == "person":
+                return {}                                 # 沒有人物範圍，其他分區也沒意義
+            continue
+        crop = crop_cover_labels if kind == "parts" else crop_cover
+        out[kind] = crop(full, size, info["focus"], info["zoom"])
+    return out
+
+
 def compose_page(project, chapter, page, pages_data, picks, gray=None, numbers=False, finish=None):
     """組一頁（不含嵌字）。page 是分鏡裡的一頁。回傳 (PIL.Image, warnings)。"""
     from . import finish as finish_mod
@@ -288,7 +316,10 @@ def compose_page(project, chapter, page, pages_data, picks, gray=None, numbers=F
     cfg = pages_data["page"]
     width, height = layout.page_size(cfg)
     fin = auto_finish(project) if finish is None else finish_mod.normalize_finish(finish)
-    use_finish = fin["mode"] in ("screentone", "palette") and float(fin.get("blend", 1.0)) > 0.0
+    use_finish = ((fin["mode"] in ("screentone", "palette") and float(fin.get("blend", 1.0)) > 0.0)
+                  or finish_mod.stylize.active(fin["style"]))
+    need_masks = finish_mod.needed_masks(fin) if use_finish else []
+    region_missing, region_errors = {}, []
     gray = False if use_finish else (auto_gray(project) if gray is None else bool(gray))
     mode, white, black = ("L", 255, 0) if gray else ("RGB", (255, 255, 255), (0, 0, 0))
     dark_bg = str(page.get("bg") or "").strip().lower() == "black"
@@ -313,7 +344,8 @@ def compose_page(project, chapter, page, pages_data, picks, gray=None, numbers=F
                     img.load()
                     tile = crop_cover(img.convert("L" if gray else "RGB"), size, info["focus"], info["zoom"])
                     if use_finish:
-                        tile = finish_mod.apply_finish(tile, fin)
+                        masks = _region_masks(project, source, need_masks, size, info, where, region_missing, region_errors)
+                        tile = finish_mod.apply_finish(tile, fin, **masks)
                     if info["panel"].get("effect"):
                         from . import effects as effects_mod
                         try:
@@ -358,6 +390,15 @@ def compose_page(project, chapter, page, pages_data, picks, gray=None, numbers=F
             _label(draw, rect, str(slot), 0, max(36, size[1] // 10 if size[1] < 600 else 60))
         if source is None:
             _label(draw, (rect[0], rect[1], rect[2], rect[3]), "no image", 0, 36)
+    if region_errors:
+        warnings.extend("網點分區遮罩計算失敗（%s），這格改用較少的分區" % e for e in region_errors)
+    if region_missing:
+        from . import regions as regions_mod
+        names = {"person": "人物", "depth": "深度", "parts": "皮膚／頭髮／衣服"}
+        for kind, wheres in region_missing.items():
+            warnings.append("網點分區：%d 格沒有%s遮罩（%s）%s" % (
+                len(wheres), names.get(kind, kind), regions_mod.generator_error(kind),
+                "，改用整格同一組網點" if kind == "person" else "，這部分不分區"))
     return canvas, warnings
 
 

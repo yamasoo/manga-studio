@@ -65,27 +65,36 @@ def llama_status():
 
 @router.get("/llama/models")
 def llama_scan_models():
-    """掃描 models.dir 與 extra_dirs 裡所有 .gguf 模型，方便在設定頁直接挑選。"""
+    """掃描 models.dir、extra_dirs 與 Basalt 模型目錄裡所有 .gguf / .basalt 模型，方便在設定頁直接挑選。"""
     c = common.cfg()
+    ll_cfg = llama_mgr.resolve_config(c, common.models_dir())
     dirs = [studio_config.models_dir(c, common.ROOT)] + studio_config.extra_model_dirs(c, common.ROOT)
+    broot = llama_mgr.basalt_root(ll_cfg.get("basalt_bin"))
+    if broot:
+        for cand in (broot / "models", broot):
+            if cand.is_dir() and cand not in dirs:
+                dirs.append(cand)
     found = []
     seen = set()
     for d in dirs:
         if not d.is_dir():
             continue
-        for p in d.rglob("*.gguf"):
-            if not p.is_file():
-                continue
-            key = str(p.resolve()).lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            found.append({
-                "name": p.name,
-                "path": str(p.resolve()),
-                "size_mb": round(p.stat().st_size / (1024 * 1024), 1),
-            })
-    found.sort(key=lambda x: x["name"].lower())
+        for pat, eng in (("*.gguf", "llama.cpp"), ("*.basalt", "basalt")):
+            for p in d.rglob(pat):
+                if not p.is_file():
+                    continue
+                key = str(p.resolve()).lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                found.append({
+                    "name": p.name,
+                    "path": str(p.resolve()),
+                    "size_mb": round(p.stat().st_size / (1024 * 1024), 1),
+                    "engine": eng,
+                    "has_config": bool(eng == "basalt" and llama_mgr.find_matching_basalt_config(ll_cfg.get("basalt_bin"), p)),
+                })
+    found.sort(key=lambda x: (0 if x["engine"] == "basalt" else 1, x["name"].lower()))
     return {"models": found}
 
 
@@ -204,6 +213,7 @@ def system_runtime():
             "ready": bool(ll.get("ready")),
             "running": bool(ll.get("running")),
             "managed": bool(ll.get("managed")),
+            "engine": ll.get("engine") or "",
             "model": loaded_model,
             "port": ll.get("port"),
         },

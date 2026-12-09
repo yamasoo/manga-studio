@@ -188,17 +188,9 @@
         }),
       );
 
-      const pickerCard = h("div", { class: "cs-card" },
-        h("div", { class: "cs-card-title" },
-          "① 挑選要拆分鏡的頁面（已選 " + selectedPages.size + " 頁／共 " + srcPages.length + " 頁）",
-          h("div", { class: "cs-row" },
-            h("button", {
-              class: "btn btn-sm btn-ghost",
-              type: "button",
-              onclick: () => { showPicker = !showPicker; render(); },
-            }, showPicker ? "收合縮圖" : "展開挑頁縮圖"),
-          ),
-        ),
+      const pickerCard = FE.section(
+        "① 挑選要拆分鏡的頁面（已選 " + selectedPages.size + " 頁／共 " + srcPages.length + " 頁）",
+        { color: "accent", id: "ms-frames-picker" },
         h("div", { class: "cs-row" },
           rangeInput,
           detectSelectedBtn,
@@ -210,7 +202,7 @@
               }, "清除選取")
             : null,
         ),
-        showPicker && srcPages.length
+        srcPages.length
           ? h("div", {},
               totalPickerPages > 1
                 ? h("div", { class: "cs-row", style: "margin-top:8px" },
@@ -371,17 +363,19 @@
         );
       });
 
-      const resultsSection = h("div", { style: "margin-top:16px" },
-        h("h2", { style: "font-size:16px;margin:0 0 8px" }, "② 拆分結果與人類可讀版型（" + detectedPages.length + " 頁）"),
+      const resultsSection = FE.section(
+        "② 拆分結果與人類可讀版型（" + detectedPages.length + " 頁）",
+        { color: "ok", id: "ms-frames-results" },
         detectedPages.length
           ? h("div", {}, ...resultCards)
-          : h("div", { class: "cs-card" }, h("p", { class: "cs-sub" }, "尚未拆分任何頁面。請在上方挑選 1 至數頁感興趣的漫畫頁，按「只拆選定頁面」即可快速萃取版型。")),
+          : h("p", { class: "cs-sub" }, "尚未拆分任何頁面。請在上方挑選 1 至數頁感興趣的漫畫頁，按「只拆選定頁面」即可快速萃取版型。"),
       );
 
       // ── ③ 已存版型清單 ──
       const savedSection = exportedTemplates.length
-        ? h("div", { class: "cs-card", style: "margin-top:16px" },
-            h("div", { class: "cs-card-title" }, "③ 本作品已萃取的版型模板（" + exportedTemplates.length + " 組）"),
+        ? FE.section(
+            "③ 本作品已萃取的版型模板（" + exportedTemplates.length + " 組）",
+            { color: "info", id: "ms-frames-saved", collapsed: true },
             h("div", { class: "cs-thumbs" },
               ...exportedTemplates.map((tpl) => {
                 const pseudoPanels = (tpl.panels || []).map((box, i) => ({

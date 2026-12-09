@@ -11,7 +11,7 @@ import hashlib
 import json
 import re
 
-from . import cast, layout, look, promptfmt, styles
+from . import base_styles, cast, layout, look, promptfmt, styles
 
 SHOT = {
     "extreme_wide": "extreme wide establishing shot",
@@ -345,13 +345,17 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
     except (KeyError, layout.LayoutError) as error:
         raise CompileError("%s：%s" % (where, error.args[0] if error.args else error))
 
+    base_tags = settings.get("base_tags") or ""
+    plain_caption = " ".join(c for c in caption if c)
+    # 基本畫風：MOSS 放在整格描述的第一句（不要跳脫反斜線）；Anima 由 apply_format 放在最前面
+    moss_caption = (_sentence(base_styles.plain(base_tags)) + " " + plain_caption).strip() if base_tags else plain_caption
     doc = {
-        "summary": {"meta": list(settings.get("meta", ["manga panel"])), "caption": " ".join(c for c in caption if c)},
+        "summary": {"meta": list(settings.get("meta", ["manga panel"])), "caption": moss_caption},
         "items": items,
         "bbox_coord_space": layout.MOSS_COORD_SPACE,
         "bbox_format": layout.MOSS_BBOX_FORMAT,
     }
-    doc_caption = doc["summary"]["caption"]
+    doc_caption = plain_caption
     count = int(settings.get("candidates", 1))
     seeds = list(panel.get("seeds") or [])[:count]
     seeds += [_seed(pid, i, settings.get("seed_base", 0)) for i in range(len(seeds), count)]
@@ -365,7 +369,8 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
         "rect_px": list(rect), "width": width, "height": height,
         "layout": doc, "prompt": prompt, "auto_prompt": auto_prompt, "prompt_edit": edit,
         # P3：moss_prompt 永遠是 MOSS 的 JSON（換格式時從這裡與 subjects 重算）；format 是 prompt／auto_prompt 目前的格式
-        "moss_prompt": auto_prompt, "subjects": subjects, "caption": doc_caption, "format": "moss",
+        "moss_prompt": auto_prompt, "subjects": subjects, "caption": doc_caption, "format": "moss", "base_tags": base_tags,
+        "base_names": list(settings.get("base_names") or []),
         "negative": _merge_neg(settings.get("negative", ""), ", ".join(extra_negs)) if extra_negs else settings.get("negative", ""), "seeds": seeds,
         "explore": sorted(explore),
         "cast": keys,
@@ -373,7 +378,9 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
         "unresolved": unresolved,
         # 帳單軌：這一格用了哪幾段、每段的指紋（卡片改了就算得出哪幾格過期）
         "fingerprint": {
-            "style": _digest("%s|%s|%s" % (settings["style"], settings.get("meta"), settings.get("sfx"))),
+            # 基本畫風有選才加進去（沒選時和舊指紋一樣，舊圖不會全部變過期）
+            "style": _digest("%s|%s|%s" % (settings["style"], settings.get("meta"), settings.get("sfx"))
+                             + ("|base:" + base_tags if base_tags else "")),
             "shot": look.shot_key(shot),
             "characters": fingerprints,
             "location": (_digest(look.look_en(location)) if location is not None else ""),
@@ -408,7 +415,8 @@ def apply_format(job, profile=None):
     edit = job.get("prompt_edit") or {}
     moss = job.get("moss_prompt") or job["auto_prompt"]
     if fmt == "anima":
-        auto = promptfmt.anima(job.get("caption", ""), job.get("subjects") or [], tags)
+        auto = promptfmt.anima(job.get("caption", ""), job.get("subjects") or [], tags, job.get("base_tags") or "",
+                               job.get("base_names") or [])
         prompt = edit["replace"] if edit.get("replace") else promptfmt.append(auto, edit.get("add"), fmt)
     else:
         auto, prompt = moss, _moss_prompt(moss, edit)
@@ -423,6 +431,14 @@ def apply_formats(jobs, profile=None):
     for job in jobs:
         apply_format(job, profile)
     return jobs
+
+
+def _base_names(cfg):
+    """project.yaml 的 base_styles → 認得的名稱清單。"""
+    try:
+        return base_styles.normalize(cfg.get("base_styles"))
+    except ValueError as error:
+        raise CompileError("project.yaml 的 %s" % error)
 
 
 def compile_chapter(project, storyboard, pages_data=None, only_page=None, overrides=None):
@@ -440,12 +456,18 @@ def compile_chapter(project, storyboard, pages_data=None, only_page=None, overri
         "sfx_mode": cfg.get("sfx_mode", "overlay"),
         "candidates": cfg.get("candidates", 1),
         "seed_base": cfg.get("seed_base", 0),
+        "base_names": _base_names(cfg),
     }
+    settings["base_tags"] = base_styles.tags(settings["base_names"])
     settings.update(overrides or {})
     if settings["sfx_mode"] not in SFX_MODES:
         raise CompileError("sfx_mode 只能是 %s" % "、".join(sorted(SFX_MODES)))
     if not str(settings["style"]).strip():
         raise CompileError("project.yaml 缺少 style（整部作品共用的畫風描述）；畫風預設集「%s」也沒有 style" % look["preset"])
+    # 以基本畫風為優先：畫風句子與 meta 裡講同一件事（顏色、上色方式、線條、畫面類型）的部分拿掉
+    if settings.get("base_names"):
+        settings["style"] = base_styles.trim_style(settings["style"], settings["base_names"])
+        settings["meta"] = base_styles.drop_conflicts(settings["meta"], settings["base_names"], keep_panel=True)
 
     jobs = []
     for page in storyboard.get("pages") or []:

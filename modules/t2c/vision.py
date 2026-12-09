@@ -155,8 +155,17 @@ def ask(prov, path, chat_json=None, max_side=DEFAULT_MAX_SIDE, should_stop=None)
 # ---------------------------------------------------------------------------
 def mono_expected(project):
     """這部作品要不要黑白、出圖後會不會再轉黑白。回傳 {"mono", "converted"}。"""
+    from . import base_styles
     look = styles.resolve(project.config)
-    mono = bool(MONO_WORDS.search(look["style"]) or any(MONO_WORDS.search(m) for m in look["meta"]))
+    try:
+        names = base_styles.normalize(project.config.get("base_styles"))
+    except ValueError:
+        names = []
+    # 以基本畫風為優先：和 compile 一樣先拿掉畫風預設集裡衝突的說法，再加上基本畫風本身
+    style = base_styles.trim_style(look["style"], names)
+    meta = base_styles.drop_conflicts(look["meta"], names, keep_panel=True)
+    mono = bool(MONO_WORDS.search(style) or any(MONO_WORDS.search(m) for m in meta)
+                or MONO_WORDS.search(base_styles.tags(names)))
     converted = bool(look.get("gray"))
     try:
         converted = converted or finish.normalize_finish(project.config.get("finish"))["mode"] != "off"

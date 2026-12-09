@@ -360,12 +360,22 @@
         },
       }, "選檔案…");
 
-      const modIn = h("input", { type: "text", value: cfg.llama.model_path || "", placeholder: "留空＝自動使用 models/sakura-1.5b-qwen2.5-v1.0-Q5KS.gguf", style: "flex:1", oninput: (e) => { cfg.llama.model_path = e.target.value; } });
+      const basaltIn = h("input", { type: "text", value: cfg.llama.basalt_bin || "", placeholder: "選填，例如：D:\\Basalt\\bin\\basalt.exe（執行 .basalt 模型）", style: "flex:1", oninput: (e) => { cfg.llama.basalt_bin = e.target.value; } });
+      const pickBasaltBtn = h("button", {
+        class: "btn btn-sm",
+        type: "button",
+        onclick: async () => {
+          const p = await CS.pickPath("file", "選擇 basalt.exe 執行檔", [["執行檔", "*.exe"], ["所有檔案", "*.*"]]);
+          if (p) { cfg.llama.basalt_bin = p; basaltIn.value = p; }
+        },
+      }, "選檔案…");
+
+      const modIn = h("input", { type: "text", value: cfg.llama.model_path || "", placeholder: "留空＝自動使用 models/sakura-1.5b-qwen2.5-v1.0-Q5KS.gguf，支援 .gguf / .basalt", style: "flex:1", oninput: (e) => { cfg.llama.model_path = e.target.value; } });
       const pickGgufBtn = h("button", {
         class: "btn btn-sm",
         type: "button",
         onclick: async () => {
-          const p = await CS.pickPath("file", "選擇 .gguf 模型檔", [["GGUF 模型", "*.gguf"], ["所有檔案", "*.*"]]);
+          const p = await CS.pickPath("file", "選擇本機模型檔（.gguf / .basalt）", [["本機模型", "*.gguf;*.basalt"], ["GGUF 模型", "*.gguf"], ["Basalt 模型", "*.basalt"], ["所有檔案", "*.*"]]);
           if (p) { cfg.llama.model_path = p; modIn.value = p; }
         },
       }, "選檔案…");
@@ -385,12 +395,14 @@
           cfg.llama.model_path = overrideModelPath;
           modIn.value = overrideModelPath;
         }
-        llamaMsg.textContent = "儲存設定並啟動 llama-server 中（載入模型可能需要數秒）…";
+        const isBasalt = /\.basalt$/i.test(cfg.llama.model_path || "");
+        const engLabel = isBasalt ? "Basalt" : "llama-server";
+        llamaMsg.textContent = "儲存設定並啟動 " + engLabel + " 中（載入模型可能需要數秒）…";
         try {
           await saveAll(true);
           const res = await FE.api("/api/system/llama/start", { method: "POST" });
           state.llama = res.llama;
-          CS.toast("llama-server 已啟動");
+          CS.toast(engLabel + " 已啟動");
           if (CS.refreshRuntime) CS.refreshRuntime();
           render();
         } catch (err) {
@@ -400,21 +412,22 @@
         }
       }
 
-      const engineCard = h(
-        "div",
-        { class: "cs-card" },
-        h("div", { class: "cs-card-title" }, "本機 llama.cpp 引擎",
-          CS.badge(ll.ready ? "運作中 (" + ll.base_url + ")" : "未啟動", ll.ready ? "ok" : "warn"),
-        ),
+      const engineLabel = ll.engine === "basalt" ? "Basalt" : "llama-server";
+      const engineCard = FE.section(
+        "本機推論引擎（llama.cpp / Basalt）",
+        {
+          color: "accent", id: "ms-set-rt-engine",
+          badge: CS.badge(ll.ready ? engineLabel + " 運作中 (" + ll.base_url + ")" : "未啟動", ll.ready ? "ok" : "warn"),
+        },
         h("div", { class: "cs-row" },
-          h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: () => doStartLlama() }, "啟動 llama-server"),
+          h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: () => doStartLlama() }, "啟動本機引擎"),
           h("button", {
             class: "btn btn-sm",
             type: "button",
             onclick: async () => {
               const res = await FE.api("/api/system/llama/stop", { method: "POST" });
               state.llama = res.llama;
-              CS.toast("已停止 llama-server 並釋放 VRAM");
+              CS.toast("已停止本機引擎並釋放 VRAM");
               if (CS.refreshRuntime) CS.refreshRuntime();
               render();
             },
@@ -422,39 +435,44 @@
         ),
         llamaMsg,
         h("div", { class: "cs-g2" },
-          CS.field("llama-server 執行檔路徑（必填一次）", h("div", { class: "cs-row" }, binIn, pickBinBtn)),
-          CS.field("目前指定 .gguf 模型（留空＝Sakura-1.5B）", h("div", { class: "cs-row" }, modIn, pickGgufBtn)),
+          CS.field("llama-server 執行檔路徑（執行 .gguf）", h("div", { class: "cs-row" }, binIn, pickBinBtn)),
+          CS.field("basalt.exe 執行檔路徑（選填，執行 .basalt）", h("div", { class: "cs-row" }, basaltIn, pickBasaltBtn)),
+          CS.field("目前指定本機模型（.gguf / .basalt，留空＝Sakura-1.5B）", h("div", { class: "cs-row" }, modIn, pickGgufBtn)),
           CS.field("埠號（port）", portIn),
-          CS.field("啟動參數（args）", argsIn),
+          CS.field("啟動參數（.basalt 自動優先使用 basalt_config.json）", argsIn),
         ),
-        h("label", { class: "cs-row", style: "cursor:pointer" }, autoChk, h("span", {}, "於辨識／翻譯時自動在背景啟動 llama-server")),
+        h("label", { class: "cs-row", style: "cursor:pointer" }, autoChk, h("span", {}, "於辨識／翻譯時自動在背景啟動本機推論引擎")),
       );
 
-      // 卡片 2：已掃描本機 .gguf 清單（一鍵切換並啟動）
+      // 卡片 2：已掃描本機 .gguf / .basalt 清單（一鍵切換並啟動）
       const rescanBtn = h("button", {
         class: "btn btn-sm",
         type: "button",
         onclick: async () => {
           const r = await FE.api("/api/system/llama/models");
           ggufList = r.models || [];
-          CS.toast("已掃描到 " + ggufList.length + " 個 .gguf 模型");
+          CS.toast("已掃描到 " + ggufList.length + " 個本機模型（.gguf / .basalt）");
           render();
         },
-      }, "重新掃描 .gguf");
+      }, "重新掃描模型");
 
-      const ggufCard = h(
-        "div",
-        { class: "cs-card" },
-        h("div", { class: "cs-card-title" }, "已掃描的本機 GGUF 模型庫（" + ggufList.length + "）", rescanBtn),
-        h("p", { class: "cs-sub" }, "自動掃描共用模型目錄（models.dir）與額外唯讀目錄（models.extra_dirs）。點「選用並啟動」即可直接切換模型。"),
+      const ggufCard = FE.section(
+        "已掃描的本機模型庫（GGUF / Basalt：" + ggufList.length + "）",
+        { color: "info", id: "ms-set-rt-gguf", collapsed: !ggufList.length, badge: rescanBtn },
+        h("p", { class: "cs-sub" }, "自動掃描共用模型目錄（models.dir）、額外唯讀目錄（models.extra_dirs）與 Basalt 模型目錄。點「選用並啟動」即可直接切換模型。"),
         ggufList.length
           ? h("div", {}, ...ggufList.map((m) => {
               const isCur = (cfg.llama.model_path || "").toLowerCase() === m.path.toLowerCase();
+              const isBasalt = m.engine === "basalt" || /\.basalt$/i.test(m.name || "");
+              const sizeTxt = m.size_mb >= 1024 ? (m.size_mb / 1024).toFixed(2) + " GB" : m.size_mb + " MB";
               return h("div", { class: "cs-model-row" },
                 h("div", {},
                   h("strong", {}, m.name),
                   " ",
-                  CS.badge(m.size_mb + " MB"),
+                  CS.badge(isBasalt ? "Basalt" : "GGUF", isBasalt ? "ok" : undefined),
+                  " ",
+                  CS.badge(sizeTxt),
+                  m.has_config ? CS.badge("basalt_config.json") : null,
                   isCur ? CS.badge("目前指定", "ok") : null,
                   h("div", { class: "cs-sub cs-mono" }, m.path),
                 ),
@@ -465,17 +483,17 @@
                 }, "選用並啟動"),
               );
             }))
-          : h("p", { class: "cs-sub" }, "目前目錄下沒有掃描到 .gguf 檔，請在下方下載 SakuraLLM-1.5B 或於「一般與作品庫」指定外部模型目錄。"),
+          : h("p", { class: "cs-sub" }, "目前目錄下沒有掃描到 .gguf / .basalt 檔，請在下方下載 SakuraLLM-1.5B、填入 basalt.exe 路徑，或於「一般與作品庫」指定外部模型目錄。"),
       );
 
       // 卡片 3：漫畫離線模型庫（CTD / LaMa / manga-ocr / Sakura / RT-DETRv4 / 臉框）
       const cModels = (catalogState && catalogState.models) || [];
-      const hubCard = h(
-        "div",
-        { class: "cs-card" },
-        h("div", { class: "cs-card-title" }, "漫畫離線模型庫（CTD / LaMa / manga-ocr / 分鏡 / 臉框）",
-          h("a", { class: "btn btn-sm", href: "#/models" }, "開啟完整模型中心 →"),
-        ),
+      const hubCard = FE.section(
+        "漫畫離線模型庫（CTD / LaMa / manga-ocr / 分鏡 / 臉框）",
+        {
+          color: "ok", id: "ms-set-rt-hub", collapsed: true,
+          badge: h("a", { class: "btn btn-sm", href: "#/models" }, "開啟完整模型中心 →"),
+        },
         ...cModels.map((m) =>
           h("div", { class: "cs-model-row" },
             h("div", {},
@@ -640,8 +658,7 @@
         "div",
         { style: "display:flex;flex-direction:column;gap:14px" },
         dlUnet, dlClip, dlVae, dlLora, dlSampler, dlSched,
-        h("div", { class: "cs-card" },
-          h("div", { class: "cs-card-title" }, "ComfyUI 出圖後端（t2c）"),
+        FE.section("ComfyUI 出圖後端（t2c）", { color: "accent", id: "ms-set-vis-comfy", sub: cfg.comfy.url || "" },
           h("div", { class: "cs-g2" },
             CS.field("ComfyUI 網址", h("input", { type: "text", value: cfg.comfy.url || "http://127.0.0.1:8188", oninput: (e) => { cfg.comfy.url = e.target.value; } })),
             CS.field("預設出圖 Profile", h(
@@ -679,8 +696,7 @@
           ),
           ...profileCards,
         ),
-        h("div", { class: "cs-card" },
-          h("div", { class: "cs-card-title" }, "分鏡切格偵測（comicframe）"),
+        FE.section("分鏡切格偵測（comicframe）", { color: "info", id: "ms-set-vis-detect", collapsed: true, sub: cfg.detect.engine || "auto" },
           h("div", { class: "cs-g2" },
             CS.field("分鏡偵測引擎", h(
               "select",

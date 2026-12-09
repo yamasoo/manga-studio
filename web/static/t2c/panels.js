@@ -264,9 +264,10 @@
     // 上面一張卡：這一章的狀態、出圖設定（profile → 預設 → 候選張數，出圖與補圖共用）、整章的動作。
     // 下面一張卡：頁碼、篩選、這一頁的補圖與加畫、每一格。
     body.replaceChildren(h("div", { class: "stack" },
-      h("section", { class: "card stack" },
-        h("div", { class: "row" }, h("h2", { class: "t2c-h2 grow" }, `第 ${n} 章 · 出圖`),
-          h("span", { class: "pn-status" }, `已出圖 ${rendered}／${data.panels.length} 格，已選圖 ${picked}／${data.panels.length} 格`)),
+      FE.section(`第 ${n} 章 · 出圖`, {
+        color: "accent", id: "ms-pn-controls",
+        sub: `已出圖 ${rendered}／${data.panels.length} 格，已選圖 ${picked}／${data.panels.length} 格`,
+      },
         h("div", { class: "pn-controls stack t2c-tight" },
           h("b", { class: "t2c-small" }, "出圖設定（整章、這一頁、這一格出圖都用這一組）"),
           h("div", { class: "row pn-settings" },
