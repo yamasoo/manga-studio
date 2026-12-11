@@ -9,7 +9,7 @@ PACK_NAME = "ComfyUI-Manga-Screentone"
 CATEGORY = "image/manga screentone"
 
 MODES = ["screentone", "palette", "off"]
-TONE_STYLES = ["dots", "hatch", "crosshatch", "bayer", "flat"]
+TONE_STYLES = ["dots", "hatch", "crosshatch", "bayer", "flat", "sheet"]
 REGION_TONES = ["same", "custom", "lines", "solid"]
 REGION_NAMES = ["person", "background", "far", "skin", "hair", "clothes"]
 
@@ -79,6 +79,12 @@ SCREENTONE_WIDGETS = [
     ("use_depth", "BOOLEAN", {"default": False}),
     ("depth_split", *_f(0.35, 0.05, 0.95, 0.05)),
     ("use_parts", "BOOLEAN", {"default": False}),
+    # 0.1.2 新增（放在最後，舊 workflow 的參數位置不變）：網點紙（四階，tone_style=sheet）專用
+    ("sheet_light", *_f(0.18, 0.02, 0.9, 0.01)),
+    ("sheet_dark", *_f(0.42, 0.02, 0.95, 0.01)),
+    ("gradation", *_f(1.0, 0.0, 1.0, 0.05)),
+    ("white_lines", *_f(0.4, 0.0, 1.0, 0.05)),
+    ("pen_threshold", *_f(0.3, 0.05, 0.95, 0.05)),
 ]
 SCREENTONE_MASKS = ["person_mask", "depth_mask", "skin_mask", "hair_mask", "clothes_mask"]
 SCREENTONE_REGION_INPUTS = [name + "_tone" for name in REGION_NAMES]
@@ -100,8 +106,10 @@ PARTS_WIDGETS = [
 REGION_TONE_TYPE = "MANGA_REGION_TONE"
 
 # 畫風濾鏡（網點之前）與紙材／描邊（網點之後）；值對應 finish.style（見 stylize.py）
-STYLE_FILTERS = ["none", "lineart", "cel", "pencil", "retro_print"]
-PAPERS = ["none", "newsprint", "washi", "watercolor", "aged"]
+STYLE_FILTERS = ["none", "lineart", "cel", "pencil", "retro_print",
+                 "watercolor", "ink_wash", "woodcut", "riso", "pixel", "dither", "stipple", "crosshatch", "pop_art"]
+PAPERS = ["none", "newsprint", "washi", "watercolor", "aged", "canvas", "kraft"]
+INKS = ["pink_blue", "red_teal", "orange_navy", "green_purple", "yellow_black"]
 
 
 def _i(default, lo, hi):
@@ -117,6 +125,10 @@ STYLE_FILTER_WIDGETS = [
     ("cel_colors", *_i(10, 3, 24)),
     ("smooth", *_i(2, 0, 6)),
     ("misregister", *_i(3, 0, 10)),
+    # 0.1.2 新增（放在最後）
+    ("cell", *_i(6, 2, 32)),
+    ("threshold", *_f(0.5, 0.0, 1.0, 0.05)),
+    ("ink", INKS, {"default": "pink_blue"}),
 ]
 PAPER_WIDGETS = [
     ("paper", PAPERS, {"default": "newsprint"}),
@@ -128,7 +140,8 @@ PAPER_WIDGETS = [
 # 節點參數名 → finish.style 的欄位名
 STYLE_KEYS = {"filter": "filter", "filter_strength": "strength", "edge": "edge", "line_width": "line_width",
               "keep_shading": "keep_shading", "cel_colors": "colors", "smooth": "smooth", "misregister": "misregister",
-              "paper": "paper", "paper_strength": "paper_strength", "outline": "outline"}
+              "paper": "paper", "paper_strength": "paper_strength", "outline": "outline",
+              "cell": "cell", "threshold": "threshold", "ink": "ink"}
 
 
 def style_from_widgets(values):
@@ -151,8 +164,22 @@ def style_parts(spec):
 TOOLTIPS = {
     "mode": "screentone＝黑白網點；palette＝壓成限定色碼（彩色，用 colors）；off＝不處理。"
             " / screentone = B&W tone, palette = limited colors (uses 'colors'), off = bypass.",
-    "tone_style": "網點樣式：dots 圓點（日漫最常見）、hatch 排線、crosshatch 交叉排線、bayer 有序點、flat 連續灰。"
-                  " / Tone pattern.",
+    "tone_style": "網點樣式：dots 圓點（日漫最常見）、hatch 排線、crosshatch 交叉排線、bayer 有序點、flat 連續灰、"
+                  "sheet 網點紙（四階：紙白／淺網／深網／實黑的平塗區，像手貼的網點紙；漸層處改用漸層網）。"
+                  " / Tone pattern. sheet = four flat tone levels like cut screentone sheets, with gradation tone on smooth ramps.",
+    "sheet_light": "網點紙（sheet）：淺網的網點覆蓋率（0.02–0.9）。 / sheet: dot coverage of the light tone.",
+    "sheet_dark": "網點紙（sheet）：深網的網點覆蓋率（0.02–0.95）。 / sheet: dot coverage of the dark tone.",
+    "gradation": "網點紙（sheet）：原圖是平滑漸層的地方，網點跟著明暗連續變化（漸層網）；0＝只用四階平塗。"
+                 " / sheet: gradation tone where the original fades smoothly; 0 = flat levels only.",
+    "white_lines": "網點紙（sheet）：實黑裡的主要摺痕、接縫挖成細白線（0＝不挖，越大挖越多）。"
+                   " / sheet: cut the main folds and seams inside solid black as thin white lines.",
+    "pen_threshold": "網點紙（sheet）＋接了 pen_lines：比這個強的線才畫上去（越小線越多）。"
+                     " / sheet with pen_lines: lines stronger than this are drawn on top.",
+    "pen_lines": "（選用）外部線稿，白線黑底，例如 Manga Lineart。只有網點紙（sheet）會用。"
+                 " / Optional line map (white lines on black), used by tone_style=sheet.",
+    "cell": "像素風、點陣、點描、排線、木刻刀痕、普普圓點、孔版顆粒的大小（2–32 px）。 / Cell / dot / line spacing size.",
+    "threshold": "木刻版畫：黑的比例（0–1），依整張圖的明暗分布算。 / woodcut: amount of black.",
+    "ink": "孔版印刷（riso）的兩色油墨。 / riso: two-ink combination.",
     "tone_cell": "網點格子大小（像素）。越小越細緻；在最終尺寸看，常用 3–5。 / Cell size in pixels at final size (3–5 typical).",
     "tone_angle": "網點角度。日漫慣用 45；兩區重疊時角度錯開（如 45 與 75）可避免摩爾紋。 / Screen angle.",
     "black_cut": "比這更暗的地方直接塗實黑（0–0.7）。調高＝黑色區塊變多。 / Darker than this becomes solid black.",
@@ -178,8 +205,9 @@ TOOLTIPS = {
     "auto_download": "找不到模型時自動從 Hugging Face 下載到 models/。 / Download the model on first use.",
     "use_face_detect": "用臉框偵測找臉頰膚色與頭髮位置，準很多（需要 onnxruntime）。 / Use face detection for better results.",
     "face_model": "臉框偵測模型（選用）。 / Face detection model (optional).",
-    "filter": "lineart＝純線稿；cel＝賽璐璐平塗（減色＋描邊）；pencil＝鉛筆素描；retro_print＝復古印刷（套色錯位）。接在 Manga Screentone 之前。"
-              " / Style filter, used before Manga Screentone.",
+    "filter": "lineart＝純線稿；cel＝賽璐璐平塗；pencil＝鉛筆素描；retro_print＝復古印刷；watercolor＝水彩；ink_wash＝水墨；"
+              "woodcut＝木刻版畫；riso＝孔版雙色印刷；pixel＝像素風；dither＝1-bit 點陣；stipple＝點描；crosshatch＝排線；"
+              "pop_art＝普普風大圓點。接在 Manga Screentone 之前。 / Style filter, used before Manga Screentone.",
     "filter_strength": "濾鏡結果和原圖混合的比例（0–1）。 / Mix with the original.",
     "edge": "線條靈敏度（0–1），越大抓到越多細線。 / Line sensitivity.",
     "line_width": "線寬（1–4 像素）。 / Line width.",
@@ -187,7 +215,7 @@ TOOLTIPS = {
     "cel_colors": "賽璐璐平塗的顏色數（3–24）。 / cel: number of flat colors.",
     "smooth": "賽璐璐平塗的平滑程度（0–6），越大色塊越乾淨、細節越少。 / cel: smoothing.",
     "misregister": "復古印刷的色版錯位（像素）。 / retro_print: plate offset in pixels.",
-    "paper": "紙材：newsprint 新聞紙、washi 和紙、watercolor 水彩紙、aged 泛黃舊紙。接在 Manga Screentone 之後。 / Paper texture, after toning.",
+    "paper": "紙材：newsprint 新聞紙、washi 和紙、watercolor 水彩紙、aged 泛黃舊紙、canvas 畫布、kraft 牛皮紙。接在 Manga Screentone 之後。 / Paper texture, after toning.",
     "paper_strength": "紙材強度（0–1）。 / Paper strength.",
     "outline": "再描一次墨線（線條從 line_source 抓；沒接就從輸入圖抓）。 / Add ink outlines (taken from line_source if connected).",
 }

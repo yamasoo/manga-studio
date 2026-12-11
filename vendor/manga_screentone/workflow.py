@@ -61,7 +61,8 @@ NOTE = """# Manga Screentone 漫畫網點
 """ % tuple(x for k in spec.MODELS for x in (spec.MODELS[k]["url"], spec.MODELS[k]["license"]))
 
 
-STYLE_NAMES = {"dots": "圓點", "hatch": "排線", "crosshatch": "交叉排線", "bayer": "有序點", "flat": "連續灰"}
+STYLE_NAMES = {"dots": "圓點", "hatch": "排線", "crosshatch": "交叉排線", "bayer": "有序點", "flat": "連續灰",
+               "sheet": "網點紙（四階）"}
 REGION_LABELS = {"person": "人物", "background": "背景（近）", "far": "遠景", "skin": "皮膚", "hair": "頭髮", "clothes": "衣服"}
 
 
@@ -75,8 +76,10 @@ def _region_text(r):
     return base + ("，淡化 %g" % r["lighten"] if r.get("lighten") else "")
 
 
-FILTER_NAMES = {"lineart": "純線稿", "cel": "賽璐璐平塗", "pencil": "鉛筆素描", "retro_print": "復古印刷"}
-PAPER_NAMES = {"newsprint": "新聞紙", "washi": "和紙", "watercolor": "水彩紙", "aged": "泛黃舊紙"}
+FILTER_NAMES = {"lineart": "純線稿", "cel": "賽璐璐平塗", "pencil": "鉛筆素描", "retro_print": "復古印刷",
+                "watercolor": "水彩", "ink_wash": "水墨", "woodcut": "木刻版畫", "riso": "孔版雙色印刷", "pixel": "像素風",
+                "dither": "1-bit 點陣", "stipple": "點描", "crosshatch": "排線", "pop_art": "普普風"}
+PAPER_NAMES = {"newsprint": "新聞紙", "washi": "和紙", "watercolor": "水彩紙", "aged": "泛黃舊紙", "canvas": "畫布", "kraft": "牛皮紙"}
 
 
 def _style_text(s):
@@ -87,7 +90,11 @@ def _style_text(s):
         f = st["filter"]
         extra = {"lineart": "，保留明暗 %g（keep_shading）" % st.get("keep_shading", 0),
                  "cel": "，%d 色、平滑 %d（cel_colors／smooth）" % (st.get("colors", 10), st.get("smooth", 2)),
-                 "retro_print": "，錯位 %d px（misregister）" % st.get("misregister", 3)}.get(f, "")
+                 "retro_print": "，錯位 %d px（misregister）" % st.get("misregister", 3),
+                 "riso": "，油墨 %s、錯位 %d px（ink／misregister）" % (st.get("ink", "pink_blue"), st.get("misregister", 3)),
+                 "woodcut": "，黑的比例 %g（threshold）" % st.get("threshold", 0.5)}.get(f, "")
+        if f in ("pixel", "dither", "stipple", "crosshatch", "pop_art", "woodcut", "riso"):
+            extra += "，格子／點 %d px（cell）" % st.get("cell", 6)
         lines.append("- 畫風濾鏡（Manga Style Filter，網點之前）：%s%s" % (FILTER_NAMES.get(f, f), extra))
     if use_paper:
         bits = []
@@ -135,6 +142,9 @@ def _describe_tone(finish_spec):
         "- 比 %g 暗的塗實黑（black_cut），比 %g 亮的留白（white_cut）" % (s.get("black_cut", 0.18), s.get("white_cut", 0.86)),
         "- 墨色 %s、紙色 %s" % (s.get("ink_color", "#141414"), s.get("paper_color", "#FFFFFF")),
     ]
+    if s.get("tone_style") == "sheet":
+        lines.append("- 網點紙：淺網 %g、深網 %g（sheet_light／sheet_dark），漸層網 %g（gradation），實黑白線 %g（white_lines）" % (
+            s.get("sheet_light", 0.18), s.get("sheet_dark", 0.42), s.get("gradation", 1.0), s.get("white_lines", 0.4)))
     reg = s.get("regions") or {}
     names = spec.used_regions(s)
     if names:

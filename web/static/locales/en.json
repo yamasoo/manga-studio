@@ -1744,5 +1744,14 @@
   "選擇本機模型檔（.gguf / .basalt）": "Select local model file (.gguf / .basalt)",
   "重新掃描模型": "Rescan models",
   "已掃描的本機模型庫（GGUF / Basalt：{0}）": "Scanned local models (GGUF / Basalt: {0})",
-  "選填，例如：D:\\Basalt\\bin\\basalt.exe（執行 .basalt 模型）": "Optional, e.g. D:\\Basalt\\bin\\basalt.exe (for .basalt models)"
+  "選填，例如：D:\\Basalt\\bin\\basalt.exe（執行 .basalt 模型）": "Optional, e.g. D:\\Basalt\\bin\\basalt.exe (for .basalt models)",
+  "實黑裡的主要摺痕、接縫挖成細白線；0＝不挖": "Cut the main folds and seams inside solid black as thin white lines; 0 = off",
+  "深網那一階的網點覆蓋率": "Dot coverage of the dark-tone level",
+  "淺網那一階的網點覆蓋率": "Dot coverage of the light-tone level",
+  "原圖是平滑漸層的地方，網點跟著明暗連續變化；0＝只用四階平塗": "Where the original fades smoothly, dots follow the value continuously; 0 = flat levels only",
+  "網點紙（四階＋漸層網）": "Screentone sheets (4 levels + gradation)",
+  "實黑白線（0–1）": "White lines in black (0–1)",
+  "深網濃度（0.02–0.95）": "Dark tone density (0.02–0.95)",
+  "漸層網（0–1）": "Gradation tone (0–1)",
+  "淺網濃度（0.02–0.9）": "Light tone density (0.02–0.9)"
 }

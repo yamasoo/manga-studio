@@ -288,6 +288,7 @@
       black_cut: 0.18, white_cut: 0.86, contrast: 1.0, sharpen: 0.0, line_strength: 1.0, line_crisp: false,
       ink_color: "#141414", paper_color: "#FFFFFF",
       colors: ["#141414", "#555555", "#B8B8B8", "#FFFFFF"], dither: 0.05, blend: 1.0,
+      sheet_light: 0.18, sheet_dark: 0.42, gradation: 1.0, white_lines: 0.4,
     }, initial || {});
 
     let activePreset = fin.preset || "";
@@ -302,7 +303,8 @@
       h("option", { value: "hatch" }, "鋼筆排線（Hatching）"),
       h("option", { value: "crosshatch" }, "交叉排線（Cross-hatching）"),
       h("option", { value: "bayer" }, "有序網點（Bayer 4×4）"),
-      h("option", { value: "flat" }, "連續灰階（Flat）"));
+      h("option", { value: "flat" }, "連續灰階（Flat）"),
+      h("option", { value: "sheet" }, "網點紙（四階＋漸層網）"));
     toneStyleSel.value = fin.tone_style || "dots";
 
     const numInput = (val, step, min, max) => h("input", { type: "number", value: String(val), step: String(step), min: String(min), max: String(max), style: { width: "6rem" } });
@@ -314,6 +316,19 @@
     const sharpenIn = numInput(fin.sharpen ?? 0.0, 0.2, 0, 3);
     const lineStrengthIn = numInput(fin.line_strength ?? 1.0, 0.2, 0, 3);
     const lineCrispBox = h("input", { type: "checkbox", checked: Boolean(fin.line_crisp) });
+    // 網點紙（四階）專用
+    const sheetLightIn = numInput(fin.sheet_light ?? 0.18, 0.01, 0.02, 0.9);
+    const sheetDarkIn = numInput(fin.sheet_dark ?? 0.42, 0.01, 0.02, 0.95);
+    const gradationIn = numInput(fin.gradation ?? 1.0, 0.05, 0, 1);
+    const whiteLinesIn = numInput(fin.white_lines ?? 0.4, 0.05, 0, 1);
+    const sheetRow = h("div", { class: "row" },
+      h("label", { class: "field", title: "淺網那一階的網點覆蓋率" }, "淺網濃度（0.02–0.9）", sheetLightIn),
+      h("label", { class: "field", title: "深網那一階的網點覆蓋率" }, "深網濃度（0.02–0.95）", sheetDarkIn),
+      h("label", { class: "field", title: "原圖是平滑漸層的地方，網點跟著明暗連續變化；0＝只用四階平塗" }, "漸層網（0–1）", gradationIn),
+      h("label", { class: "field", title: "實黑裡的主要摺痕、接縫挖成細白線；0＝不挖" }, "實黑白線（0–1）", whiteLinesIn));
+    const syncSheet = () => { sheetRow.hidden = toneStyleSel.value !== "sheet"; };
+    toneStyleSel.addEventListener("change", syncSheet);
+    syncSheet();
 
     const makeColorPair = (initial) => {
       const hex = /^#[0-9a-fA-F]{6}$/.test(initial || "") ? initial.toUpperCase() : "#141414";
@@ -358,6 +373,7 @@
         h("label", { class: "field" }, "角度（°）", angleIn),
         h("label", { class: "field" }, "黑切（0–0.7）", blackIn),
         h("label", { class: "field" }, "白切（0.3–1）", whiteIn)),
+      sheetRow,
       h("div", { class: "row" },
         h("label", { class: "field", title: "1.0＝原樣；大於 1 拉開黑白對比（彩圖轉黑白建議 1.2–1.5）" }, "對比強化（0.5–2.5）", contrastIn),
         h("label", { class: "field", title: "轉網點前先做 UnsharpMask 銳化（0＝關閉；彩圖建議 1.0–1.8）" }, "前置銳化（0–3）", sharpenIn),
@@ -557,6 +573,7 @@
             activePreset = id;
             modeSel.value = p.mode || "off";
             toneStyleSel.value = p.tone_style || "dots";
+            syncSheet();
             cellIn.value = String(p.tone_cell ?? 4.5);
             angleIn.value = String(p.tone_angle ?? 45);
             blackIn.value = String(p.black_cut ?? 0.18);
@@ -621,6 +638,10 @@
       colors: colorsIn.value,
       dither: Number(ditherIn.value),
       blend: Number(blendIn.value),
+      sheet_light: Number(sheetLightIn.value),
+      sheet_dark: Number(sheetDarkIn.value),
+      gradation: Number(gradationIn.value),
+      white_lines: Number(whiteLinesIn.value),
       regions: Object.assign({
         enabled: Boolean(regEnabled.checked),
         use_depth: Boolean(useDepth.checked),

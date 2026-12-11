@@ -17,7 +17,9 @@ from . import stylize
 PALETTES_FILE = Path(__file__).resolve().parent / "data" / "comic_palettes.json"
 
 FINISH_MODES = ("off", "screentone", "palette")
-TONE_STYLES = ("dots", "hatch", "crosshatch", "bayer", "flat")
+TONE_STYLES = ("dots", "hatch", "crosshatch", "bayer", "flat", "sheet")
+# sheet＝網點紙（四階）：明暗先分成「紙白／淺網／深網／實黑」四塊平塗區，小碎塊併進周圍，
+# 原圖是平滑漸層的地方改用漸層網；讀明暗時先把線條遮掉（線旁不會多一圈點），實黑裡的主要摺痕挖成白線。
 # 分區網點：人物／背景（第 1 階段）、背景遠近（第 2 階段，深度）、人物的皮膚／頭髮／衣服（第 3 階段）。
 # same＝沿用上面的主設定；custom＝這一區自己的樣式／大小／角度；lines＝不上網點，只留線稿與實黑；
 # solid＝整區塗墨（只留高光與線稿），例如黑髮
@@ -90,6 +92,12 @@ def default_finish():
         "colors": ["#141414", "#555555", "#B8B8B8", "#FFFFFF"],
         "dither": 0.05,
         "blend": 1.0,
+        # 網點紙（四階）專用
+        "sheet_light": 0.18,      # 淺網的網點覆蓋率
+        "sheet_dark": 0.42,       # 深網的網點覆蓋率
+        "gradation": 1.0,         # 漸層網：原圖平滑漸層的地方，網點跟著明暗連續變化（0＝只用平塗四階）
+        "white_lines": 0.4,       # 實黑裡的主要摺痕、接縫挖成白線（0＝不挖）
+        "pen_threshold": 0.3,     # 接了外部線稿（pen_lines）時，比這個強的線才畫上去
         "regions": default_regions(),
         "style": stylize.default_style(),
     }
@@ -235,6 +243,11 @@ def normalize_finish(raw):
         "colors": colors or list(base["colors"]),
         "dither": _clamp_float(raw.get("dither"), 0.0, 0.25, base["dither"], "dither"),
         "blend": _clamp_float(raw.get("blend"), 0.0, 1.0, base["blend"], "blend"),
+        "sheet_light": _clamp_float(raw.get("sheet_light"), 0.02, 0.9, base["sheet_light"], "sheet_light"),
+        "sheet_dark": _clamp_float(raw.get("sheet_dark"), 0.02, 0.95, base["sheet_dark"], "sheet_dark"),
+        "gradation": _clamp_float(raw.get("gradation"), 0.0, 1.0, base["gradation"], "gradation"),
+        "white_lines": _clamp_float(raw.get("white_lines"), 0.0, 1.0, base["white_lines"], "white_lines"),
+        "pen_threshold": _clamp_float(raw.get("pen_threshold"), 0.05, 0.95, base["pen_threshold"], "pen_threshold"),
         "regions": normalize_regions(raw.get("regions")),
         "style": stylize.normalize_style(raw.get("style")),
     }
@@ -391,9 +404,132 @@ def _extract_lineart_mask(lum, strength=1.0, crisp=False):
     return diff.point(lut)
 
 
+def _sheet_scale(size):
+    return max(0.35, size[0] / 1024.0)
+
+
+def _odd(n):
+    n = max(3, int(round(n)))
+    return n if n % 2 else n + 1
+
+
+def _sheet_value(lum, ink, k):
+    """讀明暗時把線條遮掉：線條像素用周圍較亮的值補上（不會在線旁留暗暈），原圖已有的網點與細灰順便平均掉，
+    再用中值濾波保邊壓平。"""
+    v = lum
+    for _ in range(3):                                   # 線條由外往內用鄰近的亮值填掉
+        v = Image.composite(v.filter(ImageFilter.MaxFilter(_odd(3 * k))), lum, ink)
+        lum = v
+    v = v.filter(ImageFilter.GaussianBlur(2.5 * k))
+    for _ in range(2):
+        v = v.filter(ImageFilter.MedianFilter(_odd(5 * k)))
+    return v
+
+
+def _sheet_levels(value, white, black, k):
+    """明暗 → 四階（0 紙白、1 淺網、2 深網、3 實黑），小碎塊用多數決併進周圍。回傳 L 圖（值 0..3）。"""
+    split = (white + black) / 2.0
+    w_t, s_t, b_t = int(white * 255), int(split * 255), int(black * 255)
+    lut = [0 if i >= w_t else 1 if i >= s_t else 2 if i >= b_t else 3 for i in range(256)]
+    level = value.point(lut)
+    w, h = level.size
+    small = level.resize((max(1, w // 2), max(1, h // 2)), Image.NEAREST)
+    for _ in range(2):                                   # 半尺寸做多數決，速度快、碎塊併得乾淨
+        small = small.filter(ImageFilter.ModeFilter(_odd(5 * k)))
+    return small.resize((w, h), Image.NEAREST).filter(ImageFilter.ModeFilter(3))
+
+
+def _sheet_ramp(value, k):
+    """原圖是大範圍平滑漸層（不是銳利邊界、也不是細碎紋理）的地方：L 遮罩 0..255。
+
+    在很模糊的明暗上看坡度：坡度小但穩定＝漸層（例如陰影慢慢變暗）；陡的是色塊邊界，交給四階處理。"""
+    vs = value.filter(ImageFilter.GaussianBlur(6 * k))
+    step = max(3, int(round(4 * k)))
+    gx = ImageChops.difference(vs, ImageChops.offset(vs, step, 0))
+    gy = ImageChops.difference(vs, ImageChops.offset(vs, 0, step))
+    grad = ImageChops.lighter(gx, gy)
+    band = grad.point([0 if i < 2 else 255 if i <= 8 else max(0, 255 - (i - 8) * 50) for i in range(256)])
+    band = band.filter(ImageFilter.MinFilter(_odd(7 * k)))          # 要連成一大片才算漸層
+    return band.filter(ImageFilter.GaussianBlur(5 * k))
+
+
+def _apply_sheet(rgb_img, spec, lighten=0.0, lines_only=False, solid=False):
+    """網點紙（四階）。和 _apply_screentone 一樣回傳 RGB（墨色／紙色）。"""
+    w, h = rgb_img.size
+    k = _sheet_scale((w, h))
+    lum = rgb_img.convert("L")
+    sharpen = float(spec.get("sharpen", 0.0))
+    if sharpen > 0.0:
+        lum = lum.filter(ImageFilter.UnsharpMask(radius=1.4, percent=int(round(sharpen * 120.0)), threshold=2))
+    contrast = float(spec.get("contrast", 1.0))
+    if abs(contrast - 1.0) > 1e-3:
+        lum = lum.point([max(0, min(255, int(round(((i / 255.0 - 0.5) * contrast + 0.5) * 255.0)))) for i in range(256)])
+    black = float(spec["black_cut"])
+    white = float(spec["white_cut"])
+    # 線條（細墨線）與實黑：實黑用稍微模糊後的亮度判斷，雜點不會變成黑塊
+    lines = _extract_lineart_mask(lum, strength=max(0.3, float(spec.get("line_strength", 1.0))), crisp=True)
+    lines = lines.filter(ImageFilter.MedianFilter(3))                 # 孤立雜點（原圖的網點）去掉
+    b_thr = int(round(black * 255.0))
+    solid_ink = lum.filter(ImageFilter.GaussianBlur(1.5 * k)).point(lambda v: 255 if v <= b_thr else 0)
+    pen = spec.get("_pen")
+    if pen is not None:
+        pen = pen.convert("L")
+        if pen.size != (w, h):
+            pen = pen.resize((w, h), Image.BILINEAR)
+        p_thr = int(round(float(spec.get("pen_threshold", 0.3)) * 255))
+        lines = ImageChops.lighter(lines, pen.point(lambda v: 255 if v > p_thr else 0))
+    ink = ImageChops.lighter(lines, solid_ink)
+
+    value = _sheet_value(lum, ink, k)
+    if lighten > 0.0:
+        kk = float(lighten)
+        value = value.point(lambda v: int(round(v + (255 - v) * kk)))
+    level = _sheet_levels(value, white, black, k)
+
+    if solid:
+        page = Image.new("L", (w, h), 255)               # 255＝墨
+        page = ImageChops.multiply(page, value.point(lambda v: 0 if v >= int(white * 255) else 255))
+    elif lines_only:
+        page = level.point(lambda v: 255 if v == 3 else 0)
+    else:
+        light, dark = float(spec["sheet_light"]), float(spec["sheet_dark"])
+        # 每一階的網點覆蓋率 → 給網點圖案比較用的「亮度」（越亮點越小）
+        cover = level.point([int(round(255 * (1 - c))) for c in (0.0, light, dark, 1.0)] + [255] * 252)
+        grad = float(spec.get("gradation", 0.0))
+        if grad > 0.0:
+            span = max(1, int(white * 255) - int(black * 255))
+            cont = value.point(lambda v: max(0, min(255, int(round((v - black * 255) / span * 255)))))
+            ramp = _sheet_ramp(value, k).point(lambda v: int(v * grad))
+            ramp = ImageChops.multiply(ramp, level.point(lambda v: 255 if v in (1, 2) else 0))   # 只在網點區
+            cover = Image.composite(cont, cover, ramp)
+        pattern = _make_rotated_pattern(w, h, "dots", spec["tone_cell"], spec["tone_angle"])
+        paper = ImageChops.subtract(cover, pattern).point(lambda v: 255 if v > 0 else 0)
+        page = ImageChops.invert(paper)
+        page = ImageChops.lighter(page, level.point(lambda v: 255 if v == 3 else 0))
+    page = ImageChops.lighter(page, ink)
+
+    wl = float(spec.get("white_lines", 0.0))
+    if wl > 0.0 and not lines_only:
+        # 實黑裡看不見的黑線：主要的摺痕、接縫挖成細白線；實黑區先縮一圈，外輪廓保持黑
+        beta = level.point(lambda v: 255 if v == 3 else 0).filter(ImageFilter.MinFilter(_odd(3 * k)))
+        dark_lum = lum.point(lambda v: min(255, v * 4))                 # 把暗部拉開才看得到摺痕
+        cuts = _extract_lineart_mask(dark_lum, strength=0.6 + 1.6 * wl, crisp=True)
+        if pen is not None:
+            cuts = pen.point(lambda v: 255 if v > int((1 - wl) * 255) else 0)
+        cuts = cuts.filter(ImageFilter.MedianFilter(3)).filter(ImageFilter.MinFilter(3) if k >= 1.6 else ImageFilter.MedianFilter(3))
+        cuts = ImageChops.multiply(cuts, beta)
+        page = ImageChops.subtract(page, cuts)
+
+    ink_img = Image.new("RGB", (w, h), hex_to_rgb(spec["ink_color"]))
+    paper_img = Image.new("RGB", (w, h), hex_to_rgb(spec["paper_color"]))
+    return Image.composite(ink_img, paper_img, page)
+
+
 def _apply_screentone(rgb_img, spec, lighten=0.0, lines_only=False, solid=False):
     """lighten：把中間調往白推（0..0.9，網點變稀）；lines_only：不上網點，只留線稿與實黑；
     solid：整區塗墨，只留高光（亮過白切的地方）。"""
+    if spec["tone_style"] == "sheet":
+        return _apply_sheet(rgb_img, spec, lighten=lighten, lines_only=lines_only, solid=solid)
     w, h = rgb_img.size
     lum = rgb_img.convert("L")
     sharpen = float(spec.get("sharpen", 0.0))
@@ -553,12 +689,15 @@ def apply_regions(rgb_img, spec, person, depth=None, parts=None):
     return result
 
 
-def apply_finish(image, raw_spec, person=None, depth=None, parts=None):
+def apply_finish(image, raw_spec, person=None, depth=None, parts=None, pen=None):
     """把限定色碼或漫畫網點套到單張圖上；``mode == 'off'`` 時原樣回傳。
 
     person／depth／parts：這張圖的遮罩（已經和 image 對齊；見 t2c/regions.py）。網點模式且開了分區時，
-    各區用 finish.regions 的設定；沒給人物遮罩就整張用主設定。"""
+    各區用 finish.regions 的設定；沒給人物遮罩就整張用主設定。
+    pen：外部線稿（白線黑底，例如 Manga Lineart），只有網點紙（四階）會用：比 pen_threshold 強的線畫在最上層。"""
     spec = normalize_finish(raw_spec)
+    if pen is not None:
+        spec["_pen"] = pen
     style = spec["style"]
     toning = spec["mode"] != "off" and float(spec["blend"]) > 0.0
     if not toning and not stylize.active(style):

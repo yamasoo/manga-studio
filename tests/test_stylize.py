@@ -96,3 +96,62 @@ def test_filters_are_deterministic():
     a = finish.apply_finish(_scene(), {"mode": "off", "style": {"filter": "riso"}})
     b = finish.apply_finish(_scene(), {"mode": "off", "style": {"filter": "riso"}})
     assert a.tobytes() == b.tobytes()
+
+
+# ---------------------------------------------------------------------------------------- 網點紙（四階）
+
+def _gradient_scene(size=(320, 240)):
+    img = Image.new("RGB", size, "white")
+    d = ImageDraw.Draw(img)
+    for x in range(size[0]):                        # 左右平滑漸層
+        v = int(255 - 200 * x / size[0])
+        d.line((x, 120, x, 239), fill=(v, v, v))
+    d.rectangle((20, 20, 140, 100), fill=(150, 150, 150))   # 一塊平塗灰
+    d.rectangle((180, 20, 300, 100), fill=(10, 10, 10))      # 實黑
+    d.line((185, 60, 295, 60), fill=(40, 40, 40), width=2)    # 實黑裡的摺痕
+    d.line((0, 110, 319, 110), fill=(0, 0, 0), width=2)       # 一條墨線
+    return img
+
+
+def test_sheet_is_two_tone_and_keeps_size():
+    out = finish.apply_finish(_gradient_scene(), {"mode": "screentone", "tone_style": "sheet", "tone_cell": 3})
+    assert out.size == (320, 240)
+    hist = out.convert("L").histogram()
+    assert hist[0] + hist[20] + hist[255] >= 0.98 * 320 * 240 or sum(hist[:40]) + sum(hist[215:]) >= 0.98 * 320 * 240
+
+
+def test_sheet_flat_area_is_uniform_tone_sheet():
+    out = finish.apply_finish(_gradient_scene(), {"mode": "screentone", "tone_style": "sheet", "tone_cell": 3,
+                                                  "gradation": 0, "white_lines": 0}).convert("L")
+    flat = out.crop((40, 40, 120, 80))
+    dark = sum(1 for v in flat.getdata() if v < 128) / (80 * 40)
+    assert 0.05 < dark < 0.7                         # 平塗灰 → 網點（不是全白也不是全黑）
+
+
+def test_sheet_white_lines_cut_into_black():
+    base = {"mode": "screentone", "tone_style": "sheet", "tone_cell": 3}
+    on = finish.apply_finish(_gradient_scene(), dict(base, white_lines=0.8)).convert("L").crop((200, 50, 280, 70))
+    off = finish.apply_finish(_gradient_scene(), dict(base, white_lines=0)).convert("L").crop((200, 50, 280, 70))
+    lights = lambda im: sum(1 for v in im.getdata() if v > 128)
+    assert lights(on) > lights(off)
+
+
+def test_sheet_pen_lines_are_drawn():
+    pen = Image.new("L", (320, 240), 0)
+    ImageDraw.Draw(pen).line((10, 10, 10, 230), fill=255, width=2)
+    out = finish.apply_finish(_gradient_scene(), {"mode": "screentone", "tone_style": "sheet"}, pen=pen).convert("L")
+    assert out.getpixel((10, 50)) < 64
+
+
+def test_sheet_params_normalize():
+    s = finish.normalize_finish({"mode": "screentone", "tone_style": "SHEET", "sheet_light": 5, "gradation": -1})
+    assert s["tone_style"] == "sheet" and s["sheet_light"] == 0.9 and s["gradation"] == 0.0
+    r = finish.normalize_finish({"mode": "screentone", "regions": {"enabled": True, "person": {"tone": "custom", "tone_style": "sheet"}}})
+    assert r["regions"]["person"]["tone_style"] == "sheet"
+
+
+def test_old_styles_unchanged_by_sheet_params():
+    img = _gradient_scene()
+    a = finish.apply_finish(img, {"mode": "screentone", "tone_style": "dots"})
+    b = finish.apply_finish(img, {"mode": "screentone", "tone_style": "dots", "sheet_light": 0.5, "white_lines": 1})
+    assert a.tobytes() == b.tobytes()
