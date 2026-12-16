@@ -106,8 +106,12 @@ class Project:
     def storyboard_path(self, chapter):
         return self.root / "storyboard" / ("ch%03d.json" % int(chapter))
 
+    def read_storyboard_path(self, chapter):
+        """讀取用的分鏡路徑；統一 adapter 會先找 canonical，再退回舊根目錄。"""
+        return self.storyboard_path(chapter)
+
     def load_storyboard(self, chapter):
-        path = self.storyboard_path(chapter)
+        path = self.read_storyboard_path(chapter)
         if not path.is_file():
             raise ProjectError("找不到分鏡：%s" % path)
         try:
@@ -124,6 +128,10 @@ class Project:
                 return path
         return None
 
+    def source_write_path(self, chapter):
+        """寫入原著時的 canonical 路徑。"""
+        return self.root / "source" / ("ch%03d.txt" % int(chapter))
+
     def load_source(self, chapter):
         path = self.source_path(chapter)
         if path is None:
@@ -135,12 +143,18 @@ class Project:
     def plan_path(self, chapter):
         return self.root / "plan" / ("ch%03d.json" % int(chapter))
 
+    def read_plan_path(self, chapter):
+        return self.plan_path(chapter)
+
     def scenes_path(self, chapter):
         """切對話（N3）：場 → 旁白／對話／演出，每一句帶 source_para 回指原著段落。"""
         return self.root / "scenes" / ("ch%03d.json" % int(chapter))
 
+    def read_scenes_path(self, chapter):
+        return self.scenes_path(chapter)
+
     def load_scenes(self, chapter):
-        path = self.scenes_path(chapter)
+        path = self.read_scenes_path(chapter)
         if not path.is_file():
             return None
         try:
@@ -151,8 +165,11 @@ class Project:
     def script_path(self, chapter):
         return self.root / "script" / ("ch%03d.md" % int(chapter))
 
+    def read_script_path(self, chapter):
+        return self.script_path(chapter)
+
     def load_plan(self, chapter):
-        path = self.plan_path(chapter)
+        path = self.read_plan_path(chapter)
         if not path.is_file():
             raise ProjectError("找不到改編規劃：%s（先執行 plan 階段）" % path)
         try:
@@ -164,6 +181,19 @@ class Project:
         path = self.root.joinpath(*parts)
         path.mkdir(parents=True, exist_ok=True)
         return path
+
+    # --- 章節與各階段資料夾（adapter 會覆寫成統一專案的位置） -------------------
+    def chapter_dirs(self):
+        return [self.root / "source", self.root / "plan", self.root / "script", self.root / "storyboard"]
+
+    def source_dirs(self):
+        return [self.root / "source"]
+
+    def storyboard_dirs(self):
+        return [self.root / "storyboard"]
+
+    def plan_dirs(self):
+        return [self.root / "plan"]
 
 
 VERSION_LOG = "version.txt"

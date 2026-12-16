@@ -103,7 +103,8 @@ def shot_key(shot):
 
 OUTFIT_NONE = "none"
 OUTFIT_STATES = ("normal", "disheveled", "partial", "nude")
-OUTFIT_MODES = ("keep", "bottom_only", "skip")
+OUTFIT_MODES = ("keep", "bottom_only", "skip", "none")   # none＝這個分級禁用（例如 all_ages 不准全裸），compile 會擋
+RATINGS = ("all_ages", "ecchi", "nsfw")
 OUTFIT_STATES_FILE = Path(__file__).resolve().parent / "data" / "outfit_states.json"
 
 
@@ -155,20 +156,29 @@ def load_outfit_states(extra_file=None, project_root=None):
 
 
 def resolve_outfit_state(states, state_id, rating="all_ages"):
-    """查出某個著裝狀態在指定分級下的 (outfit_mode, positive, negative)。"""
+    """查出某個著裝狀態在指定分級下的 (outfit_mode, positive, negative)。
+    分級區塊可寫自己的 outfit_mode 覆寫狀態預設（all_ages 寫 none 表示禁用）；不認得的分級一律當 all_ages。
+    安全回退：all_ages 沒有明寫分級區塊、狀態又是跳過服裝的 skip → 當成禁用，不猜成可以。"""
     sid = str(state_id or "normal").strip() or "normal"
     entry = (states or {}).get(sid)
     if not isinstance(entry, dict):
         return "keep", "", ""
     mode = str(entry.get("outfit_mode") or "keep").strip().lower()
-    if mode not in OUTFIT_MODES:
-        mode = "keep"
     r = str(rating or "all_ages").strip().lower()
+    if r not in RATINGS:
+        r = "all_ages"
     block = entry.get(r) if isinstance(entry.get(r), dict) else (
         entry.get("default") if isinstance(entry.get("default"), dict) else (
             entry.get("all_ages") if isinstance(entry.get("all_ages"), dict) else {}
         )
     )
+    block_mode = str(block.get("outfit_mode") or "").strip().lower()
+    if block_mode:
+        mode = block_mode
+    if mode not in OUTFIT_MODES:
+        mode = "keep"
+    if r == "all_ages" and mode == "skip" and not isinstance(entry.get("all_ages"), dict):
+        mode = "none"
     pos = str(block.get("positive") or "").strip()
     neg = str(block.get("negative") or "").strip()
     return mode, pos, neg
@@ -206,7 +216,7 @@ def caption_parts(card, shot, outfit_id="default", outfit_state="normal", outfit
         text = look_en(card)
         if text:
             out.append({"source": "look_en", "text": text})
-    if outfit_id == OUTFIT_NONE or mode == "skip":
+    if outfit_id == OUTFIT_NONE or mode in ("skip", "none"):
         return out
     fit = outfit(card, outfit_id)
     if mode == "bottom_only":

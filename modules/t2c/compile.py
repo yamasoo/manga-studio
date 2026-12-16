@@ -284,9 +284,13 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
         # 帳單軌（D1）的指紋。這三件事以前混成一種，微5 把它們分開。
         explore, unresolved, fingerprints = [], [], {}
         keys = {}              # P4：分鏡寫的 id → 指紋的鍵（卡片 id、"extra:<id>"；探索用是 None），過期清單判斷「補上卡片了」用
+        reference_chars = []   # 這一格用到的定案角色（id、服裝）；出圖時找定裝圖參考（bible.reference_image）
         proj_cfg = getattr(project, "config", None) or {}
         rating = str(proj_cfg.get("rating") or "all_ages").strip().lower()
-        states = look.load_outfit_states(proj_cfg.get("outfit_states_file"), getattr(project, "root", None))
+        states_file = str(proj_cfg.get("outfit_states_file") or "").strip()
+        if states_file:
+            states_file = layout.project_path(project, states_file)
+        states = look.load_outfit_states(states_file or None, getattr(project, "root", None))
         extra_negs = []
         for entry in chars:
             raw = entry.get("id")
@@ -317,8 +321,13 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
             card = project.characters[cid]
             keys[raw] = cid
             outfit_id = entry.get("outfit") or "default"
+            reference_chars.append({"id": cid, "outfit": outfit_id})
             outfit_state = entry.get("outfit_state") or "normal"
             outfit_mode, state_pos, state_neg = outfit_state_spec(outfit_state, rating, states)
+            if rating == "all_ages" and (outfit_mode == "none" or outfit_id == look.OUTFIT_NONE):
+                raise KeyError("角色「%s」（%s）在 all_ages 分級不准裸露（服裝「%s」、著裝狀態「%s」、outfit_mode %s）；"
+                               "請改用其他著裝狀態，或把作品分級改成 ecchi／nsfw"
+                               % (card.get("name") or cid, cid, outfit_id, outfit_state, outfit_mode))
             if state_neg and state_neg not in extra_negs:
                 extra_negs.append(state_neg)
             fingerprints[cid] = {"outfit": outfit_id, "parts": look.fingerprint(card, shot, outfit_id, outfit_state, outfit_mode=outfit_mode)}
@@ -348,7 +357,9 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
     base_tags = settings.get("base_tags") or ""
     plain_caption = " ".join(c for c in caption if c)
     # 基本畫風：MOSS 放在整格描述的第一句（不要跳脫反斜線）；Anima 由 apply_format 放在最前面
-    moss_caption = (_sentence(base_styles.plain(base_tags)) + " " + plain_caption).strip() if base_tags else plain_caption
+    base_moss = settings.get("base_moss")
+    moss_head = base_moss if base_moss is not None else (base_styles.plain(base_tags) if base_tags else "")
+    moss_caption = (_sentence(moss_head) + " " + plain_caption).strip() if moss_head else plain_caption
     doc = {
         "summary": {"meta": list(settings.get("meta", ["manga panel"])), "caption": moss_caption},
         "items": items,
@@ -374,6 +385,7 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
         "negative": _merge_neg(settings.get("negative", ""), ", ".join(extra_negs)) if extra_negs else settings.get("negative", ""), "seeds": seeds,
         "explore": sorted(explore),
         "cast": keys,
+        "characters": reference_chars,
         # 待補的具名角色與「你是不是要對應到 X」的建議（D11 只給建議，不自動套用）
         "unresolved": unresolved,
         # 帳單軌：這一格用了哪幾段、每段的指紋（卡片改了就算得出哪幾格過期）
@@ -459,6 +471,8 @@ def compile_chapter(project, storyboard, pages_data=None, only_page=None, overri
         "base_names": _base_names(cfg),
     }
     settings["base_tags"] = base_styles.tags(settings["base_names"])
+    if any(base_styles.is_pack(n) for n in settings["base_names"]):
+        settings["base_moss"] = base_styles.moss_text(settings["base_names"])
     settings.update(overrides or {})
     if settings["sfx_mode"] not in SFX_MODES:
         raise CompileError("sfx_mode 只能是 %s" % "、".join(sorted(SFX_MODES)))

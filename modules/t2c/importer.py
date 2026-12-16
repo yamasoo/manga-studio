@@ -26,14 +26,15 @@ from xml.etree import ElementTree as ET
 MAX_TITLE = 30
 MAX_CHAPTER = 999
 BACKUP_KEEP = 10
+MAX_UPLOAD_MB = 300          # config.json import.max_upload_mb 讀不到時的後備值（與 studio/config.py 預設一致）
 TEXT_EXTS = (".txt", ".md", ".markdown", ".text", "")
 MODE_CHOICES = ("auto", "chapter", "markdown")
 NUMBERING_CHOICES = ("auto", "titles", "sequential")
-CONFLICT_CHOICES = ("skip", "overwrite")
+CONFLICT_CHOICES = ("skip", "overwrite", "append")
 
 NUM = r"[0-9０-９一二三四五六七八九十百千零〇兩]+"
 SEP = r"(?:\s*$|[\s:：、.．·\-—　]+(.*?)\s*$)"
-CHAPTER_RE = re.compile(r"^\s*(?:#{1,4}\s*)?第\s*(" + NUM + r")\s*[章回節话話]" + SEP)
+CHAPTER_RE = re.compile(r"^\s*(?:#{1,4}\s*)?第\s*(" + NUM + r")\s*[章回節话話集]" + SEP)
 EN_RE = re.compile(r"^\s*(?:#{1,4}\s*)?chapter\s*(\d+|[IVXLC]+)" + SEP, re.I)   # 阿拉伯數字或羅馬數字（CHAPTER VI）
 # 英文的「PART II」單獨一行：卷名，不當成章節，也不放進正文（下一行若是全大寫的卷名也一起略過）
 EN_PART_RE = re.compile(r"^\s*(?:PART|Part)\s+([IVXLC]+|\d+)\s*$")
@@ -41,8 +42,8 @@ EN_PART_RE = re.compile(r"^\s*(?:PART|Part)\s+([IVXLC]+|\d+)\s*$")
 SPECIAL_RE = re.compile(r"^\s*(?:#{1,4}\s*)?(序章|序幕|楔子|引子|序|尾聲|終章|後記|番外(?:\s*" + NUM + r")?"
                         r"|(?i:prologue|epilogue|interlude|afterword)"
                         r"|プロローグ|エピローグ|幕間|(?:閑話|番外編)(?:\s*" + NUM + r")?)" + SEP)
-VOLUME_RE = re.compile(r"^\s*(?:#{1,4}\s*)?第\s*" + NUM + r"\s*[卷部集篇]\b.*$|^\s*(?:#{1,4}\s*)?第\s*" + NUM + r"\s*[卷部集篇](\s|$|[:：])")
-MD_HEAD_RE = re.compile(r"^\s*#{1,3}\s+(.+?)\s*$")
+VOLUME_RE = re.compile(r"^\s*(?:#{1,4}\s*)?第\s*" + NUM + r"\s*[卷部篇]\b.*$|^\s*(?:#{1,4}\s*)?第\s*" + NUM + r"\s*[卷部篇](\s|$|[:：])")
+MD_HEAD_RE = re.compile(r"^\s*#{1,6}\s+(.+?)\s*$")
 
 _CN = {c: i for i, c in enumerate("零一二三四五六七八九")}
 _CN.update({"〇": 0, "兩": 2})
@@ -93,25 +94,65 @@ def decode(data):
     return data.decode("utf-8", "replace"), "UTF-8（有無法辨識的字元）"
 
 
-def read_docx(source):
+def _limit_bytes():
+    """匯入檔與 DOCX 解壓內容的上限（bytes）：config.json 的 import.max_upload_mb，讀不到就用 300 MB。"""
+    mb = float(MAX_UPLOAD_MB)
+    try:
+        from studio import config as studio_config
+        raw = (studio_config.load_config().get("import") or {}).get("max_upload_mb")
+        if raw is not None:
+            mb = float(raw)
+    except Exception:
+        pass
+    if mb <= 0:
+        mb = float(MAX_UPLOAD_MB)
+    return int(mb * 1024 * 1024)
+
+
+def _too_large(name, what, limit):
+    return ImporterError("%s%s太大（超過 %g MB 上限）；請縮小檔案或調高 config.json 的 import.max_upload_mb"
+                         % (name, what, limit / (1024.0 * 1024.0)))
+
+
+def _read_limited(path, name, limit):
+    """最多讀 limit + 1 bytes，超過就丟 ImporterError（不先把整個檔案吃進記憶體）。"""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(limit + 1)
+    except OSError as error:
+        raise ImporterError("讀不到檔案%s：%s" % (name, error))
+    if len(data) > limit:
+        raise _too_large(name, "", limit)
+    return data
+
+
+def read_docx(source, warnings=None):
     """.docx → 文字。source 可以是 Path，也可以是檔案內容（bytes）。段落之間空一行。
 
     只用 zipfile＋ElementTree 讀 `word/document.xml`；不支援舊版 .doc。
+    Heading 樣式的段落會加上 Markdown 的 # 前綴，讓切章看得到結構；
+    巢狀段落只算一次（不重複收錄）；圖片略過並寫進 warnings（如果呼叫端有傳 list）。
     """
+    limit = _limit_bytes()
     if isinstance(source, (bytes, bytearray)):
         data = bytes(source)
         name = "這個 .docx"
+        if len(data) > limit:
+            raise _too_large(name, "", limit)
     else:
         path = Path(source)
         name = "「%s」" % path.name
-        try:
-            data = path.read_bytes()
-        except OSError as error:
-            raise ImporterError("讀不到檔案%s：%s" % (name, error))
+        data = _read_limited(path, name, limit)
     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
-            xml = z.read("word/document.xml")
+            info = z.getinfo("word/document.xml")
+            if info.file_size > limit:
+                raise _too_large(name, "的內容（解壓後）", limit)
+            with z.open(info) as entry:
+                xml = entry.read(limit + 1)
+            if len(xml) > limit:
+                raise _too_large(name, "的內容（解壓後）", limit)
     except (zipfile.BadZipFile, KeyError):
         raise ImporterError("%s打不開，可能已損毀，或其實是舊版 .doc 格式（請在 Word 另存成 .docx）" % name)
     try:
@@ -119,30 +160,59 @@ def read_docx(source):
     except ET.ParseError as error:
         raise ImporterError("%s的 XML 讀不懂：%s" % (name, error))
     W = "{%s}" % ns["w"]
+
+    def _para_text(p):
+        buf = []
+
+        def walk(node):
+            for child in node:
+                if child.tag == W + "p":
+                    continue          # 巢狀段落（文字方塊等）由 root.iter 另外處理，外層不重複收
+                if child.tag == W + "t":
+                    buf.append(child.text or "")
+                elif child.tag == W + "tab":
+                    buf.append("　")
+                elif child.tag in (W + "br", W + "cr"):
+                    buf.append("\n")
+                else:
+                    walk(child)
+
+        walk(p)
+        return "".join(buf)
+
+    def _heading_level(p):
+        ppr = p.find(W + "pPr")
+        style = ppr.find(W + "pStyle") if ppr is not None else None
+        val = (style.get(W + "val") or "").strip() if style is not None else ""
+        m = re.match(r"^(?:heading|標題|标题)\s*([1-6])$", val, re.I)
+        if m:
+            return int(m.group(1))
+        if re.fullmatch(r"[1-6]", val):
+            return int(val)
+        return 0
+
     paras = []
     for p in root.iter(W + "p"):
-        buf = []
-        for node in p.iter():
-            if node.tag == W + "t":
-                buf.append(node.text or "")
-            elif node.tag == W + "tab":
-                buf.append("　")
-            elif node.tag in (W + "br", W + "cr"):
-                buf.append("\n")
-        paras.append("".join(buf))
+        text = _para_text(p)
+        if not text.strip():
+            continue
+        level = _heading_level(p)
+        if level and not text.lstrip().startswith("#"):
+            text = "#" * level + " " + text.lstrip()
+        paras.append(text)
+    images = sum(1 for node in root.iter() if node.tag in (W + "drawing", W + "pict", W + "object"))
+    if images and warnings is not None:
+        warnings.append("DOCX 內有 %d 張圖片，這次只匯入文字，圖片沒有匯入。" % images)
     return "\n\n".join(paras)
 
 
-def read_source(path):
+def read_source(path, warnings=None):
     """Path → (文字, 編碼名稱)。支援 .txt／.md／.docx，副檔名不分大小寫。"""
     path = Path(path)
-    try:
-        data = path.read_bytes()
-    except OSError as error:
-        raise ImporterError("讀不到檔案「%s」：%s" % (path.name, error))
+    data = _read_limited(path, "「%s」" % path.name, _limit_bytes())
     ext = path.suffix.lower()
     if ext == ".docx":
-        return read_docx(data), "Word"
+        return read_docx(data, warnings), "Word"
     if ext in TEXT_EXTS:
         return decode(data)
     raise ImporterError("不支援「%s」的格式；可以匯入 .txt、.md、.docx" % path.name)
@@ -158,11 +228,11 @@ def _as_paths(files):
     return paths
 
 
-def load_sources(files):
+def load_sources(files, warnings=None):
     """讀一批檔案 → [{"path", "name", "text", "encoding"}]（依檔名自然排序）。"""
     out = []
     for path in _as_paths(files):
-        text, encoding = read_source(path)
+        text, encoding = read_source(path, warnings)
         out.append({"path": str(path), "name": path.name, "text": text, "encoding": encoding})
     return out
 
@@ -346,7 +416,8 @@ def _split(lines, mode, stats=None):
         s = ln.strip()
         if skip_part_title and s:
             skip_part_title = False
-            if len(s) <= 60 and s == s.upper() and not re.search(r"[.!?]$", s):
+            is_heading = bool(_heading(ln, mode)) or bool(EN_PART_RE.match(s)) or bool(VOLUME_RE.match(s))
+            if not is_heading and len(s) <= 60 and s == s.upper() and not re.search(r"[.!?]$", s):
                 continue   # 「PART II」下一行的卷名（THE SEA COOK）
         if len(s) <= 40 and VOLUME_RE.match(s):
             continue  # 卷名：不當成章節，也不放進正文
@@ -476,7 +547,7 @@ def plan(files, opts=None):
     if convert and not has_opencc():
         warnings.append("沒有安裝 OpenCC，這次略過簡轉繁（要轉請執行 pip install opencc-python-reimplemented）。")
         convert = False
-    sources = load_sources(files)
+    sources = load_sources(files, warnings)
     infos, chapters, preface_all = [], [], []
     simp_total = 0
     stats = {}
@@ -503,20 +574,24 @@ def plan(files, opts=None):
         body = "\n\n".join(p for _, p in preface_all)
         chapters.insert(0, {"num": None, "title": str(opts.get("preface_title") or "序章"), "heading": "", "body": body})
         preface_all = []
-    # 編號：標題上的章號遞增且不重複就沿用，否則依順序重新編號
+    # 編號：標題上的章號遞增且不重複就沿用，否則依順序重新編號（不能默默改號，要警告）
     nums = [c["num"] for c in chapters]
-    use_titles = numbering != "sequential" and all(n is not None for n in nums) \
-        and all(b > a for a, b in zip(nums, nums[1:]))
-    if use_titles:
-        bad = [n for n in nums if not (isinstance(n, int) and 1 <= n <= MAX_CHAPTER)]
-        if bad:
-            if numbering == "titles":
-                raise ImporterError("標題上的章號有 0 或超過 %d，不能當成 source/chNNN.txt 的檔名；"
-                                    "請改用「依順序重新編號」（--numbering sequential）" % MAX_CHAPTER)
-            use_titles = False
-            warnings.append("標題上的章號有 0 或超過 %d，改成依順序重新編號。" % MAX_CHAPTER)
+    renumber_reason = ""
+    if chapters:
+        if any(not isinstance(n, int) for n in nums):
+            renumber_reason = "有些章節標題上沒有章號"
+        elif any(not (1 <= n <= MAX_CHAPTER) for n in nums):
+            renumber_reason = "標題上的章號有 0 或超過 %d" % MAX_CHAPTER
+        elif any(b <= a for a, b in zip(nums, nums[1:])):
+            renumber_reason = "標題上的章號有重複、跳號或倒退"
+    use_titles = numbering != "sequential" and not renumber_reason
     if numbering == "titles" and not use_titles:
+        if renumber_reason:
+            raise ImporterError("%s，不能照標題章號編號；請改用「依順序重新編號」（--numbering sequential）"
+                                % renumber_reason)
         raise ImporterError("標題上的章號不連續、重複或有缺（例如有楔子、番外），請改用「依順序重新編號」")
+    if renumber_reason and numbering != "sequential":
+        warnings.append("%s，已從第 %d 章起依順序重新編號（沒有沿用標題上的章號）。" % (renumber_reason, start))
     for i, c in enumerate(chapters):
         c["no"] = c["num"] if use_titles else start + i
         c["text"] = normalize(c["body"], lang)
@@ -539,6 +614,9 @@ def plan(files, opts=None):
         warnings.append("第一個章節標題之前有 %d %s（例如書名、簡介、楔子），預設不會匯入；"
                         "需要的話勾選「把開頭的文字當成一章」。" % (n, uz))
     return {"sources": infos, "chapters": chapters, "warnings": warnings, "numbered_by_title": use_titles,
+            "renumbered": bool(chapters) and not use_titles, "start": start,
+            "numbering": "titles" if use_titles else "sequential",
+            "mapping": [{"from": c.get("num"), "to": c["no"]} for c in chapters],
             "preface": [{"name": n, "chars": count_text(p, lang), "preview": p.strip()[:80]} for n, p in preface_all]}
 
 
@@ -651,12 +729,29 @@ def _rel(path, root):
     return str(Path(path).relative_to(root)).replace("\\", "/")
 
 
+def _dest_folder(root, dest):
+    """相對專案根目錄的目的資料夾（預設 source）；拒絕絕對路徑與 .. 穿越。"""
+    rel = str(dest or "source").replace("\\", "/").strip("/")
+    parts = [part for part in rel.split("/") if part]
+    if not parts or any(part in (".", "..") for part in parts):
+        raise ImporterError("匯入的目的資料夾不合法：%r" % (dest,))
+    target = root.joinpath(*parts).resolve()
+    if target != root and root not in target.parents:
+        raise ImporterError("匯入的目的資料夾超出專案：%r" % (dest,))
+    return target
+
+
 def commit(project, files, opts=None):
-    """把 plan() 的章節寫進專案的 source/chNNN.txt。
+    """把 plan() 的章節寫進專案的 source/chNNN.txt（可用 opts["dest"] 改目的資料夾）。
 
     project：漫畫專案資料夾（Path）或 `t2c.project.Project`。
-    opts：plan() 的選項＋conflict（skip／overwrite）。
-    回傳 {"project", "written", "skipped", "replaced", "backups", "chars", "warnings"}。
+    opts：plan() 的選項＋
+      conflict：skip（預設，既有章不覆蓋）／overwrite（備份後覆蓋）／
+                append（新章接在既有最後一章之後，章號重新對應）
+      dest：相對專案根目錄的目的資料夾，預設 "source"
+      remove_stale：True 才移除這次匯入沒包含的舊章節（append 模式不適用；移除前備份）
+    回傳 {"project", "dest", "written", "skipped", "replaced", "backups", "removed",
+          "removed_backups", "mapping", "chars", "warnings", "numbered_by_title", "renumbered"}。
     """
     opts = dict(opts or {})
     conflict = str(opts.get("conflict") or "skip")
@@ -673,17 +768,28 @@ def commit(project, files, opts=None):
     result = plan(files, opts)
     if not result["chapters"]:
         raise ImporterError("沒有可寫入的章節；請確認檔案裡有文字與章節標題")
-    tdir = root / "source"
+    tdir = _dest_folder(root, opts.get("dest"))
     tdir.mkdir(parents=True, exist_ok=True)
     existing = existing_chapters(tdir)
     stamp = time.strftime("%Y%m%d-%H%M%S")
+    warnings = list(result["warnings"])
+    planned = [int(c["no"]) for c in result["chapters"]]
+    final_nos = list(planned)
+    if conflict == "append" and existing:
+        base = max(existing)
+        final_nos = [base + i for i in range(1, len(planned) + 1)]
+        if final_nos[-1] > MAX_CHAPTER:
+            raise ImporterError("接續匯入會超過章號上限 %d；請先整理既有章節" % MAX_CHAPTER)
+        warnings.append("接續匯入：新章節接在既有第 %d 章之後，章號重新對應為第 %d–%d 章。"
+                        % (base, final_nos[0], final_nos[-1]))
+    source_nos = [c.get("num") if c.get("num") is not None else int(c["no"]) for c in result["chapters"]]
+    mapping = [{"from": a, "to": b} for a, b in zip(source_nos, final_nos)]
     written, skipped, replaced, backups = [], [], [], []
-    for c in result["chapters"]:
-        no = int(c["no"])
+    for c, no in zip(result["chapters"], final_nos):
         title = c["title"] or ""
         text = "# 第%d章%s\n\n%s\n" % (no, (" " + title) if title else "", c["text"].strip())
         olds = existing.get(no) or []
-        if olds and conflict != "overwrite":
+        if olds and conflict == "skip":
             skipped.append(no)
             continue
         target = tdir / ("ch%03d.txt" % no)
@@ -702,6 +808,31 @@ def commit(project, files, opts=None):
         if olds:
             replaced.append(no)
             backups.append({"no": no, "files": made})
-        written.append({"no": no, "file": _rel(target, root), "chars": c["chars"]})
-    return {"project": str(root), "written": written, "skipped": skipped, "replaced": replaced,
-            "backups": backups, "chars": sum(w["chars"] for w in written), "warnings": result["warnings"]}
+        written.append({"no": no, "title": title, "file": _rel(target, root), "chars": c["chars"]})
+
+    removed, removed_backups = [], []
+    if opts.get("remove_stale") and conflict != "append":
+        keep = set(final_nos)
+        for old_no in sorted(existing):
+            if old_no in keep:
+                continue
+            made = []
+            for old in existing[old_no]:
+                bak = _backup(old, root, stamp)
+                made.append(_rel(bak, root))
+                try:
+                    old.unlink()
+                except OSError as error:
+                    raise ImporterError("刪不掉舊章節「%s」：%s（備份在 %s）" % (old.name, error, bak))
+            removed.append(old_no)
+            removed_backups.append({"no": old_no, "files": made})
+        if removed:
+            warnings.append("這次匯入沒有包含第 %s 章，已依 remove_stale 設定備份後移除。"
+                            % "、".join(str(n) for n in removed))
+
+    return {"project": str(root), "dest": _rel(tdir, root), "written": written, "skipped": skipped,
+            "replaced": replaced, "backups": backups, "removed": removed,
+            "removed_backups": removed_backups, "mapping": mapping,
+            "chars": sum(w["chars"] for w in written), "warnings": warnings,
+            "numbered_by_title": result.get("numbered_by_title"),
+            "renumbered": result.get("renumbered")}

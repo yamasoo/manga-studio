@@ -6,11 +6,17 @@
 只用標準函式庫；連不上一律當成「沒在執行」，不丟錯（排程是輔助，不能擋住正常流程）。
 """
 import json
+import os
+import subprocess
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 from . import llm
+
+_LLM_EXE_NAMES = ("llama-server.exe", "llama-server", "basalt.exe", "basalt")
 
 
 def _open(url, data=None, timeout=3.0):
@@ -57,7 +63,105 @@ def llm_running(prov, timeout=2.0):
         return False
 
 
+def _is_llm_image_name(name):
+    base = os.path.basename(str(name or "").strip().replace("\\", "/")).lower()
+    return base in _LLM_EXE_NAMES
+
+
+def _pid_image_name(pid):
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return ""
+    if pid <= 0:
+        return ""
+    if os.name == "nt":
+        try:
+            out = subprocess.check_output(
+                ["tasklist", "/FI", "PID eq %d" % pid, "/FO", "CSV", "/NH"],
+                text=True, errors="replace", timeout=4,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            for line in out.splitlines():
+                line = line.strip()
+                if not line or line.startswith("INFO:"):
+                    continue
+                parts = [p.strip().strip('"') for p in line.split(",")]
+                if len(parts) >= 2 and parts[1].isdigit() and int(parts[1]) == pid:
+                    return parts[0]
+        except Exception:
+            return ""
+        return ""
+    try:
+        return Path("/proc/%d/comm" % pid).read_text(encoding="utf-8", errors="replace").strip()
+    except Exception:
+        return ""
+
+
+def gpu_llm_processes():
+    """透過 nvidia-smi 偵測所有佔用 GPU VRAM 的 llama-server / basalt 行程（含外部程式如 Chat Studio／手動 BAT）。"""
+    try:
+        kwargs = {"text": True, "errors": "replace", "timeout": 3}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-compute-apps=pid,process_name,used_memory", "--format=csv,noheader,nounits"],
+            **kwargs,
+        )
+    except Exception:
+        return []
+    items, seen = [], set()
+    for line in out.splitlines():
+        parts = [x.strip() for x in line.split(",")]
+        if len(parts) < 3:
+            continue
+        try:
+            pid = int(parts[0])
+        except ValueError:
+            continue
+        if not _is_llm_image_name(parts[1]) or pid in seen:
+            continue
+        seen.add(pid)
+        try:
+            mem_mb = round(float(parts[2]))
+        except ValueError:
+            mem_mb = 0
+        exe = os.path.basename(parts[1].replace("\\", "/"))
+        vram_gb = round(mem_mb / 1024.0, 2)
+        items.append({
+            "id": "pid:%d" % pid,
+            "pid": pid,
+            "exe": exe,
+            "vram_gb": vram_gb,
+            "name": "%s（PID %d，約 %.1f GiB）" % (exe, pid, vram_gb) if mem_mb else "%s（PID %d）" % (exe, pid),
+        })
+    return items
+
+
+def kill_llm_pid(pid):
+    """核對映像名稱確為 llama-server / basalt 後才關閉，絕不誤殺其他程式。"""
+    img = _pid_image_name(pid)
+    if not _is_llm_image_name(img):
+        return False
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(int(pid)), "/F", "/T"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=8,
+            )
+        else:
+            os.kill(int(pid), 15)
+        time.sleep(0.4)
+        return True
+    except Exception:
+        return False
+
+
 def running_local_llms(cfg, timeout=2.0):
+    gpu_procs = gpu_llm_processes()
+    if gpu_procs:
+        return gpu_procs
     return [p for p in local_providers(cfg) if llm_running(p, timeout)]
 
 

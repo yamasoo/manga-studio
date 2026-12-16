@@ -389,9 +389,22 @@ def _import_ns_bible(src: Path, dst: Path) -> dict:
     return stats
 
 
+_CN_NUM_CHARS = "零〇一二三四五六七八九十百千兩"
+
+
 def _chapter_sort_key(path: Path) -> tuple[int, str]:
-    m = re.search(r"(\d+)", path.stem)
-    return (int(m.group(1)) if m else 10**9, path.name.lower())
+    """先看阿拉伯數字（含全形），再看中文數字（第一章、第十二回…），讓章節照章號排。"""
+    stem = path.stem.translate(str.maketrans("０１２３４５６７８９", "0123456789"))
+    m = re.search(r"(\d+)", stem)
+    no = int(m.group(1)) if m else None
+    if no is None:
+        m = re.search(r"第\s*([" + _CN_NUM_CHARS + r"]+)", stem) or re.search(r"([" + _CN_NUM_CHARS + r"]+)", stem)
+        if m:
+            from modules.t2c import importer as t2c_importer
+            no = t2c_importer.cn_to_int(m.group(1))
+    if not no or no <= 0:
+        no = 10**9
+    return (no, path.name.lower())
 
 
 def import_novel_studio(
@@ -448,10 +461,15 @@ def import_novel_studio(
 
     used_nos: set[int] = set()
     imported_chapters: list[dict] = []
+    warnings: list[str] = []
+    from modules.t2c import importer as t2c_importer
     for seq, sf in enumerate(src_files, 1):
-        text = sf.read_text(encoding="utf-8", errors="replace").strip()
+        text, encoding = t2c_importer.decode(sf.read_bytes())
+        text = text.strip()
         if not text:
             continue
+        if encoding not in ("UTF-8", "UTF-16"):
+            warnings.append("「%s」不是 UTF-8，已用 %s 解碼。" % (sf.name, encoding))
         m = re.search(r"(\d+)", sf.stem)
         ch_no = int(m.group(1)) if m and int(m.group(1)) > 0 else seq
         while ch_no in used_nos:
@@ -463,7 +481,8 @@ def import_novel_studio(
         proj_mod.write_atomic(dst / "source" / fname, text + "\n")
 
         first_line = text.splitlines()[0].lstrip("#").strip() if text else ""
-        imported_chapters.append({"no": ch_no, "file": fname, "title": first_line, "chars": len(text)})
+        imported_chapters.append({"no": ch_no, "file": fname, "title": first_line,
+                                  "chars": len(text), "encoding": encoding})
 
     if not imported_chapters:
         raise MigrateError("manuscript/ 中的章節檔案皆為空白")
@@ -476,13 +495,8 @@ def import_novel_studio(
     # 同步匯入 NS 視覺聖經（visual-cards / characters / 參考設定）
     bible_stats = _import_ns_bible(src, dst)
 
-    # 同步寫入 t2c 相容的 project.yaml
-    yaml_text = yaml.safe_dump(
-        {"title": title, "style": style or "jp_bw", "reading": reading or "rtl"},
-        allow_unicode=True,
-        sort_keys=False,
-    )
-    proj_mod.write_atomic(dst / "project.yaml", yaml_text)
+    # 同步寫入 t2c 的 project.yaml（畫風只寫 style_preset）
+    proj_mod.write_t2c_settings(dst, {"title": title, "style": style or "jp_bw", "reading": reading or "rtl"})
 
     total_cards = (
         bible_stats["visual_cards_confirmed"]
@@ -495,6 +509,7 @@ def import_novel_studio(
         "chapters_list": imported_chapters,
         "bible": bible_stats,
         "cards_imported": total_cards,
+        "warnings": warnings,
         "project": proj_mod.project_summary(dst),
     }
 
@@ -549,14 +564,18 @@ def import_legacy(library: Path, src_dir: Path, *, title_override: str = "") -> 
         title,
         kind="novel",
         reading=meta.get("reading", "rtl"),
-        style=str(meta.get("style") or "jp_bw"),
+        style=str(meta.get("style") or {"mono": "jp_bw", "color": "jp_color", "american": "us_color"}.get(str(meta.get("style_preset") or ""), "jp_bw")),
         comfy_profile=str(meta.get("comfy_profile") or ""),
     )
     dst = Path(created["path"])
     _copy_tree_contents(src / "source", dst / "source" / "novel")
     _copy_tree_contents(src / "bible", dst / "bible")
+    _copy_tree_contents(src / "picks", dst / "picks")
+    _copy_tree_contents(src / "letters", dst / "letters")
     _copy_tree_contents(src / "script", dst / "create" / "script")
     _copy_tree_contents(src / "storyboard", dst / "create" / "storyboard")
+    _copy_tree_contents(src / "plan", dst / "create" / "plan")
+    _copy_tree_contents(src / "scenes", dst / "create" / "scenes")
     _copy_tree_contents(src / "build", dst / "create" / "build")
     _copy_tree_contents(src / "renders", dst / "create" / "renders")
     _copy_tree_contents(src / "pages", dst / "create" / "composed")
@@ -564,4 +583,17 @@ def import_legacy(library: Path, src_dir: Path, *, title_override: str = "") -> 
         shutil.copy2(src / "pages.json", dst / "create" / "pages.json")
     if meta.get("layout"):
         proj_mod.update_meta(dst, {"layout": meta["layout"]})
+    # 保留舊 project.yaml 的完整設定（lettering、comfy、providers…），不被基本設定蓋掉
+    dst_yaml = dst / "project.yaml"
+    try:
+        dst_settings = yaml.safe_load(dst_yaml.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        dst_settings = {}
+    if not isinstance(dst_settings, dict):
+        dst_settings = {}
+    merged = dict(dst_settings)
+    if isinstance(meta, dict):
+        merged.update(meta)
+    merged["title"] = title
+    proj_mod.write_atomic(dst_yaml, yaml.safe_dump(merged, allow_unicode=True, sort_keys=False))
     return {"kind": kind, "project": proj_mod.project_summary(dst)}

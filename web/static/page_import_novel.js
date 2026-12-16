@@ -34,6 +34,13 @@
       h("option", { value: "chapter" }, "自動偵測章節標題（第X章 / Chapter N / 楔子）"),
       h("option", { value: "markdown" }, "依 Markdown 標題（# 標題）切章"),
     );
+    const conflictSel = h(
+      "select",
+      {},
+      h("option", { value: "skip" }, "既有章節：略過（預設）"),
+      h("option", { value: "overwrite" }, "既有章節：備份後覆蓋"),
+      h("option", { value: "append" }, "既有章節：接在後面"),
+    );
 
     const previewBox = h("div", { class: "cs-sub" }, "選擇 .txt / .md / .docx 後可先按「預覽切章」（預覽不寫檔）。");
 
@@ -65,7 +72,7 @@
         const fd = new FormData();
         for (const f of fileInput.files) fd.append("files", f);
         const res = await FE.api(
-          "/api/projects/" + encodeURIComponent(pid) + "/source/novel-import?preview_only=true&mode=" + encodeURIComponent(modeSel.value),
+          "/api/projects/" + encodeURIComponent(pid) + "/source/novel-import?preview_only=true&mode=" + encodeURIComponent(modeSel.value) + "&conflict=" + encodeURIComponent(conflictSel.value),
           { method: "POST", body: fd },
         );
         const chs = res.chapters || [];
@@ -82,10 +89,13 @@
         const fd = new FormData();
         for (const f of fileInput.files) fd.append("files", f);
         const res = await FE.api(
-          "/api/projects/" + encodeURIComponent(pid) + "/source/novel-import?mode=" + encodeURIComponent(modeSel.value),
+          "/api/projects/" + encodeURIComponent(pid) + "/source/novel-import?mode=" + encodeURIComponent(modeSel.value) + "&conflict=" + encodeURIComponent(conflictSel.value),
           { method: "POST", body: fd },
         );
-        CS.toast("已匯入 " + res.written + " 章原著小說");
+        const parts = ["已匯入 " + res.written + " 章原著小說"];
+        if ((res.skipped || []).length) parts.push("略過 " + res.skipped.length + " 章既有章節");
+        if ((res.replaced || []).length) parts.push("覆蓋 " + res.replaced.length + " 章（已備份）");
+        CS.toast(parts.join("；"), res.written ? "ok" : "warn");
         CS.openProject(res.project);
       },
     }, "匯入並進入小說轉漫");
@@ -168,6 +178,7 @@
       titleRow,
       h("div", { class: "cs-grid" },
         CS.field("切章方式", modeSel),
+        CS.field("重複章節", conflictSel),
         CS.field("漫畫畫風", styleSel),
       ),
       previewBox,

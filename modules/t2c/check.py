@@ -7,6 +7,7 @@
 只用標準函式庫，不依賴 FastAPI／fekit。
 """
 import re
+from dataclasses import dataclass
 
 from . import layout
 from .compile import ANGLE, BUBBLE_KINDS, OFFSCREEN_KINDS, SHOT, side_of_frame
@@ -396,8 +397,11 @@ def plan_source_issue(source_norm, quote):
     return missing
 
 
-def check_plan(project, plan, pages_data, want_pages=None, source=None):
-    """改編規劃（plan/chNNN.json）。source：原著全文，有給就比對每格的 source（找不到只提醒）。"""
+def check_plan(project, plan, pages_data, want_pages=None, source=None, strict_hook=False):
+    """改編規劃（plan/chNNN.json）。source：原著全文，有給就比對每格的 source（找不到只提醒）。
+
+    strict_hook：產生規劃時為 True——非最後一頁缺 hook 算 error，會回給模型修；
+    讀取／人工存檔舊規劃時維持 False（只 warn），不讓沒有 hook 的舊規劃變成存不進去。"""
     issues = []
     source_norm = sc.normalize(source) if source else None
     if not isinstance(plan, dict) or not isinstance(plan.get("pages"), list) or not plan["pages"]:
@@ -428,6 +432,13 @@ def check_plan(project, plan, pages_data, want_pages=None, source=None):
             issues.append(Issue("error", where, "模板「%s」有 %d 格，panels 的 slot 要依序是 1–%d，目前是 %s" % (key, len(tpl["panels"]), len(tpl["panels"]), slots)))
         if not str(page.get("purpose") or "").strip():
             issues.append(Issue("error", where, "缺少 purpose（這一頁在章裡的作用）"))
+        hook = page.get("hook")
+        if index < n:
+            if not isinstance(hook, str) or not hook.strip():
+                issues.append(Issue("error" if strict_hook else "warn", where,
+                                    "缺少 hook（頁末的翻頁點，一句話）；除了最後一頁，每一頁都要寫出讓人想翻下一頁的懸念"))
+        elif hook is not None and not isinstance(hook, str):
+            issues.append(Issue("warn", where, "hook 要是一句話（字串）；最後一頁可以留空字串"))
         for p in panels:
             if not isinstance(p, dict):
                 continue
@@ -466,6 +477,14 @@ def _has_cross_cut(tpl):
     return any(c >= 4 for c in counts.values())
 
 
+@dataclass
+class PacingIssue(Issue):
+    """節奏健檢結果。kind 讓回修流程分辨分鏡改不改得動：
+    shot＝同景別連續（改 shot 就好）、closeup＝整章缺特寫／大格（可補一格特寫）、
+    dense＝連續高密度頁、template＝十字切線比例（兩者由模板與頁數決定，分鏡改不動）。"""
+    kind: str = "shot"
+
+
 def _cross_cut_issues(pages, pages_data):
     """整章 ≥ 4 頁且標準十字切線頁超過 20% 時提醒（壓低 4a／6a 比率）。"""
     if not pages_data or not isinstance(pages, list) or len(pages) < 4:
@@ -480,9 +499,9 @@ def _cross_cut_issues(pages, pages_data):
             cross_pages.append(pg.get("page"))
     ratio = len(cross_pages) / float(len(pages))
     if ratio > 0.20:
-        return [Issue("warn", "整章版型",
-                      "標準十字切線模板（如 4a／6a）佔了 %d/%d 頁（%.0f%%，第 %s 頁），視線容易停頓；建議改用錯位或微斜模板（4c、4e、4sl、4sr、5c、6b）"
-                      % (len(cross_pages), len(pages), ratio * 100, "、".join(str(p) for p in cross_pages)))]
+        return [PacingIssue("warn", "整章版型",
+                            "標準十字切線模板（如 4a／6a）佔了 %d/%d 頁（%.0f%%，第 %s 頁），視線容易停頓；建議改用錯位或微斜模板（4c、4e、4sl、4sr、5c、6b）"
+                            % (len(cross_pages), len(pages), ratio * 100, "、".join(str(p) for p in cross_pages)), "template")]
     return []
 
 
@@ -508,8 +527,8 @@ def check_pacing(board, pages_data=None):
             dense_run.append(pno)
         else:
             if len(dense_run) >= 2:
-                issues.append(Issue("warn", "第 %s–%s 頁" % (dense_run[0], dense_run[-1]),
-                                    "連續 %d 頁都是 5 格以上高密度版型，讀起來容易擁擠；建議穿插 1–3 格或「一大配多小」大格模板（如 3b／4b）" % len(dense_run)))
+                issues.append(PacingIssue("warn", "第 %s–%s 頁" % (dense_run[0], dense_run[-1]),
+                                          "連續 %d 頁都是 5 格以上高密度版型，讀起來容易擁擠；建議穿插 1–3 格或「一大配多小」大格模板（如 3b／4b）" % len(dense_run), "dense"))
             dense_run = []
 
         # 單頁內連續 3 格以上相同 shot
@@ -522,21 +541,21 @@ def check_pacing(board, pages_data=None):
                 run_slots.append(p.get("slot"))
             else:
                 if len(run_slots) >= 3:
-                    issues.append(Issue("warn", "第 %s 頁" % pno,
-                                        "第 %s–%s 格連續 %d 格都是「%s」景別，畫面容易單調；建議遠景、中景、近景／特寫交替"
-                                        % (run_slots[0], run_slots[-1], len(run_slots), run_shot)))
+                    issues.append(PacingIssue("warn", "第 %s 頁" % pno,
+                                              "第 %s–%s 格連續 %d 格都是「%s」景別，畫面容易單調；建議遠景、中景、近景／特寫交替"
+                                              % (run_slots[0], run_slots[-1], len(run_slots), run_shot), "shot"))
                 run_shot, run_slots = shot, [p.get("slot")]
         if len(run_slots) >= 3:
-            issues.append(Issue("warn", "第 %s 頁" % pno,
-                                "第 %s–%s 格連續 %d 格都是「%s」景別，畫面容易單調；建議遠景、中景、近景／特寫交替"
-                                % (run_slots[0], run_slots[-1], len(run_slots), run_shot)))
+            issues.append(PacingIssue("warn", "第 %s 頁" % pno,
+                                      "第 %s–%s 格連續 %d 格都是「%s」景別，畫面容易單調；建議遠景、中景、近景／特寫交替"
+                                      % (run_slots[0], run_slots[-1], len(run_slots), run_shot), "shot"))
 
     if len(dense_run) >= 2:
-        issues.append(Issue("warn", "第 %s–%s 頁" % (dense_run[0], dense_run[-1]),
-                            "連續 %d 頁都是 5 格以上高密度版型，讀起來容易擁擠；建議穿插 1–3 格或「一大配多小」大格模板（如 3b／4b）" % len(dense_run)))
+        issues.append(PacingIssue("warn", "第 %s–%s 頁" % (dense_run[0], dense_run[-1]),
+                                  "連續 %d 頁都是 5 格以上高密度版型，讀起來容易擁擠；建議穿插 1–3 格或「一大配多小」大格模板（如 3b／4b）" % len(dense_run), "dense"))
 
     if len(pages) >= 3 and not has_big_page and not has_closeup:
-        issues.append(Issue("warn", "整章節奏", "整章沒有特寫格（close／extreme_close）也沒有 1–3 格大格頁，容易缺少情緒起伏"))
+        issues.append(PacingIssue("warn", "整章節奏", "整章沒有特寫格（close／extreme_close）也沒有 1–3 格大格頁，容易缺少情緒起伏", "closeup"))
 
     issues += _cross_cut_issues(pages, pages_data)
     return issues

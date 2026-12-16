@@ -11,7 +11,16 @@ comfy_profile 指定專案用哪一組，呼叫端也可以臨時換（tools/pan
 要改的節點從 KSampler 往回追：positive／negative 的 CLIPTextEncode、latent 的寬高、seed；
 模型檔名照 profile 的 models 覆蓋。步數、CFG、取樣器照 workflow；傳入 preset 就覆蓋，
 並可在模型後面接 LoRA（見 apply_preset）。
+
+角色參考圖（定裝圖；選用、預設關閉）：profile 寫 "references": true 才會啟用。
+workflow 要自己準備接好的參考圖鉤子：LoadImage 的 _meta.title 含 "reference"（不分大小寫）或
+「參考圖」，而且輸出已接到下游節點（IPAdapter／ReferenceLatent 等接法由 workflow 決定，這裡不動圖）。
+出圖時把這一格角色在 bible/picks.json 挑好的定裝圖上傳到 ComfyUI（POST /upload/image，
+放進 input/t2c_reference/），填進這些 LoadImage 的 image 輸入。
+workflow 沒有這種節點、或節點沒接線，就略過並記警告；沒有開啟 references 的 profile
+（含內建兩組純文字 workflow）行為完全不變。
 """
+import hashlib
 import copy
 import json
 import time
@@ -41,6 +50,8 @@ GUESS = {
 PRESET_KEYS = {"steps": "steps", "cfg": "cfg", "sampler": "sampler_name", "scheduler": "scheduler"}
 PRESET_OTHER = {"lora", "lora_strength", "note"}
 LORA_NODE_ID = "t2c_lora"
+REFERENCE_SUBFOLDER = "t2c_reference"          # 參考圖上傳到 ComfyUI input/ 的子資料夾
+REFERENCE_TITLE_MARKERS = ("reference", "參考圖")   # 參考圖 LoadImage 的 _meta.title 要含其中一個
 
 
 class ComfyError(Exception):
@@ -171,6 +182,9 @@ def resolve_profile(cfg, name=None, project_config=None):
     回傳 {"name", "kind", "workflow"(Path), "models", "presets", "default_preset", "negative", "loras", "base_url"}。
     命名過的 profile 是自足的：模型、預設、LoRA 都寫在那一組裡（頂層的 comfy.models／comfy.presets 只給舊設定用），
     所以不會拿 MOSS 的模型或預設去跑 Anima。
+
+    references（profile 的 "references": true，預設 false）：是否把定裝圖注入 workflow 的參考圖 LoadImage 鉤子；
+    鉤子的規則與注入流程見模組說明與 reference_plan／inject_references。
     """
     table = profile_table(cfg)
     picked = str(name or "").strip() or str(((project_config or {}).get("comfy_profile") or "")).strip()
@@ -199,7 +213,7 @@ def resolve_profile(cfg, name=None, project_config=None):
                 "models": _models(comfy_cfg.get("models"), "config.json 的 comfy.models"),
                 "presets": presets, "default_preset": str(comfy_cfg.get("default_preset") or "") or None,
                 "negative": "", "prompt_format": "auto", "format": "moss", "anima_tags": "",
-                "loras": _merge_project_loras([]), "base_url": base_url}
+                "loras": _merge_project_loras([]), "base_url": base_url, "references": False}
     if picked not in table:
         raise ComfyError("找不到出圖 profile「%s」（config.json 的 comfy.profiles 有：%s；"
                          "用 comfy.default_profile 或 project.yaml 的 comfy_profile 指定）" % (picked, "、".join(table) or "無"))
@@ -221,6 +235,9 @@ def resolve_profile(cfg, name=None, project_config=None):
         raise ComfyError("config.json 的 comfy.profiles.%s.anima_tags 要是字串" % picked)
     fmt, _ = promptfmt.resolve({"kind": kind, "prompt_format": fmt_choice})
     base_loras = _loras(entry.get("loras"), "config.json 的 comfy.profiles.%s.loras" % picked)
+    references = entry.get("references", False)
+    if not isinstance(references, bool):
+        raise ComfyError("config.json 的 comfy.profiles.%s.references 要是 true／false" % picked)
     return {"name": picked, "kind": kind,
             "workflow": _workflow_file(cfg, entry.get("workflow"), kind, picked),
             "models": _models(entry.get("models"), "config.json 的 comfy.profiles.%s.models" % picked),
@@ -229,7 +246,7 @@ def resolve_profile(cfg, name=None, project_config=None):
             "negative": (negative or "").strip() or promptfmt.default_negative(fmt),   # anima 留空＝預設負向（P3）
             "prompt_format": fmt_choice, "format": fmt, "anima_tags": (anima_tags or "").strip(),
             "loras": _merge_project_loras(base_loras),
-            "base_url": base_url}
+            "base_url": base_url, "references": references}
 
 
 def resolve_preset(profile, name=None):
@@ -358,6 +375,109 @@ def apply_preset(wf, preset, loras=None):
     return wf
 
 
+def _marked_load_nodes(wf):
+    """workflow 裡 title 標成參考圖的 LoadImage 節點 id（照 workflow 順序，不管有沒有接線）。"""
+    out = []
+    for nid, node in wf.items():
+        if node.get("class_type") != "LoadImage":
+            continue
+        title = str((node.get("_meta") or {}).get("title") or "").lower()
+        if any(marker in title for marker in REFERENCE_TITLE_MARKERS):
+            out.append(nid)
+    return out
+
+
+def _wired(wf, nid):
+    """節點 nid 有沒有被其他節點的輸入引用（[nid, 輸出槽]）。"""
+    def walk(value):
+        if isinstance(value, list):
+            if len(value) == 2 and value[0] == nid and isinstance(value[1], int):
+                return True
+            return any(walk(item) for item in value)
+        if isinstance(value, dict):
+            return any(walk(item) for item in value.values())
+        return False
+    return any(walk(node.get("inputs") or {}) for other, node in wf.items() if other != nid)
+
+
+def reference_hooks(wf):
+    """可用的參考圖鉤子（LoadImage 節點 id，照 workflow 順序）：
+    _meta.title 含 "reference"（不分大小寫）或「參考圖」，而且輸出有接到其他節點。"""
+    return [nid for nid in _marked_load_nodes(wf) if _wired(wf, nid)]
+
+
+def reference_plan(wf, references):
+    """不動網路，決定參考圖要填進哪些 LoadImage 鉤子、要記哪些警告。
+    references：本地圖檔路徑（照角色順序；呼叫端已去重）。
+    回傳 (assignments, warnings)：assignments＝[(節點 id, 路徑)]，warnings＝中文訊息清單。"""
+    references = [Path(p) for p in references or [] if p]
+    marked = _marked_load_nodes(wf)
+    hooks = [nid for nid in marked if _wired(wf, nid)]
+    if not hooks:
+        if marked:
+            return [], ["workflow 的參考圖節點（%s）沒有接到其他節點，已略過定裝圖注入，維持純文字提示詞" % "、".join(marked)]
+        return [], ["workflow 沒有參考圖節點（LoadImage 的 title 要含 reference 或「參考圖」，且接到下游節點）；已略過定裝圖注入，維持純文字提示詞"]
+    if not references:
+        return [], ["這一格的角色沒有已挑選的定裝圖，維持純文字提示詞"]
+    warnings = []
+    if len(references) > len(hooks):
+        warnings.append("這一格有 %d 張定裝圖，workflow 只有 %d 個參考圖節點；只注入前 %d 張"
+                        % (len(references), len(hooks), len(hooks)))
+    return list(zip(hooks, references)), warnings
+
+
+def upload_image(base, path, subfolder=REFERENCE_SUBFOLDER, timeout=60):
+    """把一張參考圖上傳到 ComfyUI 的 input/（POST /upload/image），回傳 LoadImage 要用的名稱（subfolder/name）。"""
+    path = Path(path)
+    data = path.read_bytes()
+    filename = "%s_%s" % (hashlib.sha1(str(path.resolve()).encode("utf-8")).hexdigest()[:8], path.name)
+    boundary = "----t2c" + uuid.uuid4().hex
+    parts = []
+    for name, value in (("overwrite", "true"), ("subfolder", subfolder), ("type", "input")):
+        parts.append(("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n"
+                      % (boundary, name, value)).encode("utf-8"))
+    parts.append(("--%s\r\nContent-Disposition: form-data; name=\"image\"; filename=\"%s\"\r\n"
+                  "Content-Type: image/png\r\n\r\n" % (boundary, filename)).encode("utf-8") + data + b"\r\n")
+    parts.append(("--%s--\r\n" % boundary).encode("utf-8"))
+    body = b"".join(parts)
+    url = base.rstrip("/") + "/upload/image"
+    request = urllib.request.Request(url, data=body, headers={"Content-Type": "multipart/form-data; boundary=" + boundary})
+    try:
+        with _opener(url).open(request, timeout=timeout) as response:
+            result = json.loads(response.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", "replace")[:300]
+        raise ComfyError("上傳參考圖到 ComfyUI 失敗（%d）：%s" % (error.code, detail))
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        raise ComfyError("無法上傳參考圖到 ComfyUI（%s）：%s" % (base, error))
+    name = str(result.get("name") or "")
+    if not name:
+        raise ComfyError("上傳參考圖到 ComfyUI 沒有回傳檔名：%s" % path.name)
+    sub = str(result.get("subfolder") or "")
+    return (sub + "/" + name) if sub else name
+
+
+def inject_references(wf, assignments, upload=None, base=None):
+    """就地把 reference_plan 的 assignments 填進 workflow（呼叫端先 copy 過再呼叫）。
+    每張圖先用 upload(路徑) 上傳（省略時用 upload_image(base, 路徑)），同一張只上傳一次，
+    再寫進對應 LoadImage 的 inputs["image"]。回傳實際填入的節點 id 清單。"""
+    assignments = list(assignments or [])
+    if assignments and upload is None:
+        if not base:
+            raise ComfyError("注入參考圖需要 ComfyUI 的 base 或 upload 函式")
+        upload = lambda path: upload_image(base, path)
+    names, used = {}, []
+    for nid, path in assignments:
+        key = str(path)
+        if key not in names:
+            names[key] = upload(path)
+            if not names[key]:
+                raise ComfyError("上傳參考圖沒有拿到檔名：%s" % key)
+        wf[nid].setdefault("inputs", {})["image"] = names[key]
+        used.append(nid)
+    return used
+
+
 def render_name(panel_id, seed, preset_name=None, default_preset=None, profile_name=None, default_profile=None):
     """出圖檔名：<格 id>_s<seed>[_<預設>][__<profile>].png。
 
@@ -371,11 +491,18 @@ def render_name(panel_id, seed, preset_name=None, default_preset=None, profile_n
     return name + ".png"
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """ComfyUI 的對外請求不跟隨重新導向：避免被允許的主機把請求帶到其他主機。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "ComfyUI 回應了重新導向，已拒絕（不跟隨到其他網址）", headers, fp)
+
+
 def _opener(url):
     host = urllib.parse.urlparse(url).hostname or ""
     if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local"):
-        return urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    return urllib.request.build_opener()
+        return urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(_NoRedirect)
 
 
 def _req(base, path, data=None, timeout=30, raw=False):

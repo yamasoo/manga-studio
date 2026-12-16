@@ -24,6 +24,8 @@ DEFAULT_QUALITY = 90               # PDF 內頁的 JPEG 品質；None 表示無�
 DEFAULT_DPI = 254
 LANG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$")
 CBZ_COMMENT_NAME = "ComicInfo.xml"
+LETTER_BLOCKING_CODES = frozenset({"letter_overflow", "letter_face", "letter_clip", "letter_sfx_clip",
+                                  "letter_order", "letter_error"})
 
 
 class ExportError(Exception):
@@ -79,6 +81,92 @@ def explore_note(project, chapter, numbers=None):
         wanted = {int(n) for n in numbers}
         rows = [row for row in rows if int(row["page"]) in wanted]
     return stale.explore_warning(rows)
+
+# ---- 交付前 QA 閘門 ------------------------------------------------------------------
+
+def _gate_row(stage, page, code, message, panel=None):
+    row = {"stage": stage, "page": page, "code": code, "message": message}
+    if panel:
+        row["panel"] = panel
+    return row
+
+
+def qa_gate(project, chapter, page=None):
+    """交付前的 QA 閘門：回傳 {"ready": bool, "blockers": [...], "warnings": [...]}。
+
+    blockers（會擋下載）：
+    - stage "pages"、code missing_page：頁面 PNG 還沒輸出；這個連 override 都不能跳過。
+    - stage "letter"：嵌字排版溢出、壓到臉、被裁切、閱讀順序（或排版無法檢查）。可用 override 跳過。
+    warnings（不擋）：字級自動縮小、台詞／微調過期、PNG 比來源舊、探索用角色、排版檢查不了（缺字型）…
+    角色還沒有定裝圖（參考圖）的格也會列成 warning（只提醒，不擋）。
+    選用偵測器（build/qa 的臉框／看圖校對）不在時不影響、不阻擋。"""
+    storyboard = project.load_storyboard(chapter)
+    rows = sorted(storyboard.get("pages") or [], key=lambda p: int(p["page"]))
+    if page is not None:
+        rows = [p for p in rows if int(p["page"]) == int(page)]
+    blockers, warnings = [], []
+    if not rows:
+        message = ("分鏡裡沒有第 %s 頁" % page) if page is not None else ("第 %d 章的分鏡沒有任何頁" % int(chapter))
+        blockers.append(_gate_row("pages", int(page) if page is not None else None, "missing_page", message))
+        return {"ready": False, "blockers": blockers, "warnings": warnings}
+    numbers = [int(p["page"]) for p in rows]
+    missing = [n for n in numbers if not page_path(project, chapter, n).is_file()]
+    for n in missing:
+        blockers.append(_gate_row("pages", n, "missing_page",
+                                  "第 %d 頁還沒有輸出頁面（找不到 pages/%s/p%03d.png）：請先輸出頁面"
+                                  % (n, compose.chapter_name(chapter), n)))
+
+    from . import letter                                   # 延後載入：只打包時不需要字型
+    cfg = project.config.get("lettering") if isinstance(getattr(project, "config", None), dict) else None
+    try:
+        settings = letter.Settings.from_config(cfg)
+    except (letter.LetterError, OSError) as error:
+        warnings.append(_gate_row("letter", None, "letter_unchecked", "無法檢查嵌字警告（%s）；不列入阻擋" % error))
+        settings = None
+    if settings is not None:
+        try:
+            pages_data = project.pages()
+            picks = compose.load_picks(project, chapter)
+            letters = letter.load_letters(project, chapter)
+        except (compose.ComposeError, letter.LetterError, OSError) as error:
+            blockers.append(_gate_row("letter", None, "letter_error", "讀不到選圖／嵌字微調，無法檢查排版（%s）" % error))
+        else:
+            for pg in rows:
+                n = int(pg["page"])
+                try:
+                    plan = letter.plan_page(project, chapter, pg, pages_data, picks, letters, settings)
+                except (letter.LetterError, compose.ComposeError, OSError) as error:
+                    blockers.append(_gate_row("letter", n, "letter_error",
+                                              "第 %d 頁：嵌字排版無法檢查或排版失敗（%s）" % (n, error)))
+                    continue
+                for issue in plan.get("issues") or []:
+                    code = str(issue.get("code") or "")
+                    row = _gate_row("letter", n, code, "第 %d 頁：%s" % (n, issue.get("message")), issue.get("panel"))
+                    (blockers if code in LETTER_BLOCKING_CODES else warnings).append(row)
+    from . import bible
+    for row in bible.missing_references(project, rows):
+        names = "、".join("「%s」" % c["name"] for c in row["characters"])
+        warnings.append(_gate_row(
+            "reference", row["page"], "missing_reference",
+            "第 %d 頁第 %s 格：角色%s 還沒有定裝圖，外觀只靠提示詞（一致性較弱）" % (row["page"], row["slot"], names),
+            panel=row.get("id") or None))
+    if not missing:
+        try:
+            _, extra_warnings = chapter_pages(project, chapter, page)
+        except ExportError:
+            extra_warnings = []
+        for text in extra_warnings:
+            warnings.append(_gate_row("export", None, "export_warning", text))
+    return {"ready": not blockers, "blockers": blockers, "warnings": warnings}
+
+
+def _gate_message(blockers, overridable):
+    lines = ["交付前 QA 檢查未通過，已停止輸出："] + ["- " + row["message"] for row in blockers]
+    if overridable:
+        lines.append("確定要照樣輸出，請加 override（例如 ?override=1）。")
+    else:
+        lines.append("缺頁面 PNG 一定要先輸出頁面，不能用 override 跳過。")
+    return "\n".join(lines)
 
 
 def default_meta(project, chapter, page=None):
@@ -288,15 +376,23 @@ def out_path(project, chapter, fmt, page=None, out=None):
     return out
 
 
-def export_chapter(project, chapter, fmt, page=None, out=None, quality=DEFAULT_QUALITY, spread=True):
-    """整章（或只有 page）→ PDF、CBZ、純 PNG ZIP 或分層 PSD（含未裁切原圖＋分鏡遮罩）。回傳 (Path, 警告)。"""
+def export_chapter(project, chapter, fmt, page=None, out=None, quality=DEFAULT_QUALITY, spread=True, override=False):
+    """整章（或只有 page）→ PDF、CBZ、純 PNG ZIP 或分層 PSD（含未裁切原圖＋分鏡遮罩）。回傳 (Path, 警告)。
+    PDF／CBZ／ZIP 先過 qa_gate：缺頁 PNG 一定擋；嵌字排版問題（溢出、壓臉、裁切、閱讀順序）要 override=True 才照樣輸出。"""
     fmt = str(fmt or "").lower()
     if fmt not in FORMATS:
         raise ExportError("格式要是 %s，目前是 %r" % ("、".join(FORMATS), fmt))
     if fmt == "psd":
         from . import psd_export
         return psd_export.export_psd(project, chapter, page=page, out=out)
+    gate = qa_gate(project, chapter, page=page)
+    missing = [row for row in gate["blockers"] if row["code"] == "missing_page"]
+    if missing:
+        raise ExportError(_gate_message(gate["blockers"], False))
+    if gate["blockers"] and not override:
+        raise ExportError(_gate_message(gate["blockers"], True))
     pages, warnings = chapter_pages(project, chapter, page)
+    warnings = list(warnings) + [row["message"] for row in gate["warnings"] if row["stage"] == "letter"]
     meta = default_meta(project, chapter, page)
     target = out_path(project, chapter, fmt, page, out)
     if fmt == "pdf":

@@ -47,6 +47,7 @@
         items.push(
           { group: "小說轉漫畫 · " + (CS.currentTitle || pid) },
           { label: "專案與設定", href: "#/project", active: () => pg === "project" },
+          { label: "故事企劃", href: "#/story", active: () => pg === "story" },
           { label: "視覺聖經", href: "#/bible", active: () => pg.indexOf("bible") === 0 },
           { label: "分鏡版型", href: "#/layouts", active: () => pg === "layouts" },
           { label: "章節與劇本", href: chHref(""), active: () => pg === "chapter/:n" && (!qTab || ["source", "annotate", "plan", "script"].includes(qTab)) },

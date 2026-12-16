@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import os
+import re
 import zipfile
 from pathlib import Path
 from typing import List, Optional
@@ -145,55 +146,114 @@ def delete_project(pid: str):
     return {"ok": True}
 
 
+def _natural_key(text: str):
+    """page2 排在 page10 前：文字段與數字段分開比。"""
+    return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r"(\d+)", str(text))]
+
+
+def _page_index(path: Path) -> int:
+    digits = re.sub(r"\D", "", path.stem)
+    return int(digits) if digits else 0
+
+
+def _import_limits() -> tuple[int, int]:
+    cfg = common.cfg() or {}
+    section = cfg.get("import") if isinstance(cfg.get("import"), dict) else {}
+    try:
+        max_pages = int(section.get("max_pages") or 400)
+    except (TypeError, ValueError):
+        max_pages = 400
+    try:
+        max_mb = int(section.get("max_upload_mb") or 300)
+    except (TypeError, ValueError):
+        max_mb = 300
+    return max(1, max_pages), max(1, max_mb)
+
+
+async def _read_upload_limited(item: UploadFile, limit_bytes: int, label: str) -> bytes:
+    chunks, total = [], 0
+    while True:
+        chunk = await item.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit_bytes:
+            await item.close()
+            raise ApiError(413, "檔案超過上傳上限：%s" % label, "too_large")
+        chunks.append(chunk)
+    await item.close()
+    return b"".join(chunks)
+
+
+def _read_zip_entry(zf: zipfile.ZipFile, entry: zipfile.ZipInfo, limit_bytes: int) -> bytes:
+    with zf.open(entry) as handle:
+        data = handle.read(limit_bytes + 1)
+    if len(data) > limit_bytes:
+        raise ApiError(413, "ZIP 解壓後內容超過上限：%s" % entry.filename, "too_large")
+    return data
+
+
 def _save_png(raw: bytes, dst: Path) -> tuple[int, int]:
     with Image.open(io.BytesIO(raw)) as img:
-        rgb = img.convert("RGB")
+        has_alpha = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
+        out = img.convert("RGBA" if has_alpha else "RGB")
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(dst.name + ".tmp")
-        rgb.save(tmp, format="PNG")
+        out.save(tmp, format="PNG")
         tmp.replace(dst)
-        return rgb.size
+        return out.size
 
 
 @router.post("/{pid}/source/pages")
 async def upload_source_pages(pid: str, files: Optional[List[UploadFile]] = File(default=None)):
-    """匯入原始漫畫頁（圖片或 ZIP/CBZ）至 source/pages/pNNN.png（翻譯與分鏡共用）。"""
+    """匯入原始漫畫頁（圖片或 ZIP/CBZ）至 source/pages/pNNN.png（翻譯與分鏡共用）。
+
+    先驗證全部輸入再寫檔：頁序用自然排序、新頁號接在最大頁號之後、不覆蓋既有頁；
+    上傳大小、解壓總量與頁數上限取自 config 的 import.max_upload_mb／import.max_pages。"""
     folder = common.project_dir(pid)
     if not files:
         raise ApiError(400, "請選擇圖片或 ZIP/CBZ 檔案", "no_files")
 
+    max_pages, max_mb = _import_limits()
+    limit_bytes = max_mb * 1024 * 1024
     pages_dir = folder / "source" / "pages"
-    pages_dir.mkdir(parents=True, exist_ok=True)
-    existing = sorted(pages_dir.glob("p*.png"))
-    next_idx = len(existing) + 1
-    added = []
+    existing = sorted(pages_dir.glob("p*.png")) if pages_dir.is_dir() else []
+    next_idx = max((_page_index(p) for p in existing), default=0) + 1
+    pending = []                      # (origin, raw bytes)
+    total_bytes = 0
 
     for item in files:
         name = (item.filename or "upload").strip()
-        raw = await item.read()
-        await item.close()
+        raw = await _read_upload_limited(item, limit_bytes, name)
+        total_bytes += len(raw)
+        if total_bytes > limit_bytes:
+            raise ApiError(413, "上傳總量超過上限（%d MB）" % max_mb, "too_large")
         ext = Path(name).suffix.lower()
         if ext in (".zip", ".cbz"):
             try:
                 with zipfile.ZipFile(io.BytesIO(raw)) as zf:
                     entries = sorted(
-                        (n for n in zf.namelist()
+                        (zf.getinfo(n) for n in zf.namelist()
                          if not n.endswith("/") and Path(n).suffix.lower() in IMAGE_EXTS and "__MACOSX" not in n),
+                        key=lambda info: _natural_key(info.filename),
                     )
-                    for entry in entries:
-                        dst = pages_dir / ("p%03d.png" % next_idx)
-                        w, h = _save_png(zf.read(entry), dst)
-                        added.append({"index": next_idx, "file": dst.name, "width": w, "height": h, "origin": entry})
-                        next_idx += 1
+                    for info in entries:
+                        pending.append((info.filename, _read_zip_entry(zf, info, limit_bytes)))
             except zipfile.BadZipFile:
                 raise ApiError(400, "壓縮檔毀損：%s" % name, "bad_zip")
         elif ext in IMAGE_EXTS:
-            dst = pages_dir / ("p%03d.png" % next_idx)
-            w, h = _save_png(raw, dst)
-            added.append({"index": next_idx, "file": dst.name, "width": w, "height": h, "origin": name})
-            next_idx += 1
+            pending.append((name, raw))
         else:
             raise ApiError(400, "不支援的檔案格式：%s" % name, "unsupported_file")
+        if len(existing) + len(pending) > max_pages:
+            raise ApiError(400, "頁數超過上限（最多 %d 頁）" % max_pages, "too_many_pages")
+
+    added = []
+    for origin, raw in pending:
+        dst = pages_dir / ("p%03d.png" % next_idx)
+        w, h = _save_png(raw, dst)
+        added.append({"index": next_idx, "file": dst.name, "width": w, "height": h, "origin": origin})
+        next_idx += 1
 
     meta = studio_project.read_meta(folder)
     pages_meta = list(meta.get("pages") or [])
@@ -259,45 +319,94 @@ async def import_novel_book(
     files: Optional[List[UploadFile]] = File(default=None),
     preview_only: bool = False,
     mode: str = "chapter",
+    conflict: str = "skip",
+    numbering: str = "auto",
+    start: Optional[int] = None,
+    remove_stale: bool = False,
+    lang: str = "zh-TW",
+    convert: bool = False,
+    preface_as_chapter: bool = False,
+    preface_title: str = "",
 ):
-    """整本小說匯入切章（支援 .txt / .md / .docx），可先 preview_only=true 預覽章節再實際寫入。"""
+    """整本小說匯入切章（支援 .txt / .md / .docx），可先 preview_only=true 預覽章節再實際寫入。
+
+    實際寫入走 importer.commit（章名會寫進章節開頭；覆蓋前備份到 build/import/backup/）：
+    conflict＝skip（預設，既有章節略過）／overwrite（備份後覆蓋）／append（接在既有章節之後）。
+    remove_stale=true 才會移除這次匯入沒包含的舊章節（append 模式不適用）。
+    """
     import tempfile
     from modules.t2c import importer as t2c_importer
 
     folder = common.project_dir(pid)
     if not files:
         raise ApiError(400, "請選擇 .txt / .md / .docx 小說檔案", "no_files")
+    conflict = str(conflict or "skip")
+    if conflict not in t2c_importer.CONFLICT_CHOICES:
+        raise ApiError(400, "重複匯入的處理方式只能是 %s（目前是 %r）"
+                       % ("、".join(t2c_importer.CONFLICT_CHOICES), conflict), "bad_conflict")
 
+    opts = {
+        "mode": mode,
+        "conflict": conflict,
+        "numbering": numbering,
+        "lang": lang,
+        "convert": bool(convert),
+        "preface_as_chapter": bool(preface_as_chapter),
+    }
+    if start is not None:
+        opts["start"] = start
+    if preface_title:
+        opts["preface_title"] = preface_title
+
+    max_pages, max_mb = _import_limits()
+    limit_bytes = max_mb * 1024 * 1024
     with tempfile.TemporaryDirectory() as td:
         saved_paths = []
+        total_bytes = 0
         for idx, item in enumerate(files, 1):
             fname = Path(item.filename or ("book_%d.txt" % idx)).name
-            raw = await item.read()
-            await item.close()
+            raw = await _read_upload_limited(item, limit_bytes, fname)
+            total_bytes += len(raw)
+            if total_bytes > limit_bytes:
+                raise ApiError(413, "上傳總量超過上限（%d MB）" % max_mb, "too_large")
             p = Path(td) / fname
             p.write_bytes(raw)
             saved_paths.append(p)
 
         with common.guard("novel_import_failed", 400):
-            planned = t2c_importer.plan(saved_paths, {"mode": mode})
+            if preview_only:
+                planned = t2c_importer.plan(saved_paths, opts)
+                chapters_preview = [
+                    {"no": ch["no"], "title": ch["title"], "chars": ch["chars"]}
+                    for ch in planned.get("chapters") or []
+                ]
+                return {"preview": True, "chapters": chapters_preview,
+                        "warnings": planned.get("warnings") or [],
+                        "numbered_by_title": planned.get("numbered_by_title"),
+                        "renumbered": planned.get("renumbered"),
+                        "mapping": planned.get("mapping") or [],
+                        "conflict": conflict, "remove_stale": bool(remove_stale)}
+            if not (folder / "project.yaml").is_file():
+                studio_project.write_t2c_settings(folder, studio_project.read_meta(folder))
+            result = t2c_importer.commit(
+                folder, saved_paths,
+                dict(opts, dest="source/novel", remove_stale=bool(remove_stale)),
+            )
 
-        chapters_preview = [
-            {"no": ch["no"], "title": ch["title"], "chars": ch["chars"]}
-            for ch in planned.get("chapters") or []
-        ]
-        if preview_only:
-            return {"preview": True, "chapters": chapters_preview, "warnings": planned.get("warnings") or []}
-
-        written = 0
-        for ch in planned.get("chapters") or []:
-            dst = folder / "source" / "novel" / ("ch%03d.txt" % int(ch["no"]))
-            studio_project.backup(folder, dst)
-            studio_project.write_atomic(dst, ch["text"])
-            written += 1
-
+    written = result["written"]
+    chapters_written = [{"no": w["no"], "title": w["title"], "chars": w["chars"]} for w in written]
     return {
         "preview": False,
-        "written": written,
-        "chapters": chapters_preview,
+        "written": len(written),
+        "written_chapters": written,
+        "skipped": result["skipped"],
+        "replaced": result["replaced"],
+        "removed": result["removed"],
+        "backups": result["backups"],
+        "removed_backups": result["removed_backups"],
+        "mapping": result["mapping"],
+        "conflict": conflict,
+        "chapters": chapters_written,
+        "warnings": result["warnings"],
         "project": studio_project.project_summary(folder),
     }

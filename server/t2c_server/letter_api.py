@@ -11,11 +11,11 @@ from fastapi import APIRouter, Body
 from fastapi.responses import Response
 from fekit import ApiError
 
-from t2c import __version__ as T2C_VERSION
-from t2c import compose, letter
-from t2c.compile import CompileError, compile_chapter
-from t2c.project import ProjectError
-from t2c.workspace import sample_has_renders
+from modules.t2c import __version__ as T2C_VERSION
+from modules.t2c import compose, letter
+from modules.t2c.compile import CompileError, compile_chapter
+from modules.t2c.project import ProjectError
+from modules.t2c.workspace import sample_has_renders
 
 from . import common
 

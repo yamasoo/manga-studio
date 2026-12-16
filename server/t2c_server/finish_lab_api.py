@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, Response
 from fekit import ApiError
 from PIL import Image, ImageOps
 
-from t2c import comfy, compose, finish, regions, restyle
+from modules.t2c import comfy, compose, finish, regions, restyle
 
 from .common import ROOT
 
@@ -372,9 +372,11 @@ def lab_restyle_options():
         comfy_ok = True
     except Exception as err:                              # noqa: BLE001  ComfyUI 沒開也要能顯示表單
         comfy_error = str(err)
+    from modules.t2c import base_styles
     return {"profiles": profiles, "default_profile": comfy.default_profile_name(cfg),
             "loras": loras, "comfy_ok": comfy_ok, "comfy_error": comfy_error,
-            "defaults": restyle.default_restyle()}
+            "defaults": restyle.default_restyle(),
+            "style_pack": base_styles.pack_catalog()}
 
 
 @router.post("/api/finish_lab/restyle")

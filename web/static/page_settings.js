@@ -5,6 +5,11 @@
 
   const { h } = FE;
 
+  const feTokenHeaders = () => {
+    const token = (document.querySelector('meta[name="fe-token"]') || {}).content || "";
+    return token ? { "X-FE-Token": token } : {};
+  };
+
   PAGES.settings = async (ctx) => {
     CS.setProject("", "");
     ctx.crumbs([{ label: "設定" }]);
@@ -167,6 +172,7 @@
       const provRows = providers.map((p, idx) => {
         const isOpen = expandedProvs.has(p.id);
         const isLocal = p.id === "llamacpp" || p.id === "local_ocr_llamacpp" || (p.base_url || "").includes("127.0.0.1:8080");
+        let keyIn = null;
         const keyInfo = p.key_env ? secrets[p.key_env] : null;
         const keyBadge = p.key_env
           ? CS.badge(
@@ -179,12 +185,14 @@
           class: "btn btn-sm",
           type: "button",
           onclick: async () => {
+            const body = { id: p.id, base_url: p.base_url, model: p.model };
+            if (keyIn && keyIn.value.trim()) body.api_key = keyIn.value.trim();
             testNotes[p.id] = "測試中…";
             render();
             try {
               const r = await FE.api("/api/system/providers/test", {
                 method: "POST",
-                body: { id: p.id, base_url: p.base_url, model: p.model },
+                body,
               });
               if (r.ok) {
                 if (Array.isArray(r.models) && r.models.length) fetchedModels[p.id] = r.models;
@@ -250,7 +258,7 @@
           });
           const dataList = h("datalist", { id: dlId }, ...mList.map((m) => h("option", { value: m })));
 
-          const keyIn = h("input", {
+          keyIn = h("input", {
             type: "password",
             placeholder: p.key_env ? "輸入新金鑰後按「存入金鑰庫」（不會存進檔案）" : "本機服務可留空",
             style: "flex:1",
@@ -682,7 +690,9 @@
               onclick: async () => {
                 pingOut.textContent = "抓取 ComfyUI 模型清單中…";
                 try {
-                  const r = await FE.api("/api/system/comfy/models?url=" + encodeURIComponent(cfg.comfy.url || ""));
+                  const r = await FE.api("/api/system/comfy/models?url=" + encodeURIComponent(cfg.comfy.url || ""), {
+                    headers: feTokenHeaders(),
+                  });
                   comfyLists = r.lists || {};
                   comfyGuess = r.guess || {};
                   CS.toast("已抓回 ComfyUI 模型：UNET " + (comfyLists.unet || []).length + "、CLIP " + (comfyLists.clip || []).length + "、VAE " + (comfyLists.vae || []).length);

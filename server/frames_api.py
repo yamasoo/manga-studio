@@ -357,8 +357,9 @@ def export_page_as_template(pid: str, body: Optional[dict] = Body(default=None))
     saved_to_target = None
     if target_pid:
         from modules.t2c import workspace as t2c_ws
+        from server.t2c_server.common import project as open_t2c_project
         target_folder = common.project_dir(target_pid)
-        t2c_proj = t2c_ws.open_project(target_folder)
+        t2c_proj = open_t2c_project(target_folder)
         with common.guard("save_template_failed", 400):
             t2c_ws.save_custom_templates(t2c_proj, {"templates": {tpl_key: tpl_obj}})
         saved_to_target = target_pid

@@ -12,14 +12,53 @@
 進度靠 `on_event`。模型呼叫可以替換（`chat`／`chat_json`），測試用。
 """
 import json
+import re
 
-from . import annotate, check, layout, llm, prompts, script as sc
+from . import annotate, check, deps, layout, llm, prompts, script as sc
 from .compile import CompileError, compile_chapter
 from .project import record_version
 
 PANEL_FIELDS = ("slot", "shot", "angle", "location", "scene", "characters", "objects", "sfx", "bubbles")
 STAGES = ("annotate", "plan", "script", "storyboard")
 STAGE_KEY = {"annotate": "annotate", "plan": "adapt"}   # config.json 的 stage_providers／reasoning 用的階段名稱
+PAGE_REF = re.compile(r"第\s*([0-9]+(?:\s*[、,，]\s*[0-9]+)*(?:\s*[–\-~～]\s*[0-9]+)?)\s*頁")
+PACING_REPAIRABLE = ("shot", "closeup")          # 分鏡改得動的節奏問題（見 check.PacingIssue）
+
+
+def _pages_in_issue(issue):
+    """從 issue.where／message 抓出頁碼（「第 2–3 頁」「第 3、5 頁」）。"""
+    out = set()
+    for text in (issue.where, issue.message):
+        for m in PAGE_REF.finditer(str(text or "")):
+            for part in re.split(r"[、,，]", m.group(1)):
+                bounds = [x.strip() for x in re.split(r"[–\-~～]", part)]
+                if len(bounds) == 2 and all(b.isdigit() for b in bounds):
+                    a, b = sorted(int(x) for x in bounds)
+                    out.update(range(a, b + 1))
+                elif bounds[0].isdigit():
+                    out.add(int(bounds[0]))
+    return out
+
+
+def _pacing_targets(board, issues):
+    """節奏 warn → {頁碼: [要回修的 issue]}。只收分鏡改得動的（same-shot／缺特寫）；
+    整章級（例如整章缺特寫）挑格數最多的一頁回修。"""
+    pages = [p for p in (board or {}).get("pages") or [] if isinstance(p, dict)]
+    by_no = {p.get("page"): p for p in pages}
+    out, chapter = {}, []
+    for issue in issues:
+        if getattr(issue, "kind", "") not in PACING_REPAIRABLE:
+            continue
+        refs = sorted(n for n in _pages_in_issue(issue) if n in by_no)
+        if refs:
+            for n in refs:
+                out.setdefault(n, []).append(issue)
+        else:
+            chapter.append(issue)
+    if chapter and pages:
+        target = max(by_no.values(), key=lambda p: (len(p.get("panels") or []), -int(p.get("page") or 0))).get("page")
+        out.setdefault(target, []).extend(chapter)
+    return out
 
 
 class AdaptError(Exception):
@@ -102,6 +141,14 @@ class Adapter:
     def _guard_overwrite(self, path, force, partial=False):
         if path.exists() and not force and not partial:
             raise AdaptError("%s 已經存在。要重新產生請加 --force（會覆蓋；建議先用 git 提交目前的版本）" % path)
+        if path.exists() and force:
+            try:
+                from studio import project as studio_project
+                root = self.project.root.resolve()
+                if root in path.resolve().parents:
+                    studio_project.backup(root, path)
+            except Exception:
+                pass
 
     @staticmethod
     def _write(path, text):
@@ -110,7 +157,8 @@ class Adapter:
 
     # --- ① 改編規劃 ---------------------------------------------------------
     def plan_prompt(self, chapter, want_pages=None, title_hint=""):
-        return prompts.plan_messages(self.project, self.project.load_source(chapter), self.pages_data, want_pages, title_hint)
+        return prompts.plan_messages(self.project, self.project.load_source(chapter), self.pages_data, want_pages, title_hint,
+                                     chapter=chapter, scenes=self._scenes(chapter))
 
     def run_plan(self, chapter, want_pages=None, title_hint="", force=False):
         path = self.project.plan_path(chapter)
@@ -120,16 +168,18 @@ class Adapter:
             raise AdaptError("原著是空的：%s" % self.project.source_path(chapter))
 
         def validate(data):
-            issues = check.check_plan(self.project, data, self.pages_data, want_pages, source=source)
+            issues = check.check_plan(self.project, data, self.pages_data, want_pages, source=source, strict_hook=True)
             return data, issues
 
-        messages = prompts.plan_messages(self.project, source, self.pages_data, want_pages, title_hint)
+        scenes = self._scenes(chapter)                       # 切對話的逐字台詞帳本（沒有或壞掉就不附）
+        messages = prompts.plan_messages(self.project, source, self.pages_data, want_pages, title_hint, chapter=chapter, scenes=scenes)
         plan = self._generate(chapter, "plan", "整章", messages, validate)
         plan = {"version": 1, "chapter": int(chapter), "title": str(plan.get("title") or title_hint or "第 %d 章" % int(chapter)),
                 "summary": str(plan.get("summary") or ""), "pages": plan["pages"],
                 "omitted": [str(x) for x in plan.get("omitted") or []],
                 "unlisted_characters": [str(x) for x in plan.get("unlisted_characters") or []]}
         self._write(path, json.dumps(plan, ensure_ascii=False, indent=2) + "\n")
+        deps.record(self.project, chapter, "plan")
         self.emit("saved", stage="plan", path=str(path))
         record_version(self.project, "plan ch%03d" % int(chapter))
         return plan
@@ -225,6 +275,7 @@ class Adapter:
             self.emit("page", stage="script", page=page_no)
         text = self._render_script(chapter, plan, blocks)
         self._write(path, text)
+        deps.record(self.project, chapter, "script")
         if not only_pages:
             self._clear_ckpt(chapter, "script")
         self.emit("saved", stage="script", path=str(path))
@@ -283,6 +334,7 @@ class Adapter:
         added = annotate.repair_omissions(scene_doc, annotate.paragraph_map(paragraphs)) if repair else 0
         report = annotate.fidelity(scene_doc, source, added)
         self._write(path, json.dumps(scene_doc, ensure_ascii=False, indent=2) + "\n")
+        deps.record(self.project, chapter, "scenes")
         self._write(self.project.out_dir("build", "adapt") / ("ch%03d_scenes_fidelity.md" % int(chapter)),
                     annotate.fidelity_markdown(report, scene_doc.get("title") or title_hint))
         self.emit("saved", stage="annotate", path=str(path))
@@ -348,14 +400,7 @@ class Adapter:
             prev = self._scene_summary(done[page.page - 1]) if (page.page - 1) in done else ""
             messages = prompts.storyboard_messages(self.project, page.raw, page.page, key, self.pages_data, prev)
 
-            def validate(data, page=page, key=key):
-                panels, issues = self._normalize_panels(data, page.page)
-                if panels is None:
-                    return None, issues
-                issues += check.check_page_panels(self.project, page.page, key, panels, self.pages_data)
-                issues += check.check_against_script(self.project, page.page, panels, page)
-                return panels, issues
-
+            validate = self._page_validator(page, key)
             panels = self._generate(chapter, "storyboard", "第 %d 頁" % page.page, messages, validate)
             done[page.page] = {"page": page.page, "template": key, "panels": panels}
             if not only_pages:
@@ -363,17 +408,80 @@ class Adapter:
                 self._save_ckpt(chapter, "storyboard", {"chapter": int(chapter), "pages": ckpt_pages})
             self.emit("page", stage="storyboard", page=page.page)
         storyboard = {"version": 1, "chapter": int(chapter), "title": title, "pages": [done[k] for k in sorted(done)]}
+        self._repair_pacing(chapter, storyboard, pages)
         try:                                           # 最後一道關卡：能不能整章編譯
             compile_chapter(self.project, storyboard, self.pages_data)
         except CompileError as error:
             self._dump(chapter, "storyboard_final.json", json.dumps(storyboard, ensure_ascii=False, indent=2))
             raise AdaptError("分鏡通過了檢查，卻無法編譯：%s（已存到 build/adapt/ch%03d/storyboard_final.json）" % (error, int(chapter)))
         self._write(path, json.dumps(storyboard, ensure_ascii=False, indent=2) + "\n")
+        deps.record(self.project, chapter, "storyboard")
         if not only_pages:
             self._clear_ckpt(chapter, "storyboard")
         self.emit("saved", stage="storyboard", path=str(path))
         record_version(self.project, "storyboard ch%03d" % int(chapter))
         return storyboard
+
+    def _page_validator(self, page, key):
+        """一頁分鏡的驗證（格式正規化＋每格檢查＋和劇本對照）。回傳 validate(data) → (panels, issues)。"""
+        def validate(data):
+            panels, issues = self._normalize_panels(data, page.page)
+            if panels is None:
+                return None, issues
+            issues += check.check_page_panels(self.project, page.page, key, panels, self.pages_data)
+            issues += check.check_against_script(self.project, page.page, panels, page)
+            return panels, issues
+        return validate
+
+    def _repair_pacing(self, chapter, board, script_pages):
+        """整章節奏警告 → 給模型一輪回修（每頁最多一次呼叫）。
+
+        只有分鏡階段改得動的警告才送修（連續同景別、整章缺特寫）；高密度頁與十字切線比例
+        由模板／頁數決定，分鏡回修沒用，留給規劃階段，這裡只記錄。
+        回修後某頁驗證沒過就保留原頁，不讓選修的節奏回修把整章弄壞。"""
+        warnings = check.check_pacing(board, self.pages_data)
+        if not warnings:
+            return warnings
+        targets = _pacing_targets(board, warnings)
+        self.emit("pacing", stage="storyboard", pages=sorted(targets), issues=[str(i) for i in warnings])
+        by_no = {p.page: p for p in script_pages}
+        fixed = []
+        for pno in sorted(targets):
+            current = next((pg for pg in board["pages"] if pg.get("page") == pno), None)
+            page = by_no.get(pno)
+            if current is None or page is None:
+                continue
+            todo = _pacing_targets(board, check.check_pacing(board, self.pages_data)).get(pno)
+            if not todo:                                  # 前一頁修好後，這一頁的問題也跟著沒了
+                continue
+            key = str(current.get("template") or self._template_for(chapter, page))
+            prev = next((pg for pg in board["pages"] if pg.get("page") == pno - 1), None)
+            base = prompts.storyboard_messages(self.project, page.raw, pno, key, self.pages_data,
+                                               self._scene_summary(prev) if prev else "")
+            messages = list(base) + [
+                {"role": "assistant", "content": json.dumps({"panels": current.get("panels") or []}, ensure_ascii=False)},
+                prompts.repair_message(todo, as_json=True),
+            ]
+            label = "第 %d 頁（節奏回修）" % pno
+            self.emit("fix", stage="storyboard", label=label, attempt=0, errors=[str(i) for i in todo])
+            self._stop_check()
+            self.emit("call", stage="storyboard", label=label, attempt=0)
+            data, reply = self._call("storyboard", messages, True)
+            self._dump(chapter, "storyboard_pacing_p%03d.txt" % pno, reply.text)
+            panels, issues = self._page_validator(page, key)(data)
+            self.warnings += ["%s：%s" % (label, i) for i in issues if i.level == "warn"]
+            errs = sc.errors(issues)
+            if panels is None or errs:
+                self.emit("pacing_skipped", stage="storyboard", page=pno,
+                          errors=[str(e) for e in errs] or ["回修的輸出不合法"])
+                continue
+            current["panels"] = panels
+            fixed.append(pno)
+            self.emit("pacing_fixed", stage="storyboard", page=pno)
+        remaining = check.check_pacing(board, self.pages_data)
+        self.warnings += ["整章節奏：%s" % i for i in remaining]
+        self.emit("pacing_done", stage="storyboard", fixed=fixed, remaining=[str(i) for i in remaining])
+        return remaining
 
     def _normalize_panels(self, data, page_no):
         """模型的輸出 → 這一頁的 panels（只留已知欄位、補上 id）。回傳 (panels | None, issues)。"""

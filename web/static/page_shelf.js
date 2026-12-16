@@ -290,5 +290,7 @@
     }
 
     await render();
+    // #/new 導向 #/?new=1：直接開啟統一的新建專案對話框。
+    if (ctx.query && (ctx.query.new === "1" || ctx.query.new === "true")) openCreateModal();
   };
 })();

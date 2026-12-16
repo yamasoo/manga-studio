@@ -212,7 +212,19 @@
       class: "fl-chip", type: "button", title: text,
       onclick: () => { styleIn.value = text; restyleChanged(); },
     }, label)));
+    const packSel = h("select", { "aria-label": "畫風包（100 種）" }, h("option", { value: "" }, "— 從畫風包套用（100 種）—"));
+    let packItems = {};
     let profileInfo = [];
+    const curKind = () => {
+      const p = profileInfo.find((x) => x.name === (profileSel.value || profileSel.dataset.def));
+      return (p && p.kind) || "moss";
+    };
+    packSel.addEventListener("change", () => {
+      const item = packItems[packSel.value];
+      if (!item) return;
+      styleIn.value = curKind() === "anima" ? item.anima_tags : item.moss_prompt;
+      restyleChanged();
+    });
     const fillPresets = () => {
       const p = profileInfo.find((x) => x.name === (profileSel.value || profileSel.dataset.def)) || { presets: [] };
       const keep = presetSel.value || rs.preset || "";
@@ -228,6 +240,16 @@
       (opt.loras || []).forEach((n) => loraSel.append(h("option", { value: n }, n)));
       if (rs.lora && !(opt.loras || []).includes(rs.lora)) loraSel.append(h("option", { value: rs.lora }, rs.lora));
       loraSel.value = rs.lora || "";
+      packItems = {};
+      const groups = (opt.style_pack && opt.style_pack.groups) || [];
+      groups.forEach((g) => {
+        const og = h("optgroup", { label: g.name });
+        (g.items || []).forEach((it) => {
+          packItems[it.id] = it;
+          og.append(h("option", { value: it.id }, `${it.zh}（${it.opening}）`));
+        });
+        packSel.append(og);
+      });
       if (!opt.comfy_ok) rsStatus.replaceChildren(h("div", { class: "fl-warn" }, "⚠ 連不到 ComfyUI，LoRA 清單是空的；重繪前請先開 ComfyUI"));
     }).catch(() => {});
     const restyleValue = () => ({
@@ -266,6 +288,7 @@
       h("label", { class: "check" }, useRestyleBox, " 預覽與網點都用重繪後的圖"),
       h("label", { class: "field" }, "畫風描述", styleIn),
       exampleBar,
+      h("label", { class: "field" }, "畫風包快速套用（依所選 profile 自動切換 MOSS 自然語言／Anima 標籤）", packSel),
       h("div", { class: "fl-fields" },
         h("label", { class: "field", title: "越低越像原圖：0.25–0.35 只改筆觸質感，0.4–0.55 換畫風但構圖不變，0.6 以上臉和服裝容易跑掉" }, "重繪強度", denoiseIn),
         h("label", { class: "field", title: "0＝依原圖自動決定（同一張圖每次一樣）" }, "Seed（0＝自動）", seedIn),
@@ -281,7 +304,7 @@
       h("p", { class: "fl-note" }, "用出圖 profile 的模型做低強度 img2img：構圖保留、換筆觸與畫風。重繪很慢，只有按「重繪這張」才會送出；同一張圖、同一組設定會用快取。重繪完成後才會套上下面的網點設定。"),
       rsStatus);
     restyleBox.addEventListener("input", (e) => { if (e.target !== useRestyleBox) restyleChanged(); });
-    restyleBox.addEventListener("change", (e) => { if (e.target !== useRestyleBox) restyleChanged(); });
+    restyleBox.addEventListener("change", (e) => { if (e.target !== useRestyleBox && e.target !== packSel) restyleChanged(); });
 
     // ---- 右欄：後處理設定（和專案設定頁同一個表單） -----------------------------------
     const formHolder = h("div", { class: "fl-form" });

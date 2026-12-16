@@ -5,9 +5,9 @@ from fastapi import APIRouter, Body, Query
 
 from fekit import ApiError
 
-from t2c import bible, bible_check, look, stale
-from t2c.project import ID_RE, ProjectError, read_front_matter
-from t2c.script import Issue, errors
+from modules.t2c import bible, bible_check, look, stale
+from modules.t2c.project import ID_RE, ProjectError, read_front_matter
+from modules.t2c.script import Issue, errors
 
 from .common import body_project, guard, project_profile
 from .common import chapter as chapter_no

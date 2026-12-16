@@ -214,7 +214,7 @@ def test_finish_lab_api(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     import app as cs_app
     from server.t2c_server import finish_lab_api as lab
-    import t2c.regions as live_regions                                        # 伺服器那邊用的模組
+    import modules.t2c.regions as live_regions                                        # 伺服器那邊用的模組
 
     monkeypatch.setattr(lab, "LAB", tmp_path / "lab")
     monkeypatch.setattr(lab, "UPLOADS", tmp_path / "lab" / "uploads")

@@ -38,7 +38,20 @@ def renders_dir(project, chapter):
 
 
 def pages_dir(project, chapter):
-    return project.root / "pages" / chapter_name(chapter)
+    """頁面 PNG 的位置：統一專案的 adapter 有 pages_dir()（create/composed）就用它；
+    舊專案或舊書的根目錄 pages/chNNN 仍可讀（canonical 不存在時退回舊位置）。"""
+    name = chapter_name(chapter)
+    legacy = project.root / "pages" / name
+    override = getattr(project, "pages_dir", None)
+    if callable(override):
+        try:
+            base = Path(override())
+        except TypeError:
+            base = None
+        if base is not None:
+            canonical = base / name
+            return canonical if (canonical.is_dir() or not legacy.is_dir()) else legacy
+    return legacy
 
 
 def check_pick(panel_id, entry):

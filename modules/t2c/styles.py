@@ -13,6 +13,16 @@ from pathlib import Path
 DATA = Path(__file__).with_name("data") / "styles.json"
 DEFAULT_PRESET = "mono"
 FIELDS = ("name", "look", "style", "meta", "sfx")
+# 舊畫風 id（comic.json、作品櫃、NS 匯入）與 t2c 預設集的對應。
+LEGACY_PRESET_ALIASES = {"jp_bw": "mono", "jp_color": "color", "us_color": "american"}
+
+
+def preset_from_legacy(value):
+    """把舊畫風 id（或誤寫在 style 的預設集名稱）轉成預設集名稱；不是的話回傳 None。"""
+    key = str(value or "").strip()
+    if key in LEGACY_PRESET_ALIASES:
+        return LEGACY_PRESET_ALIASES[key]
+    return key if key and key in _load()["presets"] else None
 
 
 class StylesError(Exception):
@@ -71,11 +81,24 @@ def preset(name=None):
 
 
 def resolve(cfg=None):
-    """專案設定 → 這一部作品實際要用的畫風。cfg 是 project.yaml 的內容。"""
+    """專案設定 → 這一部作品實際要用的畫風。cfg 是 project.yaml 的內容。
+
+    舊畫風 id（jp_bw／jp_color／us_color）與舊相容層寫進 style 的預設集名稱，一律當成
+    預設集對應，不當成 style 描述蓋掉預設集。
+    """
     cfg = cfg or {}
-    key = str(cfg.get("style_preset") or "").strip() or default_name()
+    raw_preset = str(cfg.get("style_preset") or "").strip()
+    raw_style = str(cfg.get("style") or "")
+    legacy = preset_from_legacy(raw_style)
+    if raw_preset:
+        key = LEGACY_PRESET_ALIASES.get(raw_preset, raw_preset)
+    elif legacy:
+        key = legacy
+    else:
+        key = default_name()
     base = preset(key)
-    style = " ".join(str(cfg.get("style") or base["style"]).split())
+    style_override = raw_style if raw_style.strip() and legacy is None else base["style"]
+    style = " ".join(str(style_override or base["style"]).split())
     meta = [str(m).strip() for m in (cfg.get("meta") or base["meta"]) if str(m).strip()]
     look = str(cfg.get("look") or base["look"]).strip()
     sfx = str(cfg.get("sfx") or base["sfx"]).strip()

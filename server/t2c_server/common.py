@@ -2,22 +2,20 @@
 
 - 共用 Comic Studio 的 config.json 與 Windows 認證管理員（studio.config）
 - 共用 Comic Studio 的右側任務佇列（server.common.runner）
-- 支援直接開啟 comic.json 專案資料夾（自動確保相容 project.yaml 與 source/ 章節同步）
+- 支援直接開啟 comic.json 專案資料夾（經 UnifiedT2CProject adapter 讀寫；舊 t2c 專案原樣可讀）
 """
 from __future__ import annotations
 
-import shutil
 from contextlib import contextmanager
 from pathlib import Path
 
-import yaml
 from fekit import ApiError, JobRunner
 
-from t2c import bible, comfy, compose, export, importer, layout, letter, llm, psd_export, styles, workspace
-from t2c.adapt import AdaptError
-from t2c.compile import CompileError
-from t2c.project import ProjectError
-from t2c.render import RenderError
+from modules.t2c import bible, comfy, compose, export, importer, layout, letter, llm, outline, psd_export, styles, workspace
+from modules.t2c.adapt import AdaptError
+from modules.t2c.compile import CompileError
+from modules.t2c.project import ProjectError
+from modules.t2c.render import RenderError
 
 from server import common as cs_common
 from studio import config as studio_config
@@ -46,6 +44,7 @@ CORE_ERRORS = (
     layout.LayoutError,
     styles.StylesError,
     importer.ImporterError,
+    outline.OutlineError,
 )
 
 
@@ -55,6 +54,10 @@ def guard(code="bad_request"):
         yield
     except CORE_ERRORS as error:
         raise ApiError(400, str(error), code)
+    except FileNotFoundError as error:
+        raise ApiError(404, str(error), code)
+    except PermissionError as error:
+        raise ApiError(403, str(error), code)
 
 
 def config():
@@ -79,48 +82,9 @@ def project_profile(proj, cfg=None):
         return None
 
 
-def _ensure_t2c_compat(folder: Path) -> Path:
-    """若 folder 是 comic.json 專案但尚未建立 project.yaml，自動補齊相容檔案並同步 source/novel -> source/。"""
-    p = Path(folder).resolve()
-    if (p / "comic.json").is_file():
-        meta = studio_project.read_meta(p)
-        if not (p / "project.yaml").is_file():
-            # 轉成 t2c 認識的 style id（jp_bw -> mono 等）
-            style_map = {"jp_bw": "mono", "jp_color": "color", "us_color": "us_color"}
-            raw_style = str(meta.get("style") or "mono")
-            yml = {
-                "title": meta.get("title") or p.name,
-                "style": style_map.get(raw_style, raw_style),
-                "reading": meta.get("reading") or "rtl",
-            }
-            if str(meta.get("comfy_profile") or "").strip():
-                yml["comfy_profile"] = str(meta["comfy_profile"]).strip()
-            (p / "project.yaml").write_text(yaml.safe_dump(yml, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        # 確保 bible/characters 與 bible/locations 存在
-        (p / "bible" / "characters").mkdir(parents=True, exist_ok=True)
-        (p / "bible" / "locations").mkdir(parents=True, exist_ok=True)
-        # 若 source/novel/ 有章節而 source/ 還沒有，複製過去讓原版 t2c 直接讀到
-        novel_dir = p / "source" / "novel"
-        if novel_dir.is_dir():
-            for f in novel_dir.iterdir():
-                if f.is_file() and f.suffix.lower() in (".txt", ".md"):
-                    dst = p / "source" / f.name
-                    if not dst.exists():
-                        shutil.copy2(f, dst)
-        # 若 create/storyboard/ 等目錄已有檔案而根目錄 storyboard/ 沒有，也一併同步
-        for sub in ("scenes", "plan", "script", "storyboard"):
-            csub = p / "create" / sub
-            if csub.is_dir():
-                for f in csub.iterdir():
-                    if f.is_file():
-                        dst = p / sub / f.name
-                        if not dst.exists():
-                            dst.parent.mkdir(parents=True, exist_ok=True)
-                            shutil.copy2(f, dst)
-    return p
-
-
 def project(path):
+    """開專案。comic.json 專案走統一 adapter（canonical：source/novel 與 create/）；
+    舊 t2c 專案原樣讀取。這裡是唯讀開啟，不寫任何檔案。"""
     with guard("bad_project"):
         raw = str(path or "").strip()
         if not raw:
@@ -131,7 +95,9 @@ def project(path):
             cand = cs_common.library() / raw
             if cand.is_dir():
                 p = cand
-        p = _ensure_t2c_compat(p)
+        if (p / "comic.json").is_file():
+            from studio.t2c_adapter import UnifiedT2CProject
+            return UnifiedT2CProject(p)
         return workspace.open_project(p)
 
 
@@ -162,7 +128,7 @@ def _find_model(spec_id, configured):
 
 def install_region_generator():
     """網點分區的遮罩產生器（人物／深度／皮膚頭髮衣服）：第一次需要時才載入模型；模型位置每次照目前設定找。"""
-    from t2c import regions
+    from modules.t2c import regions
     from t2c_extra import depth, face_detect, parts, segment
 
     if not segment.available():

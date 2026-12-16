@@ -73,8 +73,14 @@ def load_sources(inputs, project=None):
         else:
             raise BibleError("找不到原著：%s" % path)
     if not files and project is not None:
-        src = project.root / "source"
-        files = sorted((p for p in src.glob("*") if p.suffix.lower() in SOURCE_EXT), key=_natural_key) if src.is_dir() else []
+        seen = set()
+        for src in project.source_dirs():
+            if not src.is_dir():
+                continue
+            for p in sorted((p for p in src.glob("*") if p.suffix.lower() in SOURCE_EXT), key=_natural_key):
+                if p.name not in seen:
+                    seen.add(p.name)
+                    files.append(p)
     if not files:
         raise BibleError("沒有原著可以讀：請用 --from 指定小說章節的資料夾或檔案，或把原著放在專案的 source/")
     out, used = [], set()
@@ -879,24 +885,94 @@ def pick(project, image, cid=None, outfit=None):
     return info["kind"], info["id"], info["outfit"], info["view"]
 
 
+REFERENCE_VIEWS = ("full", "bust")             # 出圖參考用：全身優先，沒有就半身
+
+
+def reference_image(project, cid, outfit="default"):
+    """角色某套服裝「已挑選」的定裝圖路徑（bible/picks.json → renders/bible/<檔名>）。
+    只認定案卡片（project.characters）與人挑過的圖；沒有、或檔案不在，回 None。
+    全身（full）優先，其次半身（bust），再來其他已挑的視角（照名稱排序）。"""
+    cards = getattr(project, "characters", None) or {}
+    if cid not in cards:
+        return None
+    outfit = str(outfit or "default")
+    picked = ((load_picks(project).get("characters") or {}).get(cid) or {}).get(outfit) or {}
+    views = list(REFERENCE_VIEWS) + sorted(v for v in picked if v not in REFERENCE_VIEWS)
+    for view in views:
+        name = str((picked.get(view) or {}).get("image") or "")
+        if not name:
+            continue
+        path = renders_dir(project) / Path(name).name
+        if path.is_file():
+            return path
+    return None
+
+
+def panel_references(project, characters):
+    """分鏡一格 characters[]（或 compile_panel 的 job["characters"]）→
+    [{"id", "outfit", "image"}]，順序同 characters；image 是已挑選的定裝圖路徑，沒有就 None。
+    臨時角色（extra）與探索用（沒有卡片）一律 None。"""
+    cards = getattr(project, "characters", None) or {}
+    out = []
+    for entry in characters or []:
+        if not isinstance(entry, dict):
+            continue
+        if cards:
+            cid, grade, _ = cast.grade(project, entry)
+        else:
+            cid, grade = None, "missing"
+        outfit = str(entry.get("outfit") or "default")
+        image = reference_image(project, cid, outfit) if grade == "card" else None
+        out.append({"id": cid if grade == "card" else str(entry.get("id") or ""), "outfit": outfit, "image": image})
+    return out
+
+
+def missing_references(project, pages):
+    """分鏡的頁（pages[]，已依需要篩過）→ 還缺定裝圖的格：
+    [{"page", "slot", "id", "characters": [{"id", "outfit", "name"}]}]。
+    只算定案卡片的角色（臨時／探索用角色不算）；沒有挑圖、或挑了但檔案不在，都算缺。"""
+    cards = getattr(project, "characters", None) or {}
+    if not cards:
+        return []
+    out = []
+    for pg in pages or []:
+        for panel in pg.get("panels") or []:
+            missing, seen = [], set()
+            for entry in panel.get("characters") or []:
+                if not isinstance(entry, dict):
+                    continue
+                cid, grade, _ = cast.grade(project, entry)
+                if grade != "card":
+                    continue
+                outfit = str(entry.get("outfit") or "default")
+                if (cid, outfit) in seen or reference_image(project, cid, outfit) is not None:
+                    continue
+                seen.add((cid, outfit))
+                missing.append({"id": cid, "outfit": outfit, "name": str((cards.get(cid) or {}).get("name") or cid)})
+            if missing:
+                out.append({"page": int(pg.get("page") or 0), "slot": panel.get("slot"),
+                            "id": str(panel.get("id") or ""), "characters": missing})
+    return out
+
+
 # ---------------------------------------------------------------------------
 # 服裝矩陣與狀態
 # ---------------------------------------------------------------------------
 def outfit_usage(project):
     """各章分鏡用了哪個角色的哪套服裝：{角色 id: {服裝 id: {章號: 格數}}}。"""
     usage = {}
-    folder = project.root / "storyboard"
-    for path in sorted(folder.glob("ch*.json")) if folder.is_dir() else []:
-        try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
-        except ValueError:
-            continue
-        chapter = int(doc.get("chapter") or re.sub(r"\D", "", path.stem) or 0)
-        for page in doc.get("pages", []):
-            for panel in page.get("panels", []):
-                for entry in panel.get("characters") or []:
-                    cell = usage.setdefault(entry.get("id"), {}).setdefault(entry.get("outfit") or "default", {})
-                    cell[chapter] = cell.get(chapter, 0) + 1
+    for folder in project.storyboard_dirs():
+        for path in sorted(folder.glob("ch*.json")) if folder.is_dir() else []:
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8"))
+            except ValueError:
+                continue
+            chapter = int(doc.get("chapter") or re.sub(r"\D", "", path.stem) or 0)
+            for page in doc.get("pages", []):
+                for panel in page.get("panels", []):
+                    for entry in panel.get("characters") or []:
+                        cell = usage.setdefault(entry.get("id"), {}).setdefault(entry.get("outfit") or "default", {})
+                        cell[chapter] = cell.get(chapter, 0) + 1
     return usage
 
 
@@ -908,15 +984,15 @@ def _unlisted(project):
         for meta in list_drafts(project, kind).values():
             names |= {str(meta.get("id")), str(meta.get("name")), *(str(a) for a in meta.get("aliases") or [])}
     out = {}
-    plans = project.root / "plan"
-    for path in sorted(plans.glob("ch*.json")) if plans.is_dir() else []:
-        try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
-        except ValueError:
-            continue
-        for name in doc.get("unlisted_characters") or []:
-            if name not in names:
-                out.setdefault(name, []).append(int(doc.get("chapter") or 0))
+    for plans in project.plan_dirs():
+        for path in sorted(plans.glob("ch*.json")) if plans.is_dir() else []:
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8"))
+            except ValueError:
+                continue
+            for name in doc.get("unlisted_characters") or []:
+                if name not in names:
+                    out.setdefault(name, []).append(int(doc.get("chapter") or 0))
     return out
 
 

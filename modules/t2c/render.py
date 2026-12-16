@@ -86,10 +86,29 @@ def plan_more(project, chapter, jobs, more, preset_name, default_preset, profile
     return jobs
 
 
+def plan_references(project, jobs, workflow, profile):
+    """profile 開啟 references 時，每格要注入的定裝圖鉤子：回傳 {job id: [(LoadImage 節點 id, 圖檔路徑)]}。
+    警告（workflow 沒鉤子、沒定裝圖、鉤子不夠…）記在 job["reference_warnings"]，會跟著 .prompt.json 留下來。"""
+    from . import bible
+    plans = {}
+    for job in jobs:
+        paths, seen = [], set()
+        for entry in bible.panel_references(project, job.get("characters") or []):
+            image = entry.get("image")
+            if image is not None and str(image) not in seen:
+                seen.add(str(image))
+                paths.append(image)
+        assignments, warnings = comfy.reference_plan(workflow, paths)
+        plans[job["id"]] = assignments
+        job["reference_warnings"] = warnings
+    return plans
+
+
 def render_jobs(project, chapter, jobs, cfg, preset_name=None, force=False, should_stop=None, on_event=None,
                 profile_name=None):
     """送 ComfyUI 出圖。job["run_seeds"] 有給就只畫那些（否則畫 job["seeds"]）。已存在的檔案跳過（force 就重畫）。
-    回傳寫出的檔名清單。"""
+    回傳寫出的檔名清單。profile 開啟 references 時，會把這一格角色的定裝圖注入 workflow 的參考圖
+    LoadImage 鉤子（見 comfy.reference_plan；沒鉤子就略過並記在 job["reference_warnings"]）。"""
     profile = resolve_profile(cfg, project, profile_name)
     chosen, preset, default = resolve_preset(cfg, preset_name, profile)
     try:
@@ -103,6 +122,7 @@ def render_jobs(project, chapter, jobs, cfg, preset_name=None, force=False, shou
     written = []
     stop = should_stop or (lambda: False)
     from .compile import apply_format, final_negative, save_job
+    plans = plan_references(project, jobs, workflow, profile) if profile.get("references") else {}
     for job in jobs:
         apply_format(job, profile)                     # P3：依 profile 換成 MOSS 的 JSON 或 Anima 的標籤＋句子
         # 只為「真的會畫」的格記指紋：全部略過（force=False 且檔案都在）時還寫指紋，
@@ -112,6 +132,14 @@ def render_jobs(project, chapter, jobs, cfg, preset_name=None, force=False, shou
         if force or any(not (folder / name).exists() for name in names):
             save_job(build, job)
     try:
+        uploaded = {}
+
+        def upload_reference(path):
+            key = str(path)
+            if key not in uploaded:
+                uploaded[key] = comfy.upload_image(profile["base_url"], path)
+            return uploaded[key]
+
         for i, (job, seed) in enumerate(todo, 1):
             if stop():
                 raise Cancelled()
@@ -130,6 +158,9 @@ def render_jobs(project, chapter, jobs, cfg, preset_name=None, force=False, shou
                 wf, out_id = comfy.prepare(workflow, job["prompt"], negative, seed, job["width"], job["height"],
                                            models=profile.get("models"), prefix="text2comics/%s" % compose.chapter_name(chapter),
                                            preset=preset, loras=profile.get("loras"), profile_name=profile["name"])
+                assignments = plans.get(job["id"]) or []
+                if assignments:
+                    comfy.inject_references(wf, assignments, upload=upload_reference)
                 data = comfy.run(profile["base_url"], wf, out_id, should_stop=stop)
             except comfy.ComfyError as error:
                 if stop():

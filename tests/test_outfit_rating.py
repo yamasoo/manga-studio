@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from modules.t2c import compile as t2c_compile
 from modules.t2c import layout, look, prompts, workspace
 
@@ -72,10 +74,10 @@ def test_compile_panel_respects_rating_and_outfit_state():
         }
         return t2c_compile.compile_panel(proj, {"page": 1, "template": "2v"}, panel, tpl_box, settings)
 
-    # all_ages + nude：跳過預設水手服，並以霧氣／構圖遮擋詞呈現
-    j_all = run("all_ages", "none", "nude")
-    assert "white sailor blouse" not in j_all["prompt"].lower()
-    assert "dense steam" in j_all["prompt"].lower()
+    # all_ages + nude：W2-4 硬化後在編譯時直接擋下（全裸狀態不得在全年齡分級出現）
+    with pytest.raises(t2c_compile.CompileError) as blocked:
+        run("all_ages", "none", "nude")
+    assert "小晴" in str(blocked.value) and "nude" in str(blocked.value)
 
     # nsfw + nude：跳過預設水手服，明確帶入 unclothed / nude 提示詞（且同步進 subjects 供 Anima 使用）
     j_nsfw = run("nsfw", "none", "nude")

@@ -2,6 +2,7 @@
 """Comic Studio FastAPI 主入口：掛載 fekit 本機保護、共用系統／專案 API 與三大漫畫模組。"""
 from __future__ import annotations
 
+import logging
 import sys
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from fekit import install
-from server import common, projects_api, system_api
+from server import common, fs_api, projects_api, system_api
 
 WEB = ROOT / "web"
 KIT = ROOT / "vendor" / "fekit"
@@ -40,8 +41,10 @@ class NoCacheStaticFiles(StaticFiles):
 
 app = FastAPI(title="Comic Studio 漫畫工作台", docs_url=None, redoc_url=None)
 fe = install(app, app_name="comic-studio", jobs={"/api/jobs": common.runner}, fs=False)
+app.state.fe_token = fe.token
 
 app.include_router(system_api.router)
+app.include_router(fs_api.router)
 app.include_router(projects_api.router)
 
 # 可選模組 Router（隨階段掛載）
@@ -49,11 +52,11 @@ for _mod_name in ("frames_api", "translate_api", "create_api"):
     try:
         _mod = __import__("server." + _mod_name, fromlist=["router"])
         app.include_router(_mod.router)
-    except ImportError:
-        pass
+    except ImportError as _err:
+        logging.getLogger(__name__).warning("可選模組 %s 沒有載入：%s", _mod_name, _err)
 
 # 原版 text2comics 完整後端 Router（專案/畫風/網點/LoRA/視覺聖經/分鏡/出圖/嵌字/輸出/看圖校對）
-for _t2c_mod in ("project_api", "bible_api", "tasks", "letter_api", "finish_lab_api"):
+for _t2c_mod in ("project_api", "bible_api", "tasks", "letter_api", "finish_lab_api", "outline_api", "deps_api", "book_api"):
     _m = __import__("server.t2c_server." + _t2c_mod, fromlist=["router"])
     app.include_router(_m.router)
 

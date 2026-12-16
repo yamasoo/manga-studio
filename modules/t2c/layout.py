@@ -147,6 +147,19 @@ def merge_pages(base, overlay, label=BUILTIN_LABEL, mode="merge"):
     return validate_pages({"page": page, "templates": templates}, label)
 
 
+def project_path(project, name):
+    """專案設定裡的路徑一律限制在專案資料夾內；指到外面的（絕對路徑或 ..）丟 LayoutError。"""
+    from studio.project import ProjectError, safe_path
+
+    root = getattr(project, "root", None)
+    if root is None:
+        raise LayoutError("無法確認專案目錄，不能讀取設定的路徑：%s" % name)
+    try:
+        return safe_path(Path(root), str(name))
+    except ProjectError:
+        raise LayoutError("路徑超出專案目錄：%s" % name)
+
+
 def layout_spec(project):
     """project.yaml 的 layout 設定 → (路徑, 模式, 說明文字)；沒有設定回傳 (None, None, "")。"""
     spec = (getattr(project, "config", None) or {}).get("layout")
@@ -163,10 +176,7 @@ def layout_spec(project):
     if mode not in LAYOUT_MODES:
         raise LayoutError("project.yaml 的 layout.mode 只能是 merge 或 replace（merge＝疊加、replace＝覆寫），目前是「%s」"
                           % (spec.get("mode"),))
-    path = Path(name).expanduser()
-    if not path.is_absolute():
-        path = Path(project.root) / path
-    return path, mode, name
+    return project_path(project, name), mode, name
 
 
 def load_project_pages(project, info=None):

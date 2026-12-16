@@ -30,6 +30,7 @@ from studio import project as studio_project
 from studio.t2c_adapter import UnifiedT2CProject
 
 from . import common
+from .t2c_server.common import chapter as t2c_chapter, project as t2c_project
 
 router = APIRouter(prefix="/api/create", tags=["create"])
 
@@ -692,13 +693,36 @@ def start_compose(pid: str, chapter: int):
 
 
 @router.get("/{pid}/chapters/{chapter}/export/{fmt}")
-def export_chapter_file(pid: str, chapter: int, fmt: str):
+def export_chapter_file(pid: str, chapter: int, fmt: str, page: int = 0, single: bool = False, override: bool = False):
     folder = common.project_dir(pid)
     proj = UnifiedT2CProject(folder)
     if fmt not in ("pdf", "cbz", "zip"):
         raise ApiError(400, "格式必須是 pdf / cbz / zip", "bad_fmt")
     with common.guard("export_failed", 400):
-        out_path, _warnings = t2c_export.export_chapter(proj, chapter, fmt)
+        out_path, _warnings = t2c_export.export_chapter(proj, chapter, fmt, page=int(page) or None,
+                                                         spread=not single, override=bool(override))
+    return FileResponse(out_path, filename=out_path.name)
+
+
+@router.get("/qa-gate")
+def chapter_qa_gate(project: str = "", chapter: int = 1, page: int = 0):
+    """交付前 QA 閘門（頁面分頁用）：project 可傳專案路徑或 ID；回傳 {ready, blockers, warnings}。"""
+    with common.guard("qa_gate_failed", 400):
+        proj = t2c_project(project)
+        return t2c_export.qa_gate(proj, t2c_chapter(chapter), page=int(page) or None)
+
+
+@router.get("/export/{fmt}")
+def export_chapter_by_project(project: str = "", chapter: int = 1, fmt: str = "pdf", page: int = 0,
+                              single: bool = False, override: bool = False):
+    """頁面分頁下載：project 可傳專案路徑或 ID；QA 阻擋要 override=1 才照樣輸出。"""
+    fmt = str(fmt or "").lower()
+    if fmt not in ("pdf", "cbz", "zip"):
+        raise ApiError(400, "格式必須是 pdf / cbz / zip", "bad_fmt")
+    with common.guard("export_failed", 400):
+        proj = t2c_project(project)
+        out_path, _warnings = t2c_export.export_chapter(proj, t2c_chapter(chapter), fmt, page=int(page) or None,
+                                                         spread=not single, override=bool(override))
     return FileResponse(out_path, filename=out_path.name)
 
 

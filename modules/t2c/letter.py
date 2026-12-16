@@ -851,7 +851,7 @@ def _panel_faces_and_chars(info, tweak, qa_data):
     return chars, faces, face_of, source_kind
 
 
-def check_cross_panel_order(panels_out, page_inner, warn):
+def check_cross_panel_order(panels_out, page_inner, warn, note=None):
     """跨格（break_frame）閱讀順序檢查：右翻漫畫以整頁內框為基準，檢查跨格對話框是否比前格先被讀到。"""
     pw = max(1.0, page_inner[2] - page_inner[0])
     ph = max(1.0, page_inner[3] - page_inner[1])
@@ -872,8 +872,11 @@ def check_cross_panel_order(panels_out, page_inner, warn):
             if order_conflict(box_i, box_j, pw, ph):
                 if bj.get("order_issue") is None:
                     bj["order_issue"] = "%s#%d" % (pid_i, bi["index"] + 1)
-                warn("%s 第 %d 個跨格對話框（%s）會比前格 %s 第 %d 個（%s）先讀到：右翻是右邊、上面的先讀，請調整位置"
-                     % (pid_j, bj["index"] + 1, _quote(bj["text"]), pid_i, bi["index"] + 1, _quote(bi["text"])))
+                message = ("%s 第 %d 個跨格對話框（%s）會比前格 %s 第 %d 個（%s）先讀到：右翻是右邊、上面的先讀，請調整位置"
+                           % (pid_j, bj["index"] + 1, _quote(bj["text"]), pid_i, bi["index"] + 1, _quote(bi["text"])))
+                warn(message)
+                if note:
+                    note("letter_order", message, pid_j)
                 break
 
 
@@ -890,8 +893,14 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
     infos, _ = compose.page_panels(project, chapter, page, pages_data, picks)   # 警告已由組版回報
     qa_data = _qa_data(project, chapter)          # V6a：偵測到的臉框（build/qa/chNNN.json；沒有就是 None）
     page_w, page_h = layout.page_size(cfg)
-    result = {"page": int(page["page"]), "size": [page_w, page_h], "dpi": dpi, "warnings": [], "panels": []}
-    warn = result["warnings"].append
+    result = {"page": int(page["page"]), "size": [page_w, page_h], "dpi": dpi, "warnings": [], "issues": [], "panels": []}
+
+    def warn(message):
+        result["warnings"].append(message)
+
+    def note(code, message, panel=None):
+        result["warnings"].append(message)
+        result["issues"].append({"code": code, "panel": panel, "message": message})
 
     if infos:
         page_inner = [
@@ -933,7 +942,8 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
 
         bubbles = panel.get("bubbles") or []
         if len(tweak["bubbles"]) > len(bubbles):
-            warn("%s：letters 的 bubbles 比分鏡多 %d 個，多的已忽略" % (where, len(tweak["bubbles"]) - len(bubbles)))
+            note("letter_extra", "%s：letters 的 bubbles 比分鏡多 %d 個，多的已忽略" % (where, len(tweak["bubbles"]) - len(bubbles)),
+                 info["id"])
         placed = []
         for index, bubble in enumerate(bubbles):
             kind = bubble.get("kind", "speech")
@@ -943,7 +953,8 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
             over = tweak["bubbles"][index] if index < len(tweak["bubbles"]) else {}
             break_frame = bool(over.get("break_frame", bubble.get("break_frame", False)))
             if "text" in over and over["text"] != text:
-                warn("%s 第 %d 個對話框：台詞改過了（微調時是「%s」），微調可能不適用" % (where, index + 1, _quote(over["text"], 20)))
+                note("letter_text_changed", "%s 第 %d 個對話框：台詞改過了（微調時是「%s」），微調可能不適用"
+                     % (where, index + 1, _quote(over["text"], 20)), info["id"])
             speaker = bubble.get("speaker") if kind != "narration" else None
             offscreen = bool(bubble.get("offscreen")) and kind != "narration"
             default_anchor = [0.88, 0.1] if kind == "narration" else [0.5, 0.15]
@@ -963,9 +974,10 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
                 if fits or "scale" in over:
                     break
             if not fits:
-                warn("%s 第 %d 個對話框：字太多，縮小後仍超出格子" % (where, index + 1))
+                note("letter_overflow", "%s 第 %d 個對話框：字太多，縮小後仍超出格子" % (where, index + 1), info["id"])
             elif fit < 1.0:
-                warn("%s 第 %d 個對話框：格子太小，字級自動縮成 %d%%" % (where, index + 1, round(fit * 100)))
+                note("letter_autoshrink", "%s 第 %d 個對話框：格子太小，字級自動縮成 %d%%" % (where, index + 1, round(fit * 100)),
+                     info["id"])
             ox, oy = outer_axes(kind, rx, ry)
             if "center" in over:
                 cx, cy = _px(over["center"], rect)
@@ -976,10 +988,10 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
             else:
                 cx, cy, face_hit = _place(kind, rx, ry, anchor, place_rect, margin, avoid_faces, bodies, placed, cell, objects, place_poly)
             if place_poly and outside_fraction(kind, cx, cy, ox, oy, place_poly) > 0:
-                warn("%s 第 %d 個對話框（%s）：有一部分在斜格被切掉的角裡，會被裁掉，請在介面調整或縮短台詞"
-                     % (where, index + 1, _quote(text)))
+                note("letter_clip", "%s 第 %d 個對話框（%s）：有一部分在斜格被切掉的角裡，會被裁掉，請在介面調整或縮短台詞"
+                     % (where, index + 1, _quote(text)), info["id"])
             if face_hit > 0.02:
-                warn("%s 第 %d 個對話框（%s）：壓到臉了，請在介面調整" % (where, index + 1, _quote(text)))
+                note("letter_face", "%s 第 %d 個對話框（%s）：壓到臉了，請在介面調整" % (where, index + 1, _quote(text)), info["id"])
             item = {"kind": kind, "cx": cx, "cy": cy, "rx": rx, "ry": ry, "ox": ox, "oy": oy}
             placed.append(item)
             if kind == "narration":
@@ -1010,8 +1022,8 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
             for i in range(j):
                 if order_conflict(_outer_box(placed[i]), _outer_box(later), w, h):
                     out["bubbles"][j]["order_issue"] = i + 1
-                    warn("%s 第 %d 個對話框（%s）會比第 %d 個（%s）先讀到：右翻是右邊、上面的先讀。請改分鏡的 anchor 或對話框順序，或在嵌字頁拖曳"
-                         % (where, j + 1, _quote(out["bubbles"][j]["text"]), i + 1, _quote(out["bubbles"][i]["text"])))
+                    note("letter_order", "%s 第 %d 個對話框（%s）會比第 %d 個（%s）先讀到：右翻是右邊、上面的先讀。請改分鏡的 anchor 或對話框順序，或在嵌字頁拖曳"
+                         % (where, j + 1, _quote(out["bubbles"][j]["text"]), i + 1, _quote(out["bubbles"][i]["text"])), info["id"])
                     break
 
         if sfx_overlay:
@@ -1027,7 +1039,7 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
                     else:
                         mapped = map_box(layout.check_box(raw_box), window)
                         if mapped is None:
-                            warn("%s 第 %d 個狀聲詞被裁切到格子外了，請在介面調整" % (where, index + 1))
+                            note("letter_sfx_clip", "%s 第 %d 個狀聲詞被裁切到格子外了，請在介面調整" % (where, index + 1), info["id"])
                             continue
                         box = _box_px(mapped, rect)
                 vertical = over.get("vertical", (box[3] - box[1]) > (box[2] - box[0]) * 1.1)
@@ -1035,7 +1047,7 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
                                    "box": [round(v, 1) for v in box], "angle": over.get("angle", -8.0),
                                    "vertical": vertical, "break_frame": break_frame})
         result["panels"].append(out)
-    check_cross_panel_order(result["panels"], page_inner, warn)
+    check_cross_panel_order(result["panels"], page_inner, warn, note)
     return result
 
 

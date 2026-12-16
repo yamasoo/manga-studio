@@ -42,6 +42,17 @@ def _normalize_hosts(hosts):
     return result
 
 
+def token_matches(given, token):
+    """比對前端送來的 X-FE-Token 與本機權杖；空權杖一律不通過。"""
+    if isinstance(token, str):
+        token = token.encode("utf-8")
+    if not token:
+        return False
+    if isinstance(given, str):
+        given = given.encode("utf-8")
+    return hmac.compare_digest(given or b"", token)
+
+
 class LocalGuard:
     def __init__(self, app, token, allowed_hosts=()):
         self.app = app
@@ -74,8 +85,7 @@ class LocalGuard:
         return True
 
     def _check_token(self, headers):
-        given = headers.get(TOKEN_HEADER, "").encode("utf-8")
-        return hmac.compare_digest(given, self.token)
+        return token_matches(headers.get(TOKEN_HEADER, ""), self.token)
 
     def verdict(self, scope):
         """通過回傳 None，否則回傳 (訊息, code)。"""

@@ -10,9 +10,9 @@ from fastapi import APIRouter, Body
 
 from fekit import ApiError, JobError, JobStopped
 
-from t2c import adapt, bible, comfy, compose, export, gpu, layout, letter, llm, qa, render, reverse, stale, vision, workspace
-from t2c.compile import CompileError
-from t2c.project import ProjectError
+from modules.t2c import adapt, bible, comfy, compose, export, gpu, layout, letter, llm, qa, render, reverse, stale, vision, workspace
+from modules.t2c.compile import CompileError
+from modules.t2c.project import ProjectError
 
 from .common import CORE_ERRORS, body_project, chapter, config, runner
 from .common import project as open_project
@@ -104,19 +104,28 @@ def free_for_llm(job, cfg, stage_keys):
 
 
 def wait_llm_released(job, cfg):
-    """出圖前：本機 LLM 還在執行就暫停詢問（llama-server 沒有通用的卸載 API）。"""
+    """出圖前：本機 LLM（含 Chat Studio／手動 BAT 拉起的 llama-server／basalt）還在執行就暫停詢問。"""
     running = gpu.running_local_llms(cfg)
     while running:
         names = "、".join(p.get("name") or p.get("id") for p in running)
+        pids = [p["pid"] for p in running if isinstance(p.get("pid"), int) and p["pid"] > 0]
+        opts = []
+        if pids:
+            opts.append(("kill", "關閉並繼續"))
+        opts.extend([("retry", "已關閉，繼續"), ("anyway", "照樣出圖"), ("stop", "停止")])
         job.set(phase="waiting", note="等待釋放 VRAM")
         answer = job.ask("本機 LLM（%s）還在執行，可能佔著 VRAM；和 ComfyUI 同時用 GPU 會很慢甚至記憶體不足。\n"
-                         "請先關掉 llama-server（或卸載模型），再按「已關閉，繼續」。" % names,
-                         options=[("retry", "已關閉，繼續"), ("anyway", "照樣出圖"), ("stop", "停止")], allow_text=False)
+                         "請先關掉 llama-server / Basalt（或點「關閉並繼續」由系統安全關閉）。" % names,
+                         options=opts, allow_text=False)
         if answer == "stop":
             raise JobStopped()
         if answer == "anyway":
             job.say("本機 LLM 仍在執行，照樣出圖", "warn")
             return
+        if answer == "kill" and pids:
+            closed = [pid for pid in pids if gpu.kill_llm_pid(pid)]
+            if closed:
+                job.say("已關閉本機 LLM（PID：%s）釋放 VRAM" % ", ".join(str(x) for x in closed))
         running = gpu.running_local_llms(cfg)
         if running:
             job.say("還偵測得到 %s" % "、".join(p.get("name") or p.get("id") for p in running), "warn")
@@ -171,8 +180,15 @@ def run_adapt(job, proj, n, stage, cfg, want_pages=None, title="", only_pages=No
     return text
 
 
+def _stage_lock_name(stage):
+    return "scenes" if stage == "annotate" else stage
+
+
 def adapt_task(job, root, n, stage, want_pages=None, title="", page=None, force=False):
-    proj = workspace.open_project(root)
+    proj = open_project(root)
+    from modules.t2c import deps
+    if deps.is_locked(proj, n, _stage_lock_name(stage)):
+        raise JobError("第 %d 章的「%s」已鎖定；請先在章節頁解除鎖定" % (n, _stage_lock_name(stage)))
     cfg = config_or_fail()
     free_for_llm(job, cfg, [STAGE_KEY[stage]])
     text = run_adapt(job, proj, n, stage, cfg, want_pages, title, [page] if page else None, force)
@@ -203,7 +219,7 @@ def start_adapt(body: dict = Body(...)):
 # 反推設定（N5／步驟 4）：整本掃描 → 成卡草稿，斷點續跑
 # ---------------------------------------------------------------------------
 def reverse_task(job, root, upto=None, min_chapters=None, budget=None, force=False):
-    proj = workspace.open_project(root)
+    proj = open_project(root)
     cfg = config_or_fail()
     free_for_llm(job, cfg, ["bible"])
     rep = Reporter(job)
@@ -347,7 +363,7 @@ def render_task(job, root, n, page=None, panel=None, more=0, seed=None, preset=N
     """出圖。force=None 表示呼叫端沒指定：一般出圖維持原本的「已存在的候選不覆蓋」，
     只重畫過期格時預設覆蓋同一批 seed（卡片改了，這批圖就是要換成新的；picks 指到的檔名不變）。
     candidates：每格補到幾張候選（蓋過 project.yaml 的 candidates）；加畫（more）與指定 seed 時不用。"""
-    proj = workspace.open_project(root)
+    proj = open_project(root)
     cfg = config_or_fail()
     overwrite = bool(force)
     try:
@@ -465,7 +481,7 @@ def run_pages(job, proj, n, cfg, page=None):
 
 
 def pages_task(job, root, n, page=None):
-    proj = workspace.open_project(root)
+    proj = open_project(root)
     cfg = config_or_fail()
     count, warnings = run_pages(job, proj, n, cfg, page)
     return _result("輸出 %d 頁%s" % (count, "（%d 則提醒）" % len(warnings) if warnings else ""), proj, n, ["pages"])
@@ -481,9 +497,9 @@ def start_pages(body: dict = Body(...)):
 
 def export_psd_task(job, root, n, page=None):
     from urllib.parse import quote
-    from t2c import psd_export
+    from modules.t2c import psd_export
 
-    proj = workspace.open_project(root)
+    proj = open_project(root)
     job.set(progress=(0, 1), note="準備分層 PSD…")
 
     def on_page(done, total, pno, phase):
@@ -522,7 +538,7 @@ BATCH_LABEL = {"annotate": "切對話", "plan": "改編規劃", "script": "劇�
 
 def batch_task(job, root, n, stages, force=False, preset=None, want_pages=None, profile=None):
     """規劃 → 劇本 → 分鏡（LLM）→ 釋放 VRAM → 出圖 → 輸出頁面。已有的檔案跳過（force 時重做 LLM 階段；出圖永遠只補沒畫過的）。"""
-    proj = workspace.open_project(root)
+    proj = open_project(root)
     cfg = config_or_fail()
     for stage in stages:
         job.item(stage, label=BATCH_LABEL[stage], state="pending")
@@ -545,6 +561,9 @@ def batch_task(job, root, n, stages, force=False, preset=None, want_pages=None, 
                 job.say("%s已存在，略過（要重做請勾「重做已有的」）" % BATCH_LABEL[stage], "dim")
                 job.item(stage, state="skipped", note="已存在")
             else:
+                from modules.t2c import deps as deps_mod
+                if deps_mod.is_locked(proj, n, _stage_lock_name(stage)):
+                    raise JobError("第 %d 章的「%s」已鎖定；請先在章節頁解除鎖定" % (n, _stage_lock_name(stage)))
                 text = run_adapt(job, proj, n, stage, cfg, want_pages if stage == "plan" else None, "", None, force, rep)
                 summary.append(text)
                 job.item(stage, state="done")
@@ -590,7 +609,7 @@ def start_batch(body: dict = Body(...)):
 # 視覺聖經（S6）
 # ---------------------------------------------------------------------------
 def bible_extract_task(job, root, min_chapters=2, only=None, force=False, notes=None):
-    proj = workspace.open_project(root)
+    proj = open_project(root)
     cfg = config_or_fail()
     free_for_llm(job, cfg, ["bible"])
     rep = Reporter(job)
@@ -636,7 +655,7 @@ def start_bible_extract(body: dict = Body(...)):
 
 
 def bible_sheet_task(job, root, ids=None, views=("full",), candidates=None, preset=None, force=False, more=0, profile=None):
-    proj = workspace.open_project(root)
+    proj = open_project(root)
     cfg = config_or_fail()
     try:
         prof = render.resolve_profile(cfg, proj, profile)
@@ -709,7 +728,7 @@ def _face_tools(cfg):
 
 def qa_faces_task(job, root, n, picks_only=False, force=False):
     from t2c_extra import face_detect
-    proj = workspace.open_project(root)
+    proj = open_project(root)
     cfg = config_or_fail()
     opts, why = _face_tools(cfg)
     if opts is None:
@@ -767,7 +786,7 @@ def start_qa_faces(body: dict = Body(...)):
 # 自動校對（V6b）：看圖校對＋候選排序
 # ---------------------------------------------------------------------------
 def qa_review_task(job, root, n, picks_only=False, force=False, color_only=False):
-    proj = workspace.open_project(root)
+    proj = open_project(root)
     cfg = config_or_fail()
     prov, why = (None, "只做彩色檢查") if color_only else vision.provider(cfg)
     if prov is None:

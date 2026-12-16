@@ -60,6 +60,7 @@
     },
     "outfit_mode": "skip",
     "all_ages": {
+      "outfit_mode": "none",
       "positive": "bathing or changing scene, unclothed silhouette tastefully obscured by dense steam, water, or foreground framing",
       "negative": "nude, nipples, explicit"
     },

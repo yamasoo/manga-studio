@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from typing import Optional
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends, Request
 import httpx
 
 from fekit import ApiError
+from fekit.guard import TOKEN_HEADER, token_matches
 
 from studio import config as studio_config
 from studio import llama_mgr, models_mgr
@@ -14,6 +16,48 @@ from studio import llama_mgr, models_mgr
 from . import common
 
 router = APIRouter(prefix="/api/system", tags=["system"])
+
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def require_token(request: Request):
+    """敏感 GET 端點用：LocalGuard 只強制非安全方法，這裡補上 X-FE-Token 檢查。"""
+    expected = getattr(request.app.state, "fe_token", "")
+    if not token_matches(request.headers.get(TOKEN_HEADER, ""), expected):
+        raise ApiError(403, "請求權杖不正確，請重新整理頁面再試一次（後端重新啟動後權杖會改變）。", "bad_token")
+
+
+def _comfy_hosts(cfg) -> set:
+    """允許 ComfyUI 連線的主機：loopback，加上 config.json 的 comfy（含 profiles）已設定過的主機。"""
+    hosts = set(_LOOPBACK_HOSTS)
+    comfy = cfg.get("comfy") if isinstance(cfg.get("comfy"), dict) else {}
+    candidates = [comfy.get("url")]
+    profiles = comfy.get("profiles")
+    if isinstance(profiles, dict):
+        for entry in profiles.values():
+            if isinstance(entry, dict):
+                candidates += [entry.get("url"), entry.get("base_url")]
+    for raw in candidates:
+        try:
+            host = (urlsplit(str(raw or "")).hostname or "").lower()
+        except ValueError:
+            continue
+        if host:
+            hosts.add(host)
+    return hosts
+
+
+def _check_comfy_url(base: str, cfg) -> None:
+    """只允許 http/https，且主機必須是 loopback 或 config.json 已設定的 comfy 主機。"""
+    try:
+        parts = urlsplit(base)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        parts, host = None, ""
+    if parts is None or parts.scheme.lower() not in ("http", "https") or not host:
+        raise ApiError(400, "ComfyUI 網址只允許 http 或 https，且必須有主機名稱。", "bad_comfy_url")
+    if host not in _comfy_hosts(cfg):
+        raise ApiError(400, "ComfyUI 網址只允許本機（127.0.0.1、localhost、[::1]）或 config.json 的 comfy 設定主機，已拒絕：%s" % host, "bad_comfy_url")
 
 
 @router.get("/config")
@@ -112,22 +156,32 @@ def test_provider_connection(body: Optional[dict] = Body(default=None)):
     if not prov:
         raise ApiError(404, "找不到供應商：%s" % pid, "not_found")
     # 允許前端傳入尚未存檔的暫時 url/model
-    if data.get("base_url"):
-        prov["base_url"] = str(data["base_url"]).strip()
+    stored_base = str(prov.get("base_url") or "").strip().rstrip("/")
+    req_base = str(data.get("base_url") or "").strip().rstrip("/")
+    override = bool(req_base) and req_base != stored_base
+    if req_base:
+        prov["base_url"] = req_base
     if data.get("model"):
         prov["model"] = str(data["model"]).strip()
 
     ptype = str(prov.get("type") or "openai").lower()
     base = str(prov.get("base_url") or "").rstrip("/")
-    key = studio_config.get_secret(prov.get("key_env", ""), common.ROOT, provider_id=pid)
+    req_key = str(data.get("api_key") or "").strip()
+    if override:
+        # 換 base_url 時絕不使用已儲存的金鑰，只能用這次請求重新輸入的金鑰
+        key = req_key
+        if prov.get("key_env") and not key:
+            return {"ok": False, "error": "更換 base_url 時請重新輸入 API 金鑰（不會把已儲存的金鑰送給新網址）", "models": []}
+    else:
+        key = studio_config.get_secret(prov.get("key_env", ""), common.ROOT, provider_id=pid)
 
     if prov.get("key_env") and not key:
         return {"ok": False, "error": "尚未設定金鑰（%s）" % prov.get("key_env")}
 
     try:
         if ptype == "gemini":
-            url = "%s/models?key=%s" % (base, key)
-            r = httpx.get(url, timeout=8.0)
+            headers = {"x-goog-api-key": key} if key else {}
+            r = httpx.get(base + "/models", headers=headers, timeout=8.0)
             if 200 <= r.status_code < 300:
                 raw_models = (r.json().get("models") or [])
                 names = [str(m.get("name") or "").replace("models/", "") for m in raw_models if m.get("name")]
@@ -259,13 +313,14 @@ def comfy_ping():
         return {"ok": False, "url": url, "error": str(err)}
 
 
-@router.get("/comfy/models")
+@router.get("/comfy/models", dependencies=[Depends(require_token)])
 def comfy_models(url: str = ""):
     """從 ComfyUI /object_info 抓回本機已安裝的 unet / clip / vae / lora / sampler / scheduler 清單。"""
     from modules.t2c import comfy as t2c_comfy
 
     c = common.cfg()
     base = (url or str((c.get("comfy") or {}).get("url") or "http://127.0.0.1:8188")).rstrip("/")
+    _check_comfy_url(base, c)
     with common.guard("comfy_error", 400):
         lists = t2c_comfy.available_models(base, timeout=15)
     return {

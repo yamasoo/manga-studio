@@ -135,6 +135,28 @@ def project_dir(library: Path, pid: str) -> Path:
     return d
 
 
+def _t2c_preset(style: str) -> str:
+    """comic.json 的舊畫風 id -> t2c 預設集名稱（jp_bw→mono、jp_color→color、us_color→american）。"""
+    from modules.t2c import styles
+    return styles.preset_from_legacy(style) or styles.default_name()
+
+
+def _yaml_scalar(value) -> str:
+    return json.dumps(str(value or ""), ensure_ascii=False)
+
+
+def write_t2c_settings(root: Path, meta: dict) -> Path:
+    """建立 t2c 的 project.yaml（只有畫風預設集與基本欄位，之後由 t2c 設定端點維護）。"""
+    lines = [
+        "title: %s" % _yaml_scalar(meta.get("title")),
+        "style_preset: %s" % _t2c_preset(meta.get("style")),
+        "reading: %s" % ("ltr" if str(meta.get("reading")).lower() == "ltr" else "rtl"),
+    ]
+    if str(meta.get("comfy_profile") or "").strip():
+        lines.append("comfy_profile: %s" % _yaml_scalar(meta.get("comfy_profile")))
+    return write_atomic(Path(root) / "project.yaml", "\n".join(lines) + "\n")
+
+
 def create_project(
     library: Path,
     title: str,
@@ -175,6 +197,8 @@ def create_project(
         "pages": [],
     }
     write_json_atomic(root / "comic.json", meta)
+    if not (root / "project.yaml").is_file():
+        write_t2c_settings(root, meta)
     return project_summary(root)
 
 
@@ -197,7 +221,20 @@ def update_meta(root: Path, patch: dict) -> dict:
             meta[k] = patch[k]
     meta["updated_at"] = int(time.time())
     write_json_atomic(meta_path, meta)
+    if "style" in patch:
+        _sync_style_preset(root, meta)
     return project_summary(root)
+
+
+def _sync_style_preset(root: Path, meta: dict) -> None:
+    """統一設定改了 comic.json 的畫風時，同步 t2c 的 project.yaml；舊書沒有 project.yaml 就補一份。"""
+    path = Path(root) / "project.yaml"
+    if not path.is_file():
+        write_t2c_settings(root, meta)
+        return
+    from types import SimpleNamespace
+    from modules.t2c import workspace as t2c_workspace
+    t2c_workspace.set_style_preset(SimpleNamespace(root=Path(root).resolve()), _t2c_preset(meta.get("style")))
 
 
 def find_cover(root: Path) -> Path | None:

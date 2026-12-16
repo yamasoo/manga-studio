@@ -11,9 +11,15 @@
 括號要跳脫（\\(medium\\)），不然會被當成加權語法。
 """
 
+import json
+from pathlib import Path
+
 PREFIX = "base_"
+PACK_PREFIX = "pack_"
 TOP = "基本畫風"              # 顯示用的分類名稱
+PACK_TOP = "畫風包"
 MULTI_GROUPS = ("effect",)    # 可以複選的組
+_PACK_FILE = Path(__file__).with_name("data") / "art_style_pack.json"
 
 # (組 ID, 顯示名稱)
 GROUPS = (
@@ -121,32 +127,132 @@ def styles():
 _BY_NAME = {s["name"]: s for s in styles()}
 
 
+def _load_pack():
+    if not _PACK_FILE.is_file():
+        return [], []
+    try:
+        raw = json.loads(_PACK_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], []
+    groups = [
+        {"id": str(g["id"]), "name": str(g.get("zh") or g["id"])}
+        for g in (raw.get("groups") or []) if isinstance(g, dict) and g.get("id")
+    ]
+    gmap = {g["id"]: g["name"] for g in groups}
+    items = []
+    for it in raw.get("styles") or []:
+        if not isinstance(it, dict) or not it.get("id"):
+            continue
+        sid = str(it["id"])
+        grp = str(it.get("group") or "")
+        opening = str(it.get("opening") or "").strip()
+        rendering = str(it.get("rendering") or "").strip()
+        anima_tags = str(it.get("anima_tags") or "").strip()
+        drop_tags = [str(x).strip().lower() for x in (it.get("drop_tags") or []) if str(x).strip()]
+        moss_prompt = ", ".join(x for x in (opening, rendering) if x)
+        items.append({
+            "name": sid,
+            "prompt": anima_tags,
+            "natural": moss_prompt,
+            "opening": opening,
+            "rendering": rendering,
+            "drop_tags": drop_tags,
+            "negative": "",
+            "categories": ["%s > %s" % (PACK_TOP, gmap.get(grp, grp or "其他"))],
+            "zh": str(it.get("zh") or sid),
+            "en": opening,
+            "base": False,
+            "pack": True,
+            "group": grp,
+            "multi": False,
+            "note": "MOSS 用自然語言，Anima 用短標籤（自動濾衝突詞）",
+        })
+    return groups, items
+
+
+_PACK_GROUPS, _PACK_LIST = _load_pack()
+_PACK_BY_NAME = {s["name"]: s for s in _PACK_LIST}
+
+
+def pack_catalog():
+    """給介面（事後重繪／作品設定）：100 組離線畫風包分組清單。"""
+    return {
+        "groups": [
+            {
+                "id": g["id"],
+                "name": g["name"],
+                "items": [
+                    {
+                        "id": s["name"],
+                        "zh": s["zh"],
+                        "opening": s["opening"],
+                        "rendering": s["rendering"],
+                        "moss_prompt": s["natural"],
+                        "anima_tags": s["prompt"].replace("\\", ""),
+                    }
+                    for s in _PACK_LIST if s["group"] == g["id"]
+                ],
+            }
+            for g in _PACK_GROUPS
+        ]
+    }
+
+
+def is_pack(name):
+    return str(name or "") in _PACK_BY_NAME
+
+
 def is_base(name):
-    return str(name or "") in _BY_NAME
+    key = str(name or "")
+    return key in _BY_NAME or key in _PACK_BY_NAME
 
 
 def split(names):
-    """把選到的畫風拆成（基本畫風, 樣式表畫風）。基本畫風同一組只留第一個（畫面效果例外）。"""
-    base, rest, seen = [], [], set()
+    """把選到的畫風拆成（基本畫風／畫風包, 樣式表畫風）。基本畫風同一組只留第一個（畫面效果例外），畫風包留第一個。"""
+    base, rest, seen, pack_seen = [], [], set(), False
     for n in names or []:
         st = _BY_NAME.get(n)
-        if not st:
-            rest.append(n)
+        if st:
+            if not st["multi"]:
+                if st["group"] in seen:
+                    continue
+                seen.add(st["group"])
+            if n not in base:
+                base.append(n)
             continue
-        if not st["multi"]:
-            if st["group"] in seen:
-                continue
-            seen.add(st["group"])
-        if n not in base:
-            base.append(n)
+        pst = _PACK_BY_NAME.get(n)
+        if pst:
+            if not pack_seen and n not in base:
+                base.append(n)
+                pack_seen = True
+            continue
+        rest.append(n)
     return base, rest
 
 
 def tags(names):
-    """基本畫風名稱 → 標籤字串（依組的順序排：上色、寫實、特殊、線條、色調、媒材、類型、年代、效果）。"""
+    """基本畫風／畫風包名稱 → Anima 標籤字串。"""
     order = {g: i for i, (g, _) in enumerate(GROUPS)}
     picked = sorted((_BY_NAME[n] for n in names if n in _BY_NAME), key=lambda s: order[s["group"]])
-    return ", ".join(s["prompt"] for s in picked)
+    parts = [s["prompt"] for s in picked]
+    for n in names or []:
+        pst = _PACK_BY_NAME.get(n)
+        if pst and pst["prompt"]:
+            parts.append(pst["prompt"])
+    return ", ".join(parts)
+
+
+def moss_text(names):
+    """基本畫風／畫風包名稱 → MOSS 自然語言起手式（畫風包用 opening + rendering，基本畫風去反斜線）。"""
+    order = {g: i for i, (g, _) in enumerate(GROUPS)}
+    picked = sorted((_BY_NAME[n] for n in names if n in _BY_NAME), key=lambda s: order[s["group"]])
+    parts = []
+    for n in names or []:
+        pst = _PACK_BY_NAME.get(n)
+        if pst and pst["natural"]:
+            parts.append(pst["natural"])
+    parts.extend(plain(s["prompt"]) for s in picked if s["prompt"])
+    return ", ".join(parts)
 
 
 def plain(tag_text):
@@ -169,11 +275,14 @@ def normalize(names):
 
 
 def catalog():
-    """給介面：分組與每個詞。"""
+    """給介面：分組與每個詞（含 100 組離線畫風包）。"""
     items = styles()
-    return {"groups": [{"id": g, "name": n, "multi": g in MULTI_GROUPS,
-                        "items": [{"name": s["name"], "zh": s["zh"], "tag": s["en"], "note": s["note"]}
-                                  for s in items if s["group"] == g]} for g, n in GROUPS]}
+    return {
+        "groups": [{"id": g, "name": n, "multi": g in MULTI_GROUPS,
+                    "items": [{"name": s["name"], "zh": s["zh"], "tag": s["en"], "note": s["note"]}
+                              for s in items if s["group"] == g]} for g, n in GROUPS],
+        "pack_groups": pack_catalog()["groups"],
+    }
 
 
 # ---------------------------------------------------------------------------------------- 以基本畫風為優先
@@ -200,6 +309,10 @@ def conflict_words(names):
         st = _BY_NAME.get(n)
         if st:
             words.extend(w for w in CONFLICTS.get(st["group"], ()) if w not in words)
+            continue
+        pst = _PACK_BY_NAME.get(n)
+        if pst:
+            words.extend(w for w in pst.get("drop_tags") or () if w not in words)
     return tuple(words)
 
 

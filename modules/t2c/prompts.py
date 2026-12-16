@@ -14,7 +14,7 @@
 """
 import json
 
-from . import layout, look, styles
+from . import layout, look, outline, styles
 from .compile import ANGLE, BUBBLE_KINDS, SHOT
 from .project import read_front_matter
 from .script import ANGLE_WORDS, MARKS, MAX_BUBBLES, OFFSCREEN_MARKS, RADIO_MARKS, SHOT_WORDS
@@ -60,9 +60,9 @@ def bible_block(project, with_body=True, with_look=True):
             parts.append("外觀（只供辨識性別年齡，禁止在 scene／pose 複述）：" + _clip(look.look_en(card), 160))
         lines.append("- " + "｜".join(parts))
         if with_body:
-            body = card_summary(read_front_matter(card["_path"])[1]) if card.get("_path") else ""
+            body = card_text(read_front_matter(card["_path"])[1]) if card.get("_path") else ""
             if body:
-                lines.append("  設定：" + _clip(body, 200))
+                lines.append("  設定：" + body)
     if not project.characters:
         lines.append("（沒有角色卡）")
     lines += ["", "## 地點（只能用這些 id；沒有合適的就省略 location）"]
@@ -71,6 +71,16 @@ def bible_block(project, with_body=True, with_look=True):
     if not project.locations:
         lines.append("（沒有地點卡）")
     return "\n".join(lines)
+
+
+def card_text(body, limit=1200):
+    """卡片正文（完整設定，壓成一行）：「## 待確認」之後給人看的段落不進提示詞。"""
+    lines = []
+    for line in (body or "").split("\n"):
+        if line.strip().startswith("## 待確認"):
+            break
+        lines.append(line.strip())
+    return _clip(" ".join(t for t in lines if t), limit)
 
 
 def card_summary(body):
@@ -281,6 +291,7 @@ _PLAN_RULES = """# 任務：改編規劃
 1. **忠於原著**：不新增原著沒有的情節、角色、設定；因果關係與關鍵台詞要保留。可以刪、可以併，不可以改劇情。
 2. **漫畫靠畫面說故事**：原著的心理描寫、環境描寫，能變成表情、動作、場景的就畫出來；必要時才用旁白或心聲。
 3. **一頁一個小節奏與翻頁懸念（めくり）**：每頁有它的作用（建立場景／衝突升高／轉折／收尾）。日式右翻（右綴じ）的書，第 1 頁是左頁，之後右頁是偶數頁、左頁是奇數頁；**奇數頁（左頁）是翻頁前**，頁末最後一格最適合放懸念、轉折或衝擊台詞（如 `2hb` 標「翻頁前」），讓讀者翻頁後在下一個偶數頁（右頁）第一格用大格承接視覺爆發（如 `1`、`3c`、`4b` 標「翻頁後」）。
+   **除了章末最後一頁，每一頁的 `hook` 都要寫出這頁頁末的翻頁點（一句話、不能留空）**；最後一頁沒有下一頁，可以留空字串。
 4. **格數與大小格對比（無十字切線・錯位節奏）**：對話密集、情緒細膩的頁用 4–6 格；大場面、重要轉折用 1–3 格；**避免連續兩頁都塞滿 5–6 格高密度版型**。
    所有內建模板皆已消除標準十字切線，日常對話與節奏推進請在 `2v`、`3a`、`3b`、`3c`、`3e`、`3t`、`3v`、`4a`、`4ab`、`4b`、`4c`、`4e`、`4f`、`4g`、`4h`、`4sl`、`4sr`、`5a`、`5b`、`5c`、`6a`、`6ab`、`6b` 之間輪流變化（小錯位與左斜／右斜微傾模板皆適合日常與劇情轉折；鋪墊後大格爆發可用 `3e`、`4h`）。
    標「斜格・動作」的模板（`2d`、`3d`、`3s`、`4d`、`5d`、`5b_d`）只用在打鬥、追逐、衝突爆發、情緒崩潰這類高張力的頁；一章裡動作斜格頁不要超過三成。
@@ -299,7 +310,7 @@ _PLAN_RULES = """# 任務：改編規劃
       "page": 1,
       "template": "模板 key（見下面的清單）",
       "purpose": "這一頁在章裡的作用，一句話",
-      "hook": "頁末的翻頁點，一句話；沒有就留空字串",
+      "hook": "頁末的翻頁點，一句話（非最後一頁必填、不能留空；最後一頁可以留空字串）",
       "panels": [
         {"slot": 1, "beat": "這一格發生什麼（中文，一到兩句，只寫看得見的事）", "source": "原著依據：引原文一小段（20 字內）", "characters": ["角色id"], "location": "地點id 或省略"}
       ]
@@ -342,17 +353,29 @@ def plan_rules(look, pacing=None):
     return _PLAN_RULES % {"look": look, "max": MAX_BUBBLES, "bleed_rule": bleed_rule, "break_frame_rule": bf_rule}
 
 
-def plan_messages(project, source, pages_data, want_pages=None, title_hint=""):
+def plan_messages(project, source, pages_data, want_pages=None, title_hint="", chapter=None, scenes=None):
+    """scenes：切對話的結果（scenes/chNNN.json）。有給就附上台詞帳本，規劃要涵蓋其中的台詞與旁白。"""
     if want_pages:
         size = "請規劃成剛好 **%d 頁**。" % want_pages
     else:
         size = "頁數由你決定：大約每 400–600 字原著一頁；對話密集或動作場面可以多給幾頁，純敘述可以濃縮。"
     pacing = project.config.get("pacing") if isinstance(getattr(project, "config", None), dict) else None
     parts = [plan_rules(_look(project), pacing), "", "## 頁面模板（格子編號就是閱讀順序：右上先、同排由右到左、再往下一排）", template_catalog(pages_data), "",
-             bible_block(project, with_body=True, with_look=False), "", "## 篇幅", size]
+             bible_block(project, with_body=True, with_look=False), ""]
+    world = outline.world_block(project)
+    if world:
+        parts += [world, ""]
+    if chapter is not None:
+        chapter_outline = outline.chapter_outline_block(project, chapter)
+        if chapter_outline:
+            parts += [chapter_outline, ""]
+    parts += ["## 篇幅", size]
     if title_hint:
         parts += ["", "章名：" + title_hint]
     parts += ["", "## 本章原著", "<<<原著開始", source.strip(), "原著結束>>>"]
+    if scenes:
+        parts += ["", "## 切對話帳本（改編規劃的依據：台詞與旁白照帳本順序，頁數與每格節拍要涵蓋；〔pN〕是原著段落號）",
+                  scenes_ledger(scenes)]
     return [{"role": "system", "content": system(_look(project))}, {"role": "user", "content": "\n".join(parts)}]
 
 
@@ -431,8 +454,16 @@ def script_messages(project, source, plan, plan_page, pages_data, prev_script=""
     tpl_name = pages_data["templates"][str(plan_page["template"])].get("name", "")
     parts = [SCRIPT_RULES, "", "## 作品尺度與衣著連續性", _rating_note(project), "",
              "## 格式範例（人物與場景是虛構的，只示範寫法）", "```", EXAMPLE_SCRIPT, "```", "",
-             bible_block(project, with_body=True, with_look=False), "",
-             "## 章：%s" % (plan.get("title") or ""), "全章共 %d 頁。本章概要：%s" % (len(plan["pages"]), plan.get("summary", "")), "",
+             bible_block(project, with_body=True, with_look=False), ""]
+    world = outline.world_block(project)
+    if world:
+        parts += [world, ""]
+    chapter_no = plan.get("chapter")
+    if chapter_no:
+        chapter_outline = outline.chapter_outline_block(project, chapter_no)
+        if chapter_outline:
+            parts += [chapter_outline, ""]
+    parts += ["## 章：%s" % (plan.get("title") or ""), "全章共 %d 頁。本章概要：%s" % (len(plan["pages"]), plan.get("summary", "")), "",
              "## 本章原著", "<<<原著開始", source.strip(), "原著結束>>>"]
     if scenes:
         parts += ["", "## 切對話帳本（台詞與旁白只能從這裡逐字照抄，順序照帳本；〔pN〕是原著段落號）",

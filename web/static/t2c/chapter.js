@@ -11,6 +11,36 @@
 
   const stripFront = (text) => String(text || "").replace(/^---\s*\n[\s\S]*?\n---\s*\n?/, "");
 
+  const DEP_LABEL = { scenes: "切對話", plan: "規劃", script: "劇本", storyboard: "分鏡" };
+  function depsBanner(depState, ctx, n) {
+    if (!depState || !depState.stages) return null;
+    const rows = [];
+    const toggle = (stage, item) => h("button", {
+      class: "btn btn-sm btn-ghost", type: "button",
+      onclick: async () => {
+        try {
+          await T2C.post("/api/deps/lock", { chapter: n, stage, locked: !item.locked }, ctx);
+          CS.toast(item.locked ? "已解除鎖定" : "已鎖定（重新生成會被擋下）", "ok");
+          FE.route();
+        } catch (error) { FE.fail(error); }
+      },
+    }, item.locked ? "解除鎖定" : "鎖定");
+    for (const [stage, label] of Object.entries(DEP_LABEL)) {
+      const item = depState.stages[stage];
+      if (!item || (item.state === "missing" && !item.locked)) continue;
+      const bits = [];
+      if (item.locked) bits.push("已鎖定");
+      if (item.state === "hand_edited") bits.push("手改過，重生成前會先備份");
+      else if (item.state === "stale") bits.push(`上游已變（${(item.reasons || []).join("、")}）`);
+      else if (item.state === "untracked") bits.push("未追蹤");
+      else if (item.state === "ok") bits.push("正常");
+      rows.push(h("li", {}, `${label}：${bits.join("；")} `, toggle(stage, item)));
+    }
+    if (!rows.length) return null;
+    return h("div", { class: "t2c-warn", role: "status", style: "margin:8px 0" },
+      h("strong", {}, "章節產物（不會自動重生）："), h("ul", {}, ...rows));
+  }
+
   function defaultTab(st) {
     if (!st || st.source_chars === null) return "source";
     if (st.storyboard_pages !== null) return st.rendered < st.panels ? "panels" : st.picked < st.panels ? "panels" : "pages";
@@ -36,6 +66,8 @@
     FE.store.set("chapter", n);
     const overview = await FE.api("/api/project", { query: { project: T2C.project() }, signal: ctx.signal });
     const st = overview.chapters.find((c) => c.chapter === n) || null;
+    let depState = null;
+    try { depState = await T2C.get("/api/deps", { chapter: n }, ctx); } catch (error) { if (error.name === "AbortError") throw error; }
     const tab = TABS.some(([k]) => k === ctx.query.tab) ? ctx.query.tab : defaultTab(st);
     const numbers = overview.chapters.map((c) => c.chapter);
     FE.store.set("chapter.tab", tab);
@@ -57,6 +89,11 @@
       if (idx < 0) return;
       const stages = LLM_FLOW.slice(idx);
       const label = stages.map((s) => LLM_NAME[s]).join(" → ");
+      const locked = stages.filter((s) => ((depState && depState.stages && depState.stages[s]) || {}).locked);
+      if (locked.length) {
+        CS.toast(`已鎖定：${locked.map((s) => LLM_NAME[s]).join("、")}，請先解除鎖定`, "warn");
+        return;
+      }
       const ok = await FE.confirm(
         `確定要覆蓋並依序重跑：${label}？（這幾個階段現有的文字檔會被覆蓋）`,
         { ok: "覆蓋並重跑", danger: true },
@@ -81,6 +118,7 @@
         next ? h("a", { class: "btn btn-sm btn-ghost", href: FE.hash("chapter", next, { tab }) }, `第 ${next} 章 →`) : null,
         h("button", { class: "btn", type: "button", onclick: batch, title: "規劃 → 劇本 → 分鏡 → 出圖 → 輸出頁面" }, "整章批次…")),
       h("div", { class: "row t2c-tight" }, stageChips(st)),
+      depsBanner(depState, ctx, n),
       T2C.comicTabs(T2C.comicOf(tab), n),
       T2C.TEXT_TABS.includes(tab) ? h("div", { class: "stack t2c-tight t2c-subtabs" },
         h("nav", { class: "t2c-tabs", role: "tablist", "aria-label": "章節" }, TABS.filter(([key]) => T2C.TEXT_TABS.includes(key)).map(([key, label]) => h("a", {
@@ -139,12 +177,13 @@
   };
 
   /* ──────────────── 切對話 ──────────────── */
-  const LINE_TYPE = { narration: "旁白", dialogue: "對話", action: "演出" };
+  const LINE_TYPE = { narration: "旁白", dialogue: "對話", direction: "演出" };
 
   T2C.tabs.annotate = async (ctx, body, { n, status, overview }) => {
     const [data] = await Promise.all([T2C.get("/api/chapter/scenes", { chapter: n }, ctx), FE.md.load()]);
     T2C.onJobEnd(ctx, (job, r) => { if ((r.refresh || []).includes("annotate") && !FE.dirty.is()) FE.route(); });
-    const names = Object.fromEntries((((overview || {}).bible || {}).characters || []).map((c) => [c.id, c.name]));
+    const chars = (((overview || {}).bible || {}).characters || []);
+    const names = Object.fromEntries(chars.map((c) => [c.id, c.name]));
     const generate = async (force) => {
       const ok = await FE.confirm(force
         ? `重新切一份要呼叫語言模型，而且會覆蓋 ${data.path}（你手改過的部分也會蓋掉）。`
@@ -165,27 +204,115 @@
       return;
     }
 
-    const doc = data.scenes || {};
-    const scenes = doc.scenes || [];
-    const sceneBlock = (scene, index) => {
-      const lines = (scene && scene.lines) || [];
-      return h("details", { class: "card card-flat", open: index === 0 },
-        h("summary", {}, h("b", {}, `第 ${index + 1} 場`), (scene && scene.title) ? `　${scene.title}` : "", " ", T2C.chip(`${lines.length} 行`)),
-        h("ul", { class: "stack t2c-tight" }, lines.map((line) => h("li", { class: "row t2c-tight" },
-          T2C.chip(LINE_TYPE[line.type] || line.type, line.type === "dialogue" ? "ok" : ""),
-          line.speaker ? h("span", {}, names[line.speaker] || line.speaker) : null,
-          h("span", { class: "grow" }, line.text),
-          typeof line.source_para === "number" ? h("span", { class: "muted t2c-small" }, `原文第 ${line.source_para} 段`) : null))));
+    const draft = JSON.parse(JSON.stringify(data.scenes || {}));
+    if (!Array.isArray(draft.scenes)) draft.scenes = [];
+    const scenes = draft.scenes;
+    const openScenes = new Set([0]);
+    const mark = () => FE.dirty.set(true);
+    const deleteBtn = (scene, index) => h("button", {
+      class: "btn btn-sm btn-ghost", type: "button", title: "刪除這一行",
+      onclick: () => { scene.lines.splice(index, 1); mark(); render(); },
+    }, "刪除");
+
+    const lineRow = (scene, line, index) => {
+      if (!line || typeof line !== "object") {
+        return h("li", { class: "row t2c-tight" }, h("span", { class: "grow" }, String(line)), deleteBtn(scene, index));
+      }
+      const isText = line.type === "narration" || line.type === "dialogue";
+      if (!isText) {
+        const dirText = [T2C.shot[line.shot] || line.shot, T2C.angle[line.angle] || line.angle, line.note].filter(Boolean).join("　");
+        return h("li", { class: "row t2c-tight" },
+          T2C.chip(LINE_TYPE[line.type] || line.type || ""),
+          h("span", { class: "grow" }, dirText),
+          deleteBtn(scene, index));
+      }
+      const para = T2C.num(typeof line.source_para === "number" ? line.source_para : "", {
+        min: 1, step: 1, title: "原著段落號", "aria-label": "原著段落號", style: "width:5em",
+        oninput: (e) => { line.source_para = e.target.value === "" ? null : Number(e.target.value); mark(); },
+      });
+      const speaker = line.type === "dialogue" ? h("select", {
+        value: line.speaker || "", "aria-label": "說話者", title: "說話者",
+        onchange: (e) => {
+          line.speaker = e.target.value;
+          if (!Array.isArray(scene.cast)) scene.cast = [];
+          if (line.speaker && !scene.cast.some((c) => c && c.id === line.speaker)) scene.cast.push({ id: line.speaker });
+          mark();
+        },
+      }, ...(line.speaker && !chars.some((c) => c.id === line.speaker) ? [h("option", { value: line.speaker }, names[line.speaker] || line.speaker)] : []),
+        chars.map((c) => h("option", { value: c.id }, names[c.id] || c.id))) : null;
+      return h("li", { class: "row t2c-tight" },
+        T2C.chip(LINE_TYPE[line.type] || line.type, line.type === "dialogue" ? "ok" : ""),
+        speaker,
+        h("input", {
+          type: "text", class: "grow", value: line.text || "", spellcheck: "false", "aria-label": "台詞文字",
+          oninput: (e) => { line.text = e.target.value; mark(); },
+        }),
+        para,
+        deleteBtn(scene, index));
     };
 
-    body.replaceChildren(h("div", { class: "stack" },
-      h("div", { class: "row" },
-        h("h2", { class: "t2c-h2" }, doc.title ? `《${doc.title}》` : "切對話"),
-        h("span", { class: "muted t2c-small grow" }, `${scenes.length} 場　${data.path}`),
-        genBtn),
-      data.fidelity ? FE.section("忠實度報告", { color: "info", id: "ms-ch-ann-fidelity", collapsed: true }, FE.md.render(data.fidelity)) : null,
-      scenes.map(sceneBlock),
-      h("div", { class: "row" }, h("a", { class: "btn btn-primary", href: FE.hash("chapter", n, { tab: "plan" }) }, "下一步：改編規劃 →"))));
+    const sceneBlock = (scene, index) => {
+      const target = scene && typeof scene === "object" ? scene : (scenes[index] = {});
+      if (!Array.isArray(target.lines)) target.lines = [];
+      const add = (type) => {
+        const last = target.lines[target.lines.length - 1];
+        const para = last && typeof last.source_para === "number" ? last.source_para : 1;
+        if (type === "dialogue") {
+          if (!Array.isArray(target.cast)) target.cast = [];
+          const cid = (target.cast[0] && target.cast[0].id) || (chars[0] && chars[0].id) || "";
+          target.lines.push({ type: "dialogue", speaker: cid, kind: "speech", text: "", source_para: para });
+          if (cid && !target.cast.some((c) => c && c.id === cid)) target.cast.push({ id: cid });
+        } else {
+          target.lines.push({ type: "narration", text: "", source_para: para });
+        }
+        mark();
+        render();
+      };
+      return h("details", {
+        class: "card card-flat", open: openScenes.has(index),
+        ontoggle: (e) => { if (e.target.open) openScenes.add(index); else openScenes.delete(index); },
+      },
+        h("summary", {}, h("b", {}, `第 ${index + 1} 場`), target.title ? `　${target.title}` : "", " ", T2C.chip(`${target.lines.length} 行`)),
+        h("div", { class: "stack t2c-tight" },
+          h("div", { class: "row t2c-tight" },
+            h("span", { class: "muted t2c-small" }, "場標題"),
+            h("input", { type: "text", class: "grow", value: target.title || "", "aria-label": "場標題",
+              oninput: (e) => { target.title = e.target.value; mark(); } })),
+          h("ul", { class: "stack t2c-tight" }, target.lines.map((line, i) => lineRow(target, line, i))),
+          h("div", { class: "row t2c-tight" },
+            h("button", { class: "btn btn-sm", type: "button", onclick: () => add("narration") }, "＋ 新增旁白"),
+            h("button", { class: "btn btn-sm", type: "button", onclick: () => add("dialogue") }, "＋ 新增對話"))));
+    };
+
+    async function save() {
+      const blank = [];
+      scenes.forEach((scene, si) => ((scene && scene.lines) || []).forEach((line, li) => {
+        if (line && (line.type === "narration" || line.type === "dialogue") && !String(line.text || "").trim()) {
+          blank.push(`第 ${si + 1} 場第 ${li + 1} 行`);
+        }
+      }));
+      if (blank.length) return CS.toast(`還有 ${blank.length} 行沒填文字（${blank.slice(0, 3).join("、")}）`, "warn");
+      try {
+        const result = await T2C.post("/api/chapter/scenes", { chapter: n, scenes: draft }, ctx);
+        FE.dirty.set(false);
+        CS.toast((result.issues || []).length ? `已存檔（${result.issues.length} 則提醒）` : "已存檔", "ok");
+        FE.route();
+      } catch (error) { FE.fail(error); }
+    }
+
+    const render = () => {
+      body.replaceChildren(h("div", { class: "stack" },
+        h("div", { class: "row" },
+          h("h2", { class: "t2c-h2" }, draft.title ? `《${draft.title}》` : "切對話"),
+          h("span", { class: "muted t2c-small grow" }, `${scenes.length} 場　${data.path}`),
+          genBtn,
+          h("button", { class: "btn btn-primary", type: "button", onclick: save }, "儲存切對話")),
+        h("p", { class: "muted t2c-small" }, "每一行文字都要是原著原文（可刪減，不能改寫）；送出後有錯不會覆蓋原檔。"),
+        data.fidelity ? FE.section("忠實度報告", { color: "info", id: "ms-ch-ann-fidelity", collapsed: true }, FE.md.render(data.fidelity)) : null,
+        scenes.map(sceneBlock),
+        h("div", { class: "row" }, h("a", { class: "btn btn-primary", href: FE.hash("chapter", n, { tab: "plan" }) }, "下一步：改編規劃 →"))));
+    };
+    render();
   };
 
   /* ──────────────── 規劃 ──────────────── */

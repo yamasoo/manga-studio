@@ -1,4 +1,4 @@
-// 專案的三個入口頁（LAYOUT A）：`#/new` 新建專案、`#/projects` 開啟專案、`#/project` 總覽。
+// 專案入口頁（LAYOUT A）：`#/projects` 開啟舊式專案、`#/project` 總覽；`#/new` 已併入作品櫃的新建流程。
 // 中間一次只放一件事；章節在 chapter.js，聖經、嵌字、設定各自有自己的檔。
 (function () {
   "use strict";
@@ -58,7 +58,7 @@
         h("div", { class: "row" }, input,
           h("button", { class: "btn", type: "button", onclick: browse }, "瀏覽…"),
           h("button", { class: "btn btn-primary", type: "button", onclick: () => open() }, "開啟")),
-        h("p", { class: "muted t2c-small" }, "貼上專案資料夾的路徑（裡面要有 project.yaml）。沒開過專案的話，先", h("a", { href: "#/new" }, "新建一個"), "。")),
+        h("p", { class: "muted t2c-small" }, "貼上專案資料夾的路徑（裡面要有 project.yaml）。沒開過專案的話，先", h("a", { href: "#/?new=1" }, "新建一個"), "。")),
       recent.length ? h("section", { class: "card stack" },
         h("h2", { class: "card-title" }, "最近開過"),
         h("div", { class: "stack t2c-tight" }, recent.map((p) => h("div", { class: "row t2c-recent" },
@@ -67,63 +67,6 @@
           h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "從清單移除", "aria-label": "從清單移除",
             onclick: () => { T2C.forget(p); FE.route(); } }, "×")))))
         : null);
-  }
-
-  /* ──────────────── #/new 新建專案 ──────────────── */
-
-  function createForm(ctx) {
-    const path = h("input", { type: "text", class: "grow", placeholder: "新資料夾的完整路徑，例如 E:\\comics\\屋頂的便當" });
-    const title = h("input", { type: "text", placeholder: "作品名" });
-    const preset = h("select", { "aria-label": "畫風" }, h("option", { value: "" }, "畫風清單載入中…"));
-    const style = h("textarea", { rows: 2, placeholder: "英文的自由畫風描述；填了會蓋掉預設集的那一欄，留空就用預設集" });
-    const mode = { blank: h("input", { type: "radio", name: "t2c-new", checked: true }), sample: h("input", { type: "radio", name: "t2c-new" }) };
-    const renders = h("input", { type: "checkbox" });
-    const rendersNote = h("span", { class: "muted t2c-small" });
-    loadStyles(ctx).then((loaded) => {
-      if (!loaded.presets.length) { preset.replaceChildren(h("option", { value: "" }, "沒有可用的畫風預設集，會用預設值")); return; }
-      preset.replaceChildren(...styleOptions(loaded.presets));
-      preset.value = loaded.presets.some((p) => p.name === loaded.fallback) ? loaded.fallback : loaded.presets[0].name;
-    }).catch((error) => {
-      if (error.name === "AbortError") return;
-      preset.replaceChildren(h("option", { value: "" }, "讀不到畫風清單，會用預設值"));
-    });
-    FE.api("/api/info", { signal: ctx.signal }).then((info) => {           // 範例的出圖不進版控，新下載的工具沒有
-      if (info && info.sample_renders === false) {
-        renders.checked = false;
-        renders.disabled = true;
-        rendersNote.textContent = "（這份範例沒有出圖，不能勾）";
-      }
-    }).catch(() => {});
-    const browse = async () => {
-      const dir = await FE.filepicker.open({ mode: "dir", title: "選擇要放新專案的上層資料夾" });
-      if (dir) path.value = dir.replace(/[\\/]+$/, "") + (dir.includes("/") && !dir.includes("\\") ? "/" : "\\") + (title.value.trim() || "新作品");
-    };
-    const create = async () => {
-      const body = {
-        path: path.value.trim(), title: title.value.trim(), style_preset: preset.value || "",
-        from_sample: mode.sample.checked, sample_renders: renders.checked,
-      };
-      const custom = style.value.trim();
-      if (custom) body.style = custom;                                     // 有填才送；留空就把 style 那一欄交給預設集
-      try {
-        const data = await FE.api("/api/project/create", { body, signal: ctx.signal });
-        T2C.setProject(data.root);
-        FE.toast(`已建立：${data.root}`, "ok");
-        FE.go("#/project");
-      } catch (error) { FE.fail(error); }
-    };
-    return h("section", { class: "card stack" },
-      h("h2", { class: "card-title" }, "建立一個新的專案資料夾"),
-      h("div", { class: "row" }, path, h("button", { class: "btn", type: "button", onclick: browse }, "選上層資料夾…")),
-      h("div", { class: "row" }, h("label", { class: "check" }, mode.blank, "空白專案"),
-        h("label", { class: "check" }, mode.sample, "複製範例「屋頂的便當」（一章、兩個角色，用來試流程）"),
-        h("label", { class: "check" }, renders, "連同範例的出圖（沒有 GPU 也能走完一章）", rendersNote)),
-      h("label", { class: "field" }, "作品名", title),
-      h("label", { class: "field" }, "畫風", preset),
-      h("details", { class: "t2c-tight" },
-        h("summary", { class: "muted t2c-small" }, "自訂畫風（進階）"),
-        h("label", { class: "field" }, "自訂畫風字串（英文）", style)),
-      h("div", { class: "row" }, h("button", { class: "btn btn-primary", type: "button", onclick: create }, "建立")));
   }
 
   /* ──────────────── 總覽的畫風（POST /api/project/style） ──────────────── */
@@ -211,13 +154,16 @@
     const byName = () => {
       const map = {};
       ((catalog && catalog.groups) || []).forEach((g) => g.items.forEach((it) => { map[it.name] = it; }));
+      ((catalog && catalog.pack_groups) || []).forEach((g) => g.items.forEach((it) => {
+        map[it.id] = { name: it.id, zh: it.zh, tag: it.opening, pack: true };
+      }));
       return map;
     };
     const renderChips = () => {
       const map = byName();
       chips.replaceChildren(...(names.length
         ? names.map((n) => h("span", { class: "badge", title: (map[n] && map[n].tag) || n, style: { marginRight: "4px" } },
-          map[n] ? `${map[n].zh}（${map[n].tag}）` : n))
+          map[n] ? `${map[n].zh}（${map[n].pack ? "畫風包" : map[n].tag}）` : n))
         : [h("span", { class: "muted" }, "（沒有）")]));
     };
     loadBaseStyles(ctx).then((data) => { catalog = data; renderChips(); }).catch((error) => {
@@ -249,11 +195,26 @@
             return h("label", { class: "row t2c-tight", title: it.note || it.tag, style: { gap: "4px" } }, box,
               h("span", {}, it.zh), h("span", { class: "muted t2c-small" }, it.tag));
           }))));
+      const packGroups = (catalog && catalog.pack_groups) || [];
+      const curPack = sel.find((n) => n.startsWith("pack_")) || "";
+      const packSel = h("select", { "aria-label": "畫風包（100 種）" },
+        h("option", { value: "" }, "（不套用畫風包）"),
+        ...packGroups.map((g) => h("optgroup", { label: g.name },
+          ...(g.items || []).map((it) => h("option", { value: it.id, selected: it.id === curPack }, `${it.zh}（${it.opening}）`)))));
+      packSel.addEventListener("change", () => {
+        sel = sel.filter((n) => !n.startsWith("pack_"));
+        if (packSel.value) sel.push(packSel.value);
+      });
+      const packBlock = packGroups.length
+        ? h("div", { class: "stack", style: { gap: "4px", marginBottom: "10px" } },
+          h("b", {}, "畫風包（100 種，單選；MOSS 用自然語言、Anima 用短標籤）"),
+          packSel)
+        : null;
       FE.modal({
         title: "基本畫風",
-        body: h("div", { class: "stack" }, h("p", { class: "muted t2c-small" }, "出圖時放在提示詞最前面；一個詞就能明顯改變畫風，建議合計不超過 3 個。"), h("p", { class: "muted t2c-small" }, "和畫風預設集、Anima 前綴標籤衝突時以基本畫風為準：例如選了色調，就拿掉 monochrome、black and white；選了上色方式，就拿掉 screentone。"), ...body),
+        body: h("div", { class: "stack" }, h("p", { class: "muted t2c-small" }, "出圖時放在提示詞最前面；一個詞就能明顯改變畫風，建議合計不超過 3 個。"), h("p", { class: "muted t2c-small" }, "和畫風預設集、Anima 前綴標籤衝突時以基本畫風為準：例如選了色調，就拿掉 monochrome、black and white；選了上色方式，就拿掉 screentone。"), packBlock, ...body),
         foot: (done) => [
-          h("button", { class: "btn", type: "button", onclick: () => { Object.values(boxes).forEach((b) => { b.checked = false; }); sel = []; } }, "全部取消"),
+          h("button", { class: "btn", type: "button", onclick: () => { Object.values(boxes).forEach((b) => { b.checked = false; }); packSel.value = ""; sel = []; } }, "全部取消"),
           h("span", { class: "grow" }),
           h("button", { class: "btn", type: "button", onclick: () => done(false) }, "取消"),
           h("button", {
@@ -1015,7 +976,7 @@
       if (error.name === "AbortError") throw error;
       return h("div", { class: "stack" },
         h("div", { class: "alert alert-err" }, `打不開目前的專案：${error.message}`),
-        h("div", { class: "row" }, h("a", { class: "btn", href: "#/projects" }, "換一個專案"), h("a", { class: "btn", href: "#/new" }, "新建專案")));
+        h("div", { class: "row" }, h("a", { class: "btn", href: "#/projects" }, "換一個專案"), h("a", { class: "btn", href: "#/?new=1" }, "新建專案")));
     }
     const rows = data.chapters.map((c) => h("tr", {},
       h("td", { class: "num" }, h("a", { href: FE.hash("chapter", c.chapter) }, `第 ${c.chapter} 章`)),
@@ -1168,17 +1129,12 @@
     ctx.crumbs([{ label: "開啟專案" }]);
     ctx.view(h("div", { class: "stack t2c-page" },
       h("h1", { class: "t2c-title" }, "開啟專案"),
-      h("p", { class: "muted" }, "選一個已經存在的漫畫專案資料夾。第一次用可以先", h("a", { href: "#/new" }, "新建專案"), "並複製範例。"),
+      h("p", { class: "muted" }, "選一個已經存在的漫畫專案資料夾。第一次用可以先", h("a", { href: "#/?new=1" }, "新建專案"), "並複製範例。"),
       openForm(ctx)));
   };
 
-  PAGES.new = (ctx) => {
-    ctx.crumbs([{ label: "新建專案" }]);
-    ctx.view(h("div", { class: "stack t2c-page" },
-      h("h1", { class: "t2c-title" }, "新建專案"),
-      h("p", { class: "muted" }, "小說一章 → 改編規劃 → 漫畫劇本 → 分鏡 → MOSS-Image 逐格出圖 → 挑圖 → 嵌字 → 頁面。"),
-      createForm(ctx)));
-  };
+  // 舊的 `#/new` 入口：統一走作品櫃的新建流程（#/?new=1 會自動開啟新建專案對話框）。
+  PAGES.new = () => { FE.go("#/?new=1"); };
 
   PAGES.project = async (ctx) => {
     if (!T2C.need(ctx, "總覽")) return;

@@ -90,7 +90,7 @@ def test_finish_lab_uses_restyled_image(tmp_path, monkeypatch):
     import app as cs_app
     from server import common as cs_common
     from server.t2c_server import finish_lab_api as lab
-    import t2c.restyle as live_restyle
+    import modules.t2c.restyle as live_restyle
     monkeypatch.setattr(lab, "LAB", tmp_path / "lab")
     monkeypatch.setattr(lab, "UPLOADS", tmp_path / "lab" / "uploads")
     monkeypatch.setattr(lab, "INDEX", tmp_path / "lab" / "index.json")

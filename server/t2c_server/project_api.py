@@ -11,7 +11,7 @@ from PIL import Image
 
 from fekit import ApiError
 
-from t2c import base_styles, comfy, compile as t2c_compile, compose, export, finish, gpu, importer, layout, llm, render, stale, styles, vision, workspace
+from modules.t2c import base_styles, comfy, compile as t2c_compile, compose, export, finish, gpu, importer, layout, llm, render, stale, styles, vision, workspace
 
 from .common import SAMPLE, body_project, chapter, config, guard, project_profile
 from .common import project as open_project
@@ -385,6 +385,16 @@ def scenes_get(project: str = "", chapter_no: int = Query(1, alias="chapter")):
     return {"path": str(path), "scenes": doc, "fidelity": text, "exists": doc is not None}
 
 
+@router.post("/api/chapter/scenes")
+def scenes_save(body: dict = Body(...)):
+    """人改過的切對話：validate 有錯就擋；寫回 canonical 的 scenes/chNNN.json 並重算忠實度報告。"""
+    proj, n = body_project(body), chapter(body.get("chapter"))
+    with guard("save_failed"):
+        path, issues = workspace.save_scenes(proj, n, body.get("scenes"))
+        doc = proj.load_scenes(n)
+    return {"path": str(path), "scenes": doc, "issues": issues}
+
+
 # ---- 規劃 ------------------------------------------------------------------------
 
 @router.get("/api/chapter/plan")
@@ -445,7 +455,7 @@ def layouts_save(body: dict = Body(...)):
     proj = body_project(body)
     with guard("save_failed"):
         out = workspace.save_custom_templates(proj, body.get("text"), overwrite_builtin=bool(body.get("overwrite_builtin")))
-        out["library"] = workspace.layout_library(workspace.open_project(proj.root))
+        out["library"] = workspace.layout_library(proj)
         return out
 
 
@@ -455,7 +465,7 @@ def layouts_delete(body: dict = Body(...)):
     proj = body_project(body)
     with guard("delete_failed"):
         out = workspace.delete_custom_templates(proj, body.get("keys"))
-        out["library"] = workspace.layout_library(workspace.open_project(proj.root))
+        out["library"] = workspace.layout_library(proj)
         return out
 
 
@@ -473,8 +483,8 @@ def _project_candidates(proj):
 
 def _vocab(proj):
     """分鏡編輯器要的選單：角色（含服裝）、地點、模板、鏡頭、角度、對話框種類。"""
-    from t2c import look as t2c_look
-    from t2c.compile import ANGLE, BUBBLE_KINDS, SHOT
+    from modules.t2c import look as t2c_look
+    from modules.t2c.compile import ANGLE, BUBBLE_KINDS, SHOT
     pages_data = proj.pages()
     info = proj.layout_info()
     from_project = set(info.get("templates") or [])
@@ -733,22 +743,25 @@ def pages(project: str = "", chapter_no: int = Query(1, alias="chapter")):
 
 
 def _export_status(proj, n):
-    """能不能下載 PDF／CBZ：頁面 PNG 要齊；PNG 比分鏡、選圖或嵌字舊就列提醒。"""
+    """能不能下載 PDF／CBZ：走交付前 QA 閘門（頁面 PNG、嵌字溢出／壓臉／裁切／閱讀順序）。"""
     try:
-        _, warnings = export.chapter_pages(proj, n)
+        gate = export.qa_gate(proj, n)
     except export.ExportError as error:
-        return {"ready": False, "message": str(error), "warnings": []}
-    return {"ready": True, "message": "", "warnings": warnings}
+        return {"ready": False, "message": str(error), "warnings": [], "blockers": []}
+    return {"ready": bool(gate["ready"]), "message": "", "warnings": gate["warnings"], "blockers": gate["blockers"]}
 
 
 @router.get("/api/chapter/export")
 def export_download(project: str = "", chapter_no: int = Query(1, alias="chapter"), format: str = "pdf", page: int = 0,
-                    quality: int = 0, lossless: bool = False, single: bool = False):
-    """下載整章（或 page 這一頁）的 PDF／CBZ（右翻）。同時存一份在專案的 out/。"""
+                    quality: int = 0, lossless: bool = False, single: bool = False, override: bool = False):
+    """下載整章（或 page 這一頁）的 PDF／CBZ（右翻）。同時存一份在專案的 out/。
+
+    交付前 QA 未通過時會拒絕；override=true 可跳過嵌字排版阻擋（缺頁 PNG 仍一律擋）。"""
     proj, n = _open(project), chapter(chapter_no)
     with guard("export_failed"):
         path, _ = export.export_chapter(proj, n, format, page=page or None, spread=not single,
-                                        quality=None if lossless else (quality or export.DEFAULT_QUALITY))
+                                        quality=None if lossless else (quality or export.DEFAULT_QUALITY),
+                                        override=bool(override))
     media = {
         ".pdf": "application/pdf",
         ".cbz": "application/vnd.comicbook+zip",

@@ -8,12 +8,12 @@ import re
 import shutil
 from pathlib import Path
 
-from . import bible, cast, check, compose, layout, letter, script as sc, styles
+from . import annotate, bible, cast, check, compose, layout, letter, script as sc, styles
 from .compile import CompileError, _seed, compile_chapter
 from .project import FRONT, Project, ProjectError
 
-CH_RE = re.compile(r"^ch(\d{3})\.(?:json|md|txt)$")
-MAX_CHAPTER = 999
+CH_RE = re.compile(r"^ch(\d{3,})\.(?:json|md|txt)$")
+MAX_CHAPTER = 9999
 
 DEFAULT_PRESET = styles.DEFAULT_PRESET        # 新建專案的畫風預設集（mono＝日式黑白頁漫）
 PROJECT_TEMPLATE = """# 漫畫專案設定。格式說明見 text2comics 的 docs/02_資料格式.md。
@@ -146,8 +146,10 @@ def _numbers(folder):
 
 
 def chapter_numbers(project):
-    root = project.root
-    return sorted(_numbers(root / "source") | _numbers(root / "plan") | _numbers(root / "script") | _numbers(root / "storyboard"))
+    out = set()
+    for folder in project.chapter_dirs():
+        out |= _numbers(folder)
+    return sorted(out)
 
 
 def _read_json(path):
@@ -173,18 +175,21 @@ def chapter_status(project, n):
             row["source_chars"] = len(project.load_source(n))
         except (OSError, ProjectError) as error:
             row["problems"].append(str(error))
-    plan = _read_json(project.plan_path(n)) if project.plan_path(n).is_file() else None
-    if project.plan_path(n).is_file() and not isinstance(plan, dict):
+    plan_path = project.read_plan_path(n)
+    script_path = project.read_script_path(n)
+    storyboard_path = project.read_storyboard_path(n)
+    plan = _read_json(plan_path) if plan_path.is_file() else None
+    if plan_path.is_file() and not isinstance(plan, dict):
         row["problems"].append("plan/ch%03d.json 不是合法的 JSON" % n)
     if isinstance(plan, dict):
         row["plan_pages"] = len(plan.get("pages") or [])
         row["title"] = str(plan.get("title") or "")
-    if project.script_path(n).is_file():
-        meta, pages, _ = sc.parse_script(project.script_path(n).read_text(encoding="utf-8"))
+    if script_path.is_file():
+        meta, pages, _ = sc.parse_script(script_path.read_text(encoding="utf-8"))
         row["script_pages"] = len(pages)
         row["title"] = row["title"] or str(meta.get("title") or "")
-    if project.storyboard_path(n).is_file():
-        board = _read_json(project.storyboard_path(n))
+    if storyboard_path.is_file():
+        board = _read_json(storyboard_path)
         if not isinstance(board, dict):
             row["problems"].append("storyboard/ch%03d.json 不是合法的 JSON" % n)
         else:
@@ -547,7 +552,7 @@ def read_source(project, n):
     n = _chapter(n)
     path = project.source_path(n)
     if path is None:
-        return {"path": str(project.root / "source" / ("ch%03d.txt" % n)), "text": "", "exists": False}
+        return {"path": str(project.source_write_path(n)), "text": "", "exists": False}
     return {"path": str(path), "text": path.read_text(encoding="utf-8").replace("\r\n", "\n").lstrip("\ufeff"), "exists": True}
 
 
@@ -557,7 +562,7 @@ def save_source(project, n, text):
     text = str(text or "").replace("\r\n", "\n")
     if not text.strip():
         raise WorkspaceError("原著是空的")
-    path = project.source_path(n) or project.root / "source" / ("ch%03d.txt" % n)
+    path = project.source_write_path(n)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
     return path
@@ -587,11 +592,58 @@ def source_body(text):
 
 
 # ---------------------------------------------------------------------------
+# 切對話
+# ---------------------------------------------------------------------------
+def save_scenes(project, n, scene_doc):
+    """人改過的切對話：validate 有錯就擋（不寫檔）；通過後原子寫入 canonical 的 scenes/chNNN.json，
+    並重算忠實度報告（build/adapt/chNNN_scenes_fidelity.md）。回傳 (路徑, issues)。"""
+    n = _chapter(n)
+    if isinstance(scene_doc, str):
+        try:
+            scene_doc = json.loads(scene_doc)
+        except ValueError as error:
+            raise WorkspaceError("切對話不是合法的 JSON：%s" % error)
+    if not isinstance(scene_doc, dict):
+        raise WorkspaceError("切對話要是 {\"scenes\": [ … ]} 物件")
+    try:
+        source = project.load_source(n)
+    except (OSError, ProjectError) as error:
+        raise WorkspaceError(str(error))
+    paragraphs = annotate.split_paragraphs(source)
+    if not paragraphs:
+        raise WorkspaceError("原著是空的，沒有段落可以驗證切對話")
+    try:
+        issues = annotate.validate(scene_doc, project, paragraphs)
+    except (TypeError, KeyError, AttributeError, ValueError) as error:
+        raise WorkspaceError("切對話格式不正確：%s" % error)
+    errs = sc.errors(issues)
+    if errs:
+        raise WorkspaceError("切對話有 %d 個問題，沒有存檔：\n%s" % (len(errs), "\n".join("  - %s" % e for e in errs)))
+    doc = dict(scene_doc)
+    doc["version"] = annotate.SCHEMA_VERSION
+    doc["chapter"] = n
+    if not isinstance(doc.get("source"), dict):
+        src_path = project.source_path(n)
+        doc["source"] = {"file": src_path.name if src_path else "", "paragraphs": len(paragraphs)}
+    path = project.scenes_path(n)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    tmp.replace(path)
+    report = annotate.fidelity(doc, source)
+    md = project.out_dir("build", "adapt") / ("ch%03d_scenes_fidelity.md" % n)
+    tmp_md = md.with_name(md.name + ".tmp")
+    tmp_md.write_text(annotate.fidelity_markdown(report, doc.get("title") or ""), encoding="utf-8", newline="\n")
+    tmp_md.replace(md)
+    return path, issue_dicts(issues)
+
+
+# ---------------------------------------------------------------------------
 # 改編規劃
 # ---------------------------------------------------------------------------
 def read_plan(project, n):
     n = _chapter(n)
-    path = project.plan_path(n)
+    path = project.read_plan_path(n)
     if not path.is_file():
         return {"path": str(path), "plan": None, "issues": []}
     data = _read_json(path)
@@ -648,7 +700,7 @@ def script_issues(project, n, text):
 
 def read_script(project, n):
     n = _chapter(n)
-    path = project.script_path(n)
+    path = project.read_script_path(n)
     fid = project.root / "build" / "adapt" / ("ch%03d_fidelity.md" % n)
     out = {"path": str(path), "text": "", "exists": path.is_file(), "pages": [], "issues": [],
            "fidelity": fid.read_text(encoding="utf-8") if fid.is_file() else ""}
@@ -747,7 +799,7 @@ def storyboard_issues(project, n, board, pages_data=None):
 
 def read_storyboard(project, n):
     n = _chapter(n)
-    path = project.storyboard_path(n)
+    path = project.read_storyboard_path(n)
     out = {"path": str(path), "storyboard": None, "issues": [], "compile_error": ""}
     if not path.is_file():
         return out
@@ -799,8 +851,14 @@ def _chapter_panels(board):
 def chapters_with_id(project, skip, cid):
     """其他章也用了同一個 id 的章號（D10 的提示；不改它們）。"""
     out = []
-    folder = project.root / "storyboard"
-    for path in (sorted(folder.glob("ch*.json")) if folder.is_dir() else []):
+    seen = set()
+    paths = []
+    for folder in project.storyboard_dirs():
+        paths += sorted(folder.glob("ch*.json")) if folder.is_dir() else []
+    for path in paths:
+        if path in seen:
+            continue
+        seen.add(path)
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):

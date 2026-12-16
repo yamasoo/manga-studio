@@ -14,6 +14,8 @@
       const st = p.stats || {};
       const kind = p.kind || "mixed";
       CS.setProject(p.id, p.title, kind);
+      // t2c 流程（視覺聖經／分鏡版型／章節）以專案路徑為 context；從作品櫃開複合或小說專案時一併對齊。
+      if (p.path && window.T2C && typeof window.T2C.setProject === "function") window.T2C.setProject(p.path);
       ctx.crumbs([{ label: "作品櫃", href: "#/" }, { label: p.title }]);
 
       const showComic = kind === "comic" || kind === "mixed";
@@ -82,8 +84,8 @@
               CS.badge("成頁 " + (st.create_composed || 0), st.create_composed ? "ok" : ""),
             ),
             h("div", { class: "cs-row" },
-              h("a", { class: "btn btn-primary btn-sm", href: "#/create/" + encodeURIComponent(pid) }, "進入章節與劇本"),
-              h("a", { class: "btn btn-sm", href: "#/create/" + encodeURIComponent(pid) + "/bible" }, "視覺聖經"),
+              h("a", { class: "btn btn-primary btn-sm", href: "#/chapter/1" }, "進入章節與劇本"),
+              h("a", { class: "btn btn-sm", href: "#/bible" }, "視覺聖經"),
             ),
           ),
         );
@@ -160,7 +162,12 @@
         }, "儲存原著章節");
 
         const bookFileIn = h("input", { type: "file", multiple: true, accept: ".txt,.md,.docx" });
+        const bookConflict = h("select", {},
+          h("option", { value: "skip" }, "重複章節：略過（預設）"),
+          h("option", { value: "overwrite" }, "重複章節：備份後覆蓋"),
+          h("option", { value: "append" }, "重複章節：接在現有章節之後"));
         const bookPreviewOut = h("div", { class: "cs-sub" }, "");
+        const warnText = (list) => (list || []).map((w) => (typeof w === "string" ? w : (w && w.message) || "")).filter(Boolean).join("；");
         const bookPreviewBtn = h("button", {
           class: "btn btn-sm",
           type: "button",
@@ -168,9 +175,10 @@
             if (!bookFileIn.files || !bookFileIn.files.length) { CS.toast("請先選擇 .txt / .md / .docx", "warn"); return; }
             const fd = new FormData();
             for (const f of bookFileIn.files) fd.append("files", f);
-            const res = await FE.api("/api/projects/" + encodeURIComponent(pid) + "/source/novel-import?preview_only=true", { method: "POST", body: fd });
+            const res = await FE.api("/api/projects/" + encodeURIComponent(pid) + "/source/novel-import?preview_only=true&conflict=" + encodeURIComponent(bookConflict.value), { method: "POST", body: fd });
             const chs = res.chapters || [];
-            bookPreviewOut.textContent = "預覽切出 " + chs.length + " 章：" + chs.slice(0, 5).map((c) => "第" + c.no + "章(" + c.chars + "字)").join("、") + (chs.length > 5 ? "…" : "");
+            const warns = warnText(res.warnings);
+            bookPreviewOut.textContent = "預覽切出 " + chs.length + " 章：" + chs.slice(0, 5).map((c) => "第" + c.no + "章(" + c.chars + "字)").join("、") + (chs.length > 5 ? "…" : "") + (warns ? "（提醒：" + warns + "）" : "");
           },
         }, "預覽切章");
         const bookCommitBtn = h("button", {
@@ -180,8 +188,13 @@
             if (!bookFileIn.files || !bookFileIn.files.length) { CS.toast("請先選擇 .txt / .md / .docx", "warn"); return; }
             const fd = new FormData();
             for (const f of bookFileIn.files) fd.append("files", f);
-            const res = await FE.api("/api/projects/" + encodeURIComponent(pid) + "/source/novel-import", { method: "POST", body: fd });
-            CS.toast("已匯入整本小說（" + res.written + " 章）");
+            const res = await FE.api("/api/projects/" + encodeURIComponent(pid) + "/source/novel-import?conflict=" + encodeURIComponent(bookConflict.value), { method: "POST", body: fd });
+            const parts = ["已匯入整本小說（" + res.written + " 章）"];
+            if ((res.skipped || []).length) parts.push("略過 " + res.skipped.length + " 章既有章節");
+            if ((res.replaced || []).length) parts.push("覆蓋 " + res.replaced.length + " 章（已備份）");
+            const warns = warnText(res.warnings);
+            if (warns) parts.push("提醒：" + warns);
+            CS.toast(parts.join("；"), res.written ? "ok" : "warn");
             render();
           },
         }, "匯入整本切章");
@@ -190,7 +203,7 @@
           h("div", { class: "cs-card" },
             h("div", { class: "cs-card-title" }, "原著小說（source/novel/）", CS.badge((st.source_novels || 0) + " 章")),
             h("p", { class: "cs-sub" }, "支援整本 .txt / .md / .docx 預覽切章，或直接貼上單章；覆蓋前自動備份。"),
-            h("div", { class: "cs-row" }, bookFileIn, bookPreviewBtn, bookCommitBtn),
+            h("div", { class: "cs-row" }, bookFileIn, bookConflict, bookPreviewBtn, bookCommitBtn),
             bookPreviewOut,
             h("div", { class: "cs-row" }, h("span", {}, "單章貼上：第"), chInput, h("span", {}, "章"), saveNovelBtn),
             novelArea,
@@ -210,4 +223,26 @@
 
     await render();
   };
+
+  // 舊的小說入口（#/create/:id…，書籤與後端 next_action 仍會產生）併入 t2c 流程；page_create.js 不再載入。
+  // target 裡的 :param（例如 :ch）會用路由參數代入。
+  async function redirectToT2C(ctx, target) {
+    const res = await FE.api("/api/projects/" + encodeURIComponent(ctx.params.id), { signal: ctx.signal });
+    if (ctx.active && !ctx.active()) return;
+    const p = res.project;
+    CS.setProject(p.id, p.title, p.kind || "mixed");
+    if (p.path && window.T2C && typeof window.T2C.setProject === "function") window.T2C.setProject(p.path);
+    const resolved = String(target).replace(/:([A-Za-z_]\w*)/g, (all, name) => (
+      ctx.params && ctx.params[name] !== undefined ? encodeURIComponent(ctx.params[name]) : all
+    ));
+    FE.go(resolved);
+  }
+
+  PAGES["create/:id"] = (ctx) => redirectToT2C(ctx, "#/chapter/1");
+  PAGES["create/:id/bible"] = (ctx) => redirectToT2C(ctx, "#/bible");
+  PAGES["create/:id/layouts"] = (ctx) => redirectToT2C(ctx, "#/layouts");
+  PAGES["create/:id/chapter/:ch"] = (ctx) => redirectToT2C(ctx, "#/chapter/:ch");
+  PAGES["create/:id/chapter/:ch/storyboard"] = (ctx) => redirectToT2C(ctx, "#/chapter/:ch?tab=storyboard");
+  PAGES["create/:id/chapter/:ch/panels"] = (ctx) => redirectToT2C(ctx, "#/chapter/:ch?tab=panels");
+  PAGES["create/:id/chapter/:ch/pages"] = (ctx) => redirectToT2C(ctx, "#/chapter/:ch?tab=pages");
 })();
