@@ -195,7 +195,8 @@
   },
   "import": {
     "max_pages": 400,
-    "max_upload_mb": 300
+    "max_upload_mb": 300,
+    "max_expanded_mb": 1200
   },
   "lettering": {
     "dialogue_font": "",

@@ -385,8 +385,8 @@
         body = h("div", { class: "cs-grid" },
           ...pages.map((pg) => {
             const imgUrl = pg.has_rendered
-              ? dlHref(pg.index) + bust
-              : "/api/projects/" + encodeURIComponent(pid) + "/source/pages/" + encodeURIComponent(pg.file);
+              ? dlHref(pg.index) + "?w=640" + (pg.mtime ? "&v=" + encodeURIComponent(Math.round(pg.mtime)) : bust)
+              : "/api/projects/" + encodeURIComponent(pid) + "/source/pages/" + encodeURIComponent(pg.file) + "?w=640";
             return h("div", { class: "cs-card" },
               h("div", { class: "cs-card-title" },
                 h("a", { href: pageHref(pg.index) }, "第 " + pg.index + " 頁（" + pg.file + "）"),

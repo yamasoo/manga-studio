@@ -106,12 +106,37 @@
       h("option", { value: "ltr" }, "左翻（歐美／條漫）"),
     );
 
+    async function waitImportJob(job) {
+      CS.trackJob(job);
+      for (;;) {
+        const j = await FE.api("/api/jobs/" + encodeURIComponent(job.id));
+        if (j.status === "done") return j.result || {};
+        if (j.status === "stopped") throw new Error("已停止匯入");
+        if (j.status === "error") throw new Error(j.error || "匯入失敗");
+        await new Promise((resolve) => setTimeout(resolve, 700));
+      }
+    }
+
+    let importing = false;
+
     async function doImport(nextRoutePrefix) {
+      if (importing) return;
       const localPath = pathIn.value.trim();
       if (!droppedFiles.length && !localPath) {
         CS.toast("請先拖放檔案、選檔，或填入本機漫畫檔案／資料夾路徑", "warn");
         return;
       }
+      importing = true;
+      try {
+        await doImportInner(nextRoutePrefix, localPath);
+      } catch (err) {
+        CS.toast("匯入失敗：" + (err.message || err), "error");
+      } finally {
+        importing = false;
+      }
+    }
+
+    async function doImportInner(nextRoutePrefix, localPath) {
       let pid = targetSel.value;
       if (pid === "__new__") {
         const autoTitle = titleIn.value.trim()
@@ -131,18 +156,19 @@
       }
 
       let added = 0;
+      CS.toast("開始匯入，進度會顯示在右側任務面板");
       if (droppedFiles.length) {
         const fd = new FormData();
         for (const f of droppedFiles) fd.append("files", f);
-        const r = await FE.api("/api/projects/" + encodeURIComponent(pid) + "/source/pages", { method: "POST", body: fd });
-        added += r.added || 0;
+        const r = await FE.api("/api/projects/" + encodeURIComponent(pid) + "/source/pages?background=1", { method: "POST", body: fd });
+        added += (r.job ? await waitImportJob(r.job) : r).added || 0;
       }
       if (localPath) {
         const r = await FE.api("/api/projects/" + encodeURIComponent(pid) + "/source/pages-path", {
           method: "POST",
-          body: { source_path: localPath },
+          body: { source_path: localPath, background: true },
         });
-        added += r.added || 0;
+        added += (r.job ? await waitImportJob(r.job) : r).added || 0;
       }
       CS.toast("匯入完成（共 " + added + " 頁原圖）");
       location.hash = nextRoutePrefix + encodeURIComponent(pid);

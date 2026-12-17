@@ -1,19 +1,24 @@
 """統一專案 API：作品櫃列表、建立、讀取、更新、刪除、匯入原圖／原著小說、舊專案無損遷移。"""
 from __future__ import annotations
 
-import io
 import os
 import re
-import zipfile
+import shutil
+import tempfile
+import threading
+import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import List, Optional
 
 from fastapi import APIRouter, Body, File, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from PIL import Image
+from starlette.concurrency import run_in_threadpool
 
 from fekit import ApiError
 
+from modules.c2t import page_import as c2t_page_import
 from studio import migrate as studio_migrate
 from studio import project as studio_project
 
@@ -185,97 +190,122 @@ async def _read_upload_limited(item: UploadFile, limit_bytes: int, label: str) -
     return b"".join(chunks)
 
 
-def _read_zip_entry(zf: zipfile.ZipFile, entry: zipfile.ZipInfo, limit_bytes: int) -> bytes:
-    with zf.open(entry) as handle:
-        data = handle.read(limit_bytes + 1)
-    if len(data) > limit_bytes:
-        raise ApiError(413, "ZIP 解壓後內容超過上限：%s" % entry.filename, "too_large")
-    return data
+def _cleanup_old_uploads(upload_dir: Path) -> None:
+    """清掉一天前的匯入暫存資料夾（中途關掉服務留下的）。"""
+    cutoff = time.time() - 24 * 3600
+    try:
+        for d in upload_dir.glob("import_*"):
+            try:
+                if d.is_dir() and d.stat().st_mtime < cutoff:
+                    shutil.rmtree(d, ignore_errors=True)
+            except OSError:
+                pass
+    except OSError:
+        pass
 
 
-def _save_png(raw: bytes, dst: Path) -> tuple[int, int]:
-    with Image.open(io.BytesIO(raw)) as img:
-        has_alpha = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
-        out = img.convert("RGBA" if has_alpha else "RGB")
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dst.with_name(dst.name + ".tmp")
-        out.save(tmp, format="PNG")
-        tmp.replace(dst)
-        return out.size
+def _run_import(folder: str, sources: list, job=None) -> dict:
+    """共用匯入核心＋錯誤對應（過大 413、其餘 400）；job 有給就接進度與停止。"""
+    def progress(done, total, origin):
+        if job is not None:
+            job.set(progress=(done, total), note=("第 %d/%d 頁：%s" % (done, total, origin)) if origin else "準備匯入…")
+
+    try:
+        return c2t_page_import.import_pages(
+            folder, sources, cfg=common.cfg(),
+            checkpoint=(job.checkpoint if job is not None else None),
+            progress=(progress if job is not None else None),
+        )
+    except c2t_page_import.PageImportTooLarge as err:
+        raise ApiError(413, str(err), "too_large")
+    except c2t_page_import.PageImportError as err:
+        raise ApiError(400, str(err), "import_failed")
+
+
+def _import_job(job, folder: str, sources: list, tmpdir: Optional[str] = None) -> dict:
+    """背景任務：匯入完（成功／失敗／停止）都清掉上傳暫存資料夾。"""
+    try:
+        return _run_import(folder, sources, job)
+    finally:
+        if tmpdir:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+async def _spool_upload(item: UploadFile, dst: Path, remaining: int, label: str) -> int:
+    """把上傳檔以 1 MB 分塊寫到暫存檔（不整包放記憶體）；超過 remaining 就 413。"""
+    total = 0
+    with open(dst, "wb") as out:
+        while True:
+            chunk = await item.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > remaining:
+                await item.close()
+                raise ApiError(413, "檔案超過上傳上限：%s" % label, "too_large")
+            out.write(chunk)
+    await item.close()
+    return total
 
 
 @router.post("/{pid}/source/pages")
-async def upload_source_pages(pid: str, files: Optional[List[UploadFile]] = File(default=None)):
+async def upload_source_pages(pid: str, files: Optional[List[UploadFile]] = File(default=None),
+                              background: bool = False):
     """匯入原始漫畫頁（圖片或 ZIP/CBZ）至 source/pages/pNNN.png（翻譯與分鏡共用）。
 
-    先驗證全部輸入再寫檔：頁序用自然排序、新頁號接在最大頁號之後、不覆蓋既有頁；
-    上傳大小、解壓總量與頁數上限取自 config 的 import.max_upload_mb／import.max_pages。"""
+    上傳先以分塊串流到 .studio/uploads 暫存（總量上限 import.max_upload_mb），再交給共用匯入核心：
+    解壓後總量 import.max_expanded_mb、頁數 import.max_pages；頁序自然排序、新頁號接在最大頁號之後、
+    不覆蓋既有頁；中途失敗或停止整批回滾。background=true 時回傳背景任務（可在任務面板看進度／停止）。
+    """
     folder = common.project_dir(pid)
     if not files:
         raise ApiError(400, "請選擇圖片或 ZIP/CBZ 檔案", "no_files")
-
-    max_pages, max_mb = _import_limits()
-    limit_bytes = max_mb * 1024 * 1024
-    pages_dir = folder / "source" / "pages"
-    existing = sorted(pages_dir.glob("p*.png")) if pages_dir.is_dir() else []
-    next_idx = max((_page_index(p) for p in existing), default=0) + 1
-    pending = []                      # (origin, raw bytes)
-    total_bytes = 0
-
-    for item in files:
-        name = (item.filename or "upload").strip()
-        raw = await _read_upload_limited(item, limit_bytes, name)
-        total_bytes += len(raw)
-        if total_bytes > limit_bytes:
-            raise ApiError(413, "上傳總量超過上限（%d MB）" % max_mb, "too_large")
-        ext = Path(name).suffix.lower()
-        if ext in (".zip", ".cbz"):
-            try:
-                with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-                    entries = sorted(
-                        (zf.getinfo(n) for n in zf.namelist()
-                         if not n.endswith("/") and Path(n).suffix.lower() in IMAGE_EXTS and "__MACOSX" not in n),
-                        key=lambda info: _natural_key(info.filename),
-                    )
-                    for info in entries:
-                        pending.append((info.filename, _read_zip_entry(zf, info, limit_bytes)))
-            except zipfile.BadZipFile:
-                raise ApiError(400, "壓縮檔毀損：%s" % name, "bad_zip")
-        elif ext in IMAGE_EXTS:
-            pending.append((name, raw))
-        else:
-            raise ApiError(400, "不支援的檔案格式：%s" % name, "unsupported_file")
-        if len(existing) + len(pending) > max_pages:
-            raise ApiError(400, "頁數超過上限（最多 %d 頁）" % max_pages, "too_many_pages")
-
-    added = []
-    for origin, raw in pending:
-        dst = pages_dir / ("p%03d.png" % next_idx)
-        w, h = _save_png(raw, dst)
-        added.append({"index": next_idx, "file": dst.name, "width": w, "height": h, "origin": origin})
-        next_idx += 1
-
-    meta = studio_project.read_meta(folder)
-    pages_meta = list(meta.get("pages") or [])
-    pages_meta.extend(added)
-    studio_project.update_meta(folder, {"pages": pages_meta})
-    return {"added": len(added), "project": studio_project.project_summary(folder)}
+    limits = c2t_page_import.import_limits(common.cfg())
+    upload_dir = folder / ".studio" / "uploads"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    _cleanup_old_uploads(upload_dir)
+    tmpdir = Path(tempfile.mkdtemp(prefix="import_", dir=str(upload_dir)))
+    sources = []
+    total = 0
+    try:
+        for i, item in enumerate(files):
+            name = Path((item.filename or "upload").strip()).name or "upload"
+            dst = tmpdir / ("up%03d%s" % (i, Path(name).suffix.lower()))
+            total += await _spool_upload(item, dst, limits["max_upload_bytes"] - total, name)
+            sources.append({"path": str(dst), "name": name})
+    except BaseException:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        raise
+    if background:
+        job = common.runner.start(_import_job, str(folder), sources, str(tmpdir),
+                                  kind="import_pages", title="匯入原圖（%d 個檔）" % len(sources))
+        return {"job": job.summary()}
+    try:
+        return await run_in_threadpool(_run_import, str(folder), sources)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 @router.post("/{pid}/source/pages-path")
 def import_source_pages_from_path(pid: str, body: Optional[dict] = Body(default=None)):
-    """從本機資料夾、CBZ、ZIP 或 PDF 路徑直接匯入原圖至 source/pages/（不覆蓋既有頁）。"""
-    from modules.c2t import ingest as c2t_ingest
+    """從本機資料夾、CBZ、ZIP 或 PDF 路徑直接匯入原圖至 source/pages/。
 
+    和上傳共用同一套上限與規則（不覆蓋既有頁、失敗回滾）；
+    body.background=true 時回傳背景任務（可在任務面板看進度／停止）。
+    """
     folder = common.project_dir(pid)
-    src = str((body or {}).get("source_path") or "").strip()
+    data = body or {}
+    src = str(data.get("source_path") or "").strip()
     if not src:
         raise ApiError(400, "請輸入漫畫檔案（.cbz/.zip/.pdf）或圖片資料夾路徑", "bad_path")
-    pages_dir = folder / "source" / "pages"
-    with common.guard("ingest_failed", 400):
-        pages = c2t_ingest.ingest_source(src, pages_dir)
-    studio_project.update_meta(folder, {"pages": pages})
-    return {"added": len(pages), "project": studio_project.project_summary(folder)}
+    p = Path(src)
+    if not p.exists():
+        raise ApiError(400, "找不到來源檔案或資料夾：%s" % src, "bad_path")
+    if data.get("background"):
+        job = common.runner.start(_import_job, str(folder), [str(p)], None,
+                                  kind="import_pages", title="從路徑匯入原圖：%s" % p.name)
+        return {"job": job.summary()}
+    return _run_import(str(folder), [str(p)])
 
 
 @router.get("/{pid}/source/pages")
@@ -290,11 +320,14 @@ def list_source_pages(pid: str):
 
 
 @router.get("/{pid}/source/pages/{filename}")
-def get_source_page(pid: str, filename: str):
+def get_source_page(pid: str, filename: str, w: int = 0):
+    """原圖；w > 0 時回傳寬 w 的 JPEG 縮圖（卡片檢視用）。"""
     folder = common.project_dir(pid)
     target = studio_project.safe_path(folder, "source", "pages", filename)
     if not target.is_file():
         raise ApiError(404, "找不到原圖：%s" % filename, "not_found")
+    if w > 0:
+        return common.thumbnail_response(target, w)
     return FileResponse(target, media_type="image/png")
 
 

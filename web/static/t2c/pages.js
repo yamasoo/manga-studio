@@ -25,7 +25,25 @@
     const live = !finalMode && FE.store.get("pages.live", true) !== false;
     const toggle = h("input", { type: "checkbox", checked: live, onchange: () => { FE.store.set("pages.live", toggle.checked); FE.route(); } });
     const spreadView = FE.store.get("pages.spread", false) === true;
-    const spreadBox = h("input", { type: "checkbox", checked: spreadView, onchange: () => { FE.store.set("pages.spread", spreadBox.checked); FE.route(); } });
+    const spreadBox = h("input", { type: "checkbox", checked: spreadView, onchange: () => { FE.store.set("pages.spread", spreadBox.checked); FE.store.set("pages.page", 1); FE.route(); } });
+    // 頁面分頁：一次只渲染 24 頁（見開き 12 組），避免大書一次抓上百張預覽圖
+    const PAGE_SIZE = 24;
+    const SPREAD_GROUPS_PER_PAGE = 12;
+    const spreadGroups = [];
+    if (spreadView && data.pages.length) {
+      spreadGroups.push({ first: true, right: data.pages[0], left: null });
+      for (let i = 1; i < data.pages.length; i += 2) {
+        spreadGroups.push({ first: false, right: data.pages[i], left: data.pages[i + 1] || null });
+      }
+    }
+    const pageCount = spreadView
+      ? Math.max(1, Math.ceil(spreadGroups.length / SPREAD_GROUPS_PER_PAGE))
+      : Math.max(1, Math.ceil(data.pages.length / PAGE_SIZE));
+    const pageNum = Math.min(pageCount, Math.max(1, parseInt(FE.store.get("pages.page", 1), 10) || 1));
+    const visiblePages = data.pages.slice((pageNum - 1) * PAGE_SIZE, (pageNum - 1) * PAGE_SIZE + PAGE_SIZE);
+    const visibleGroups = spreadGroups.slice((pageNum - 1) * SPREAD_GROUPS_PER_PAGE, (pageNum - 1) * SPREAD_GROUPS_PER_PAGE + SPREAD_GROUPS_PER_PAGE);
+    const shownPages = spreadView ? visibleGroups.flatMap((g) => [g.right, g.left].filter(Boolean)) : visiblePages;
+    const goPage = (next) => { FE.store.set("pages.page", Math.min(pageCount, Math.max(1, next))); FE.route(); };
     const exported = data.pages.filter((p) => p.png).length;
     const exploreOf = (p) => (Array.isArray(p.explore) ? p.explore : []);
     const exploreCount = data.pages.reduce((sum, p) => sum + exploreOf(p).length, 0);
@@ -104,24 +122,23 @@
             ? (p.png ? h("a", { class: "btn btn-sm", href: "/api/translate/" + encPid + "/pages/" + p.page + "/psd", target: "_blank", rel: "noopener" }, "這頁 PSD") : null)
             : h("button", { class: "btn btn-sm", type: "button", title: "分層 PSD（保留完整未裁切原圖＋分鏡遮罩＋獨立框線與嵌字）", onclick: () => T2C.run("/api/task/export-psd", { chapter: n, page: p.page }) }, "這頁 PSD")));
     };
-    const renderSpreads = () => {
+    const renderSpreads = (groups) => {
       // 日式右翻見開き：第 1 頁單頁起手，之後 (右=偶數頁, 左=奇數頁) 兩兩並排
       const rows = [];
-      if (data.pages.length) {
+      for (const g of groups) {
+        if (g.first) {
+          rows.push(h("div", { class: "pg-spread-wrap stack t2c-tight" },
+            h("div", { class: "muted t2c-small" }, "起手單頁（第 1 頁）"),
+            h("div", { class: "pg-spread" }, pageCard(g.right), h("div", { class: "pg-spread-blank" }))));
+          continue;
+        }
         rows.push(h("div", { class: "pg-spread-wrap stack t2c-tight" },
-          h("div", { class: "muted t2c-small" }, "起手單頁（第 1 頁）"),
-          h("div", { class: "pg-spread" }, pageCard(data.pages[0]), h("div", { class: "pg-spread-blank" }))));
-      }
-      for (let i = 1; i < data.pages.length; i += 2) {
-        const rightPage = data.pages[i];
-        const leftPage = data.pages[i + 1] || null;
-        rows.push(h("div", { class: "pg-spread-wrap stack t2c-tight" },
-          h("div", { class: "muted t2c-small" }, leftPage
-            ? `右翻跨頁：右「第 ${rightPage.page} 頁」→ 左「第 ${leftPage.page} 頁」（翻頁前）`
-            : `末頁（第 ${rightPage.page} 頁）`),
+          h("div", { class: "muted t2c-small" }, g.left
+            ? `右翻跨頁：右「第 ${g.right.page} 頁」→ 左「第 ${g.left.page} 頁」（翻頁前）`
+            : `末頁（第 ${g.right.page} 頁）`),
           h("div", { class: "pg-spread" },
-            leftPage ? pageCard(leftPage) : h("div", { class: "pg-spread-blank" }),
-            pageCard(rightPage))));
+            g.left ? pageCard(g.left) : h("div", { class: "pg-spread-blank" }),
+            pageCard(g.right))));
       }
       return h("div", { class: "stack" }, rows);
     };
@@ -190,7 +207,11 @@
         h("label", { class: "check" }, spreadBox, "雙頁攤開（右翻見開き）"),
         finalMode ? null : h("label", { class: "check" }, toggle, "即時預覽（關掉就看已輸出的 PNG）"),
         finalMode ? null : h("button", { class: "btn btn-primary", type: "button", onclick: () => T2C.run("/api/task/pages", { chapter: n }) }, "輸出整章頁面")),
-      spreadView ? renderSpreads() : h("div", { class: "pg-grid" }, data.pages.map(pageCard))));
+      pageCount > 1 ? h("div", { class: "row t2c-tight" },
+        h("button", { class: "btn btn-sm", type: "button", disabled: pageNum <= 1, onclick: () => goPage(pageNum - 1) }, "← 上一頁"),
+        h("span", { class: "muted t2c-small" }, `第 ${shownPages[0].page}–${shownPages[shownPages.length - 1].page} 頁（共 ${data.pages.length} 頁；第 ${pageNum}/${pageCount} 批）`),
+        h("button", { class: "btn btn-sm", type: "button", disabled: pageNum >= pageCount, onclick: () => goPage(pageNum + 1) }, "下一頁 →")) : null,
+      spreadView ? renderSpreads(visibleGroups) : h("div", { class: "pg-grid" }, visiblePages.map(pageCard))));
     T2C.onJobEnd(ctx, (job, res) => {
       if (job.kind === "export_psd" && res && res.download_url) {
         FE.toast("分層 PSD 匯出完成，開始下載：" + (res.file || ""), "ok");

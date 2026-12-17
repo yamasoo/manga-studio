@@ -1917,5 +1917,10 @@
   "較小（75）": "Smaller (75)",
   "高（92）": "High (92)",
   "JPG 壓縮品質：越低檔案越小": "JPG compression quality: lower means smaller files",
-  "檢視方式：": "View:"
+  "檢視方式：": "View:",
+  "匯入失敗": "Import failed",
+  "匯入失敗：{0}": "Import failed: {0}",
+  "已停止匯入": "Import stopped",
+  "開始匯入，進度會顯示在右側任務面板": "Starting import — progress will appear in the task panel on the right",
+  "第 {0}–{1} 頁（共 {2} 頁；第 {3}/{4} 批）": "Pages {0}–{1} (of {2}; batch {3}/{4})"
 }

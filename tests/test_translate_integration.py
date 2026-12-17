@@ -138,3 +138,11 @@ def test_translate_ocr_render_and_export(tmp_path, monkeypatch):
         assert zf.read("p001.png")[:8] == b"\x89PNG\r\n\x1a\n"
     rbad = client.get(f"/api/translate/{pid}/export/images?format=gif", headers=headers)
     assert rbad.status_code == 400
+
+    # 7. 成品頁縮圖（卡片檢視用）與總覽 mtime
+    rthumb = client.get(f"/api/translate/{pid}/pages/1/rendered?w=120", headers=headers)
+    assert rthumb.status_code == 200 and rthumb.headers["content-type"] == "image/jpeg"
+    with Image.open(io.BytesIO(rthumb.content)) as timg:
+        assert timg.size[0] == 120
+    rov2 = client.get(f"/api/translate/{pid}/overview", headers=headers).json()
+    assert rov2["pages"][0]["mtime"] > 0

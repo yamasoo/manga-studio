@@ -294,9 +294,11 @@ def tokenize(text, vertical=True):
         m = ASCII_RUN.match(text, i)
         if m and ord(ch) < 0x80:
             run = m.group(0)[:16]
-            if len(run) <= 2 and (run.isdigit() or run in TCY_PAIRS or run in ("!", "?")):
+            if len(run) <= 4:
+                # 短英文／數字（JSA、2024、1.5…）：縦中横，轉正橫寫（畫的時候會縮到欄寬內）
                 units.append(["t", run, 1.0])
             else:
+                # 長英文詞：維持直排慣例的 90° 旋轉
                 units.append(["r", run, float(max(1, math.ceil(len(run) * 0.55)))])
             i += len(run)
             continue
@@ -872,6 +874,21 @@ def _draw_rotated_unit(canvas, text, cx, cy, font, fill, halo_color=None, halo_w
     _composite_clipped(canvas, rot, int(round(cx - mid)), int(round(cy - mid)))
 
 
+def _tcy_font(role, cell, text):
+    """縦中横（短英文／數字）的字型：預設 0.72 字級；比一欄寬就自動縮小，不超出欄寬。"""
+    size = max(8, int(round(cell * 0.72)))
+    font = pick_font_for_text(role, size, text)
+    limit = max(1.0, cell * 0.98)
+    try:
+        width = float(font.getlength(text))
+    except (AttributeError, OSError):
+        width = 0.0
+    if width > limit:
+        size = max(6, int(math.floor(size * limit / width)))
+        font = pick_font_for_text(role, size, text)
+    return font
+
+
 def _draw_ink_centered(canvas, text, cx, cy, font, fill, halo_color=None, halo_w=0, rotate=False):
     """把字形實際的墨跡（不是字框）中心放在 (cx, cy)：直排的逗號句號、刪節號、破折號才會在欄正中央。"""
     pad = max(6, halo_w + 4)
@@ -1064,7 +1081,7 @@ def draw_text_block(canvas, box_px, text, *, role="dialogue", vertical=True, sca
                     u_font = pick_font_for_text(role, cell, txt)
                     _draw_rotated_unit(canvas, txt, x, uy, u_font, fill, halo, halo_w)
                 elif kind == "t":
-                    t_font = pick_font_for_text(role, max(8, int(round(cell * 0.72))), txt)
+                    t_font = _tcy_font(role, cell, txt)
                     if halo and halo_w > 0:
                         draw.text((x, uy), txt, font=t_font, fill=halo, anchor="mm", stroke_width=halo_w, stroke_fill=halo)
                     draw.text((x, uy), txt, font=t_font, fill=fill, anchor="mm")

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -84,19 +85,49 @@ def _count_blocks(ocr_data: dict | None) -> int:
     return total
 
 
+_OCR_STATS_CACHE: dict = {}
+_OCR_STATS_LOCK = threading.Lock()
+_OCR_STATS_MAX = 4000
+
+
+def _ocr_stats(folder: Path, page: int) -> tuple[bool, int]:
+    """(有沒有 OCR 檔, 條目數)；用 (mtime, 大小) 快取，總覽不用每次重讀所有 OCR JSON。"""
+    path = _ocr_path(folder, page)
+    try:
+        st = path.stat()
+    except OSError:
+        return False, 0
+    key = str(path)
+    with _OCR_STATS_LOCK:
+        hit = _OCR_STATS_CACHE.get(key)
+        if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+            return hit[2], hit[3]
+    data = _read_ocr(folder, page)
+    has_ocr = data is not None
+    count = _count_blocks(data) if has_ocr else 0
+    with _OCR_STATS_LOCK:
+        _OCR_STATS_CACHE[key] = (st.st_mtime_ns, st.st_size, has_ocr, count)
+        if len(_OCR_STATS_CACHE) > _OCR_STATS_MAX:
+            for stale in list(_OCR_STATS_CACHE)[: len(_OCR_STATS_CACHE) - _OCR_STATS_MAX]:
+                _OCR_STATS_CACHE.pop(stale, None)
+    return has_ocr, count
+
+
 @router.get("/{pid}/overview")
 def translate_overview(pid: str):
     folder = common.project_dir(pid)
     pages = []
     for idx, p in _page_list(folder):
-        ocr_data = _read_ocr(folder, idx)
+        has_ocr, block_count = _ocr_stats(folder, idx)
+        ren = _rendered_path(folder, idx)
         pages.append({
             "index": idx,
             "file": p.name,
-            "has_ocr": ocr_data is not None,
-            "block_count": _count_blocks(ocr_data),
+            "has_ocr": has_ocr,
+            "block_count": block_count,
             "has_clean": _clean_path(folder, idx).is_file(),
-            "has_rendered": _rendered_path(folder, idx).is_file(),
+            "has_rendered": ren.is_file(),
+            "mtime": ren.stat().st_mtime if ren.is_file() else 0,
         })
     gpath = folder / "bible" / "glossary.json"
     glossary_count = 0
@@ -159,11 +190,14 @@ def render_page_endpoint(pid: str, page: int):
 
 
 @router.get("/{pid}/pages/{page}/rendered")
-def get_rendered_page(pid: str, page: int):
+def get_rendered_page(pid: str, page: int, w: int = 0):
+    """嵌字成品頁；w > 0 時回傳寬 w 的 JPEG 縮圖（卡片檢視用）。"""
     folder = common.project_dir(pid)
     p = _rendered_path(folder, page)
     if not p.is_file():
         raise ApiError(404, "尚未產生第 %d 頁嵌字成品" % page, "not_found")
+    if w > 0:
+        return common.thumbnail_response(p, w)
     return FileResponse(p, media_type="image/png")
 
 
