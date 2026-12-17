@@ -176,7 +176,7 @@ def test_layout_file_path_escape_rejected_and_relative_still_works(tmp_path):
     assert "t1" in merged["templates"]
 
 
-def test_compile_outfit_states_file_escape_rejected_and_relative_still_works(tmp_path):
+def test_compile_outfit_states_file_absolute_and_relative_both_work(tmp_path):
     pages_data = layout.load_pages()
     settings = {
         "page": pages_data["page"],
@@ -189,17 +189,20 @@ def test_compile_outfit_states_file_escape_rejected_and_relative_still_works(tmp
     tpl_box = pages_data["templates"]["2v"]["panels"][0]
     panel = {"slot": 1, "shot": "medium", "angle": "eye", "scene": "x", "characters": []}
 
-    bad = SimpleNamespace(root=tmp_path, characters={}, locations={},
-                          config={"candidates": 1, "seed_base": 0, "outfit_states_file": "../outside_states.json"})
-    with pytest.raises(t2c_compile.CompileError):
-        t2c_compile.compile_panel(bad, {"page": 1, "template": "2v"}, panel, tpl_box, settings)
+    # outfit_states_file 是使用者自選的本機 JSON，允許放在專案外（例如 Downloads）
+    outside = tmp_path.parent / "outside_states.json"
+    outside.write_text(json.dumps({"custom": {"default": {"positive": "torn clothes"}}}), encoding="utf-8")
+    ok_abs = SimpleNamespace(root=tmp_path, characters={}, locations={},
+                             config={"candidates": 1, "seed_base": 0, "outfit_states_file": str(outside)})
+    job = t2c_compile.compile_panel(ok_abs, {"page": 1, "template": "2v"}, panel, tpl_box, settings)
+    assert job["id"]
 
     (tmp_path / "custom_states.json").write_text(
         json.dumps({"custom": {"default": {"positive": "torn clothes"}}}), encoding="utf-8")
     ok = SimpleNamespace(root=tmp_path, characters={}, locations={},
                          config={"candidates": 1, "seed_base": 0, "outfit_states_file": "custom_states.json"})
-    job = t2c_compile.compile_panel(ok, {"page": 1, "template": "2v"}, panel, tpl_box, settings)
-    assert job["id"]
+    job2 = t2c_compile.compile_panel(ok, {"page": 1, "template": "2v"}, panel, tpl_box, settings)
+    assert job2["id"]
     states = look.load_outfit_states(str(layout.project_path(ok, "custom_states.json")), tmp_path)
     assert "custom" in states
 

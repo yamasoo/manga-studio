@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse
 
 from fekit import ApiError, JobStopped
 
+from modules.c2t import final_pages as c2t_final
 from modules.t2c import adapt as t2c_adapt
 from modules.t2c import bible as t2c_bible
 from modules.t2c import comfy as t2c_comfy
@@ -706,10 +707,14 @@ def export_chapter_file(pid: str, chapter: int, fmt: str, page: int = 0, single:
 
 @router.get("/qa-gate")
 def chapter_qa_gate(project: str = "", chapter: int = 1, page: int = 0):
-    """交付前 QA 閘門（頁面分頁用）：project 可傳專案路徑或 ID；回傳 {ready, blockers, warnings}。"""
+    """交付前 QA 閘門（頁面分頁用）：project 可傳專案路徑或 ID；回傳 {ready, blockers, warnings}。
+    沒有 T2C 分鏡但有翻譯定稿成品頁時，改用成品頁的檢查（第 1 章＝整本）。"""
     with common.guard("qa_gate_failed", 400):
         proj = t2c_project(project)
-        return t2c_export.qa_gate(proj, t2c_chapter(chapter), page=int(page) or None)
+        n = t2c_chapter(chapter)
+        if c2t_final.mode_for(proj, n):
+            return c2t_final.qa(proj.root, page=int(page) or None)
+        return t2c_export.qa_gate(proj, n, page=int(page) or None)
 
 
 @router.get("/export/{fmt}")
@@ -721,8 +726,13 @@ def export_chapter_by_project(project: str = "", chapter: int = 1, fmt: str = "p
         raise ApiError(400, "格式必須是 pdf / cbz / zip", "bad_fmt")
     with common.guard("export_failed", 400):
         proj = t2c_project(project)
-        out_path, _warnings = t2c_export.export_chapter(proj, t2c_chapter(chapter), fmt, page=int(page) or None,
-                                                         spread=not single, override=bool(override))
+        n = t2c_chapter(chapter)
+        if c2t_final.mode_for(proj, n):
+            out_path, _warnings = c2t_final.export_book(proj.root, fmt, page=int(page) or None,
+                                                        single=bool(single), override=bool(override))
+        else:
+            out_path, _warnings = t2c_export.export_chapter(proj, n, fmt, page=int(page) or None,
+                                                            spread=not single, override=bool(override))
     return FileResponse(out_path, filename=out_path.name)
 
 

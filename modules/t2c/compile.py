@@ -288,8 +288,7 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
         proj_cfg = getattr(project, "config", None) or {}
         rating = str(proj_cfg.get("rating") or "all_ages").strip().lower()
         states_file = str(proj_cfg.get("outfit_states_file") or "").strip()
-        if states_file:
-            states_file = layout.project_path(project, states_file)
+        # 使用者自選的本機 JSON（可在專案外）照原樣交給 look 讀；不套 layout 的專案內夾限
         states = look.load_outfit_states(states_file or None, getattr(project, "root", None))
         extra_negs = []
         for entry in chars:

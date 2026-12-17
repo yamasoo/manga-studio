@@ -159,8 +159,7 @@
       );
 
       function cardList(title, items, kind, isDraft) {
-        return h("div", { class: "cs-card" },
-          h("div", { class: "cs-card-title" }, title, CS.badge(items.length + " 張")),
+        return CS.section(title, { color: isDraft ? "warn" : (kind === "location" ? "info" : "ok"), id: "cr-bible-" + kind + (isDraft ? "-draft" : ""), badge: CS.badge(items.length + " 張") },
           items.length
             ? h("div", {},
                 ...items.map((c) =>
@@ -440,8 +439,7 @@
       let pane;
       if (mainTab === "chapter" && chapterSub === "source") {
         let srcText = dRes.source || "";
-        pane = h("div", { class: "cs-card" },
-          h("div", { class: "cs-card-title" }, "原著小說（source/novel/ch" + String(ch).padStart(3, "0") + ".txt｜" + srcText.length + " 字）",
+        pane = CS.section("原著小說（source/novel/ch" + String(ch).padStart(3, "0") + ".txt｜" + srcText.length + " 字）", { color: "info", id: "cr-source", badge:
             h("button", {
               class: "btn btn-sm btn-primary",
               type: "button",
@@ -453,15 +451,14 @@
                 CS.toast("原著已儲存");
                 render();
               },
-            }, "儲存原著"),
-          ),
+            }, "儲存原著")
+          },
           h("textarea", { rows: 18, style: "width:100%", oninput: (e) => { srcText = e.target.value; } }, srcText),
         );
       } else if (mainTab === "chapter" && chapterSub === "scenes") {
-        pane = h("div", { class: "cs-card" },
-          h("div", { class: "cs-card-title" }, "切對話（scenes）",
-            h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: runAdapt("annotate") }, "AI 產生切對話"),
-          ),
+        pane = CS.section("切對話（scenes）", { color: "info", id: "cr-scenes", badge:
+            h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: runAdapt("annotate") }, "AI 產生切對話")
+          },
           dRes.scenes
             ? h("pre", { class: "cs-mono", style: "max-height:60vh;overflow:auto;white-space:pre-wrap" }, JSON.stringify(dRes.scenes, null, 2))
             : h("p", { class: "cs-sub" }, "尚未產生切對話。按右上角「AI 產生切對話」把原著切成場與逐字對話。"),
@@ -469,8 +466,7 @@
       } else if (mainTab === "chapter" && chapterSub === "plan") {
         let planStr = dRes.plan ? JSON.stringify(dRes.plan, null, 2) : "";
         const wantIn = h("input", { type: "number", min: 1, max: 60, placeholder: "自動頁數", style: "width:100px" });
-        pane = h("div", { class: "cs-card" },
-          h("div", { class: "cs-card-title" }, "改編規劃（plan）",
+        pane = CS.section("改編規劃（plan）", { color: "accent", id: "cr-plan", badge:
             h("div", { class: "cs-row" },
               wantIn,
               h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: () => runAdapt("plan", wantIn.value ? { want_pages: Number(wantIn.value) } : {})() }, "AI 產生規劃"),
@@ -486,14 +482,13 @@
                   CS.toast("規劃已儲存");
                 },
               }, "儲存 JSON"),
-            ),
-          ),
+            )
+          },
           h("textarea", { rows: 18, class: "cs-mono", style: "width:100%", placeholder: "尚未產生規劃…", oninput: (e) => { planStr = e.target.value; } }, planStr),
         );
       } else if (mainTab === "chapter" && chapterSub === "script") {
         let scrText = dRes.script || "";
-        pane = h("div", { class: "cs-card" },
-          h("div", { class: "cs-card-title" }, "漫畫劇本（script Markdown）",
+        pane = CS.section("漫畫劇本（script Markdown）", { color: "ok", id: "cr-script", badge:
             h("div", { class: "cs-row" },
               h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: runAdapt("script") }, "AI 產生劇本"),
               h("button", {
@@ -507,14 +502,13 @@
                   CS.toast("劇本已儲存");
                 },
               }, "儲存劇本"),
-            ),
-          ),
+            )
+          },
           h("textarea", { rows: 18, style: "width:100%", placeholder: "尚未產生劇本…", oninput: (e) => { scrText = e.target.value; } }, scrText),
         );
       } else if (mainTab === "storyboard") {
         let sbStr = dRes.storyboard ? JSON.stringify(dRes.storyboard, null, 2) : "";
-        pane = h("div", { class: "cs-card" },
-          h("div", { class: "cs-card-title" }, "分鏡 JSON（storyboard）",
+        pane = CS.section("分鏡 JSON（storyboard）", { color: "warn", id: "cr-storyboard", badge:
             h("div", { class: "cs-row" },
               h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: runAdapt("storyboard") }, "AI 產生分鏡"),
               h("button", {
@@ -531,8 +525,8 @@
                 },
               }, "儲存並編譯檢查"),
               h("button", { class: "btn btn-sm", type: "button", onclick: () => { mainTab = "panels"; render(); } }, "下一步：出圖 →"),
-            ),
-          ),
+            )
+          },
           h("textarea", { rows: 18, class: "cs-mono", style: "width:100%", placeholder: "尚未產生分鏡…", oninput: (e) => { sbStr = e.target.value; } }, sbStr),
         );
       } else if (mainTab === "panels") {
@@ -590,11 +584,8 @@
         }, "未選圖先選第一張");
 
         // 上半部：整章出圖控制卡（對標圖 1）
-        const topControlCard = h("div", { class: "cs-card", style: "margin-bottom:14px" },
-          h("div", { class: "cs-card-title" },
-            "第 " + ch + " 章 · 出圖",
-            h("span", { class: "cs-sub" }, "已出圖 " + renderedPanelsCount + " / " + allPanels.length + " 格 · 已選圖 " + pickedPanelsCount + " / " + allPanels.length + " 格"),
-          ),
+        const topControlCard = CS.section("第 " + ch + " 章 · 出圖",
+          { color: "accent", id: "cr-render-ctl", sub: "已出圖 " + renderedPanelsCount + " / " + allPanels.length + " 格 · 已選圖 " + pickedPanelsCount + " / " + allPanels.length + " 格" },
           h("div", { class: "cs-grid-3" },
             CS.field("出圖 profile（哪一組模型）", profSel),
             CS.field("出圖預設（步數 / cfg）", presetSel),
@@ -792,15 +783,13 @@
 
         pane = h("div", {}, topControlCard, bottomPagerCard);
       } else if (mainTab === "letter") {
-        pane = h("div", { class: "cs-card" },
-          h("div", { class: "cs-card-title" }, "嵌字設定與預覽（第 " + ch + " 章）",
-            h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: () => { mainTab = "pages"; render(); } }, "前往頁面與輸出組版 →"),
-          ),
+        pane = CS.section("嵌字設定與預覽（第 " + ch + " 章）", { color: "info", id: "cr-letter", badge:
+            h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: () => { mainTab = "pages"; render(); } }, "前往頁面與輸出組版 →")
+          },
           h("p", { class: "cs-sub" }, "組版時會依設定頁「嵌字與 QA」的字型、字級與臉框避讓自動將分鏡裡的台詞疊上。若要修改台詞內容，請切回「分鏡」修改 bubbles[].text 後再重新輸出頁面。"),
         );
       } else {
-        pane = h("div", { class: "cs-card" },
-          h("div", { class: "cs-card-title" }, "頁面組版與輸出（" + composed.length + " 頁成品）",
+        pane = CS.section("頁面組版與輸出（" + composed.length + " 頁成品）", { color: "ok", id: "cr-pages", badge:
             h("div", { class: "cs-row" },
               h("button", {
                 class: "btn btn-sm btn-primary",
@@ -813,8 +802,8 @@
               }, "輸出組版頁面"),
               h("a", { class: "btn btn-sm", href: "/api/create/" + encodeURIComponent(pid) + "/chapters/" + ch + "/export/cbz", target: "_blank" }, "下載 CBZ"),
               h("a", { class: "btn btn-sm", href: "/api/create/" + encodeURIComponent(pid) + "/chapters/" + ch + "/export/pdf", target: "_blank" }, "下載 PDF"),
-            ),
-          ),
+            )
+          },
           composed.length
             ? h("div", { class: "cs-thumbs" },
                 ...composed.map((c) =>

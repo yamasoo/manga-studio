@@ -17,19 +17,26 @@ from studio.t2c_adapter import UnifiedT2CProject
 
 
 class PagesDirTests(unittest.TestCase):
-    def test_canonical_then_legacy_fallback(self):
+    def test_newest_directory_wins_and_single_side_falls_back(self):
+        import os
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(studio_project.create_project(Path(tmp), "T", kind="novel", style="jp_bw")["path"])
             proj = UnifiedT2CProject(root)
             canonical = root / "create" / "composed" / "ch001"
             canonical.mkdir(parents=True, exist_ok=True)
+            (canonical / "p001.png").write_bytes(b"c")
             self.assertEqual(compose.pages_dir(proj, 1), canonical)
             legacy = root / "pages" / "ch002"
             legacy.mkdir(parents=True, exist_ok=True)
             self.assertEqual(compose.pages_dir(proj, 2), legacy)
-            # 兩邊都存在時 canonical 優先；都沒有時回 canonical（寫入位置）
+            # 兩邊都有：用檔案較新的那一邊（避免舊副本蓋掉新頁面）
             legacy1 = root / "pages" / "ch001"
             legacy1.mkdir(parents=True, exist_ok=True)
+            (legacy1 / "p001.png").write_bytes(b"l")
+            os.utime(canonical / "p001.png", (1_600_000_000, 1_600_000_000))
+            os.utime(legacy1 / "p001.png", (1_700_000_000, 1_700_000_000))
+            self.assertEqual(compose.pages_dir(proj, 1), legacy1)
+            os.utime(canonical / "p001.png", (1_800_000_000, 1_800_000_000))
             self.assertEqual(compose.pages_dir(proj, 1), canonical)
             self.assertEqual(compose.pages_dir(proj, 3), root / "create" / "composed" / "ch003")
 

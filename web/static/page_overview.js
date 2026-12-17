@@ -52,8 +52,7 @@
       const modList = [];
       if (showComic) {
         modList.push(
-          h("div", { class: "cs-card" },
-            h("div", { class: "cs-card-title" }, "① 漫畫翻譯與嵌字", CS.badge("c2t")),
+          CS.section("① 漫畫翻譯與嵌字", { color: "accent", id: "ov-translate", badge: CS.badge("c2t") },
             h("p", { class: "cs-sub" }, "CTD 文字偵測、manga-ocr 辨識、Sakura/API 翻譯、LaMa 無痕擦字與繁中嵌字。"),
             h("div", { class: "cs-badges" },
               CS.badge("OCR " + (st.translate_ocr || 0)),
@@ -62,8 +61,7 @@
             ),
             h("a", { class: "btn btn-primary btn-sm", href: "#/translate/" + encodeURIComponent(pid) }, "進入翻譯嵌字"),
           ),
-          h("div", { class: "cs-card" },
-            h("div", { class: "cs-card-title" }, "② 分鏡切格與偵測", CS.badge("comicframe")),
+          CS.section("② 分鏡切格與偵測", { color: "info", id: "ov-frames", badge: CS.badge("comicframe") },
             h("p", { class: "cs-sub" }, "RT-DETRv4 或幾何 CV 切格與對話框偵測、疊框預覽，並可一鍵轉成小說轉漫分鏡。"),
             h("div", { class: "cs-badges" },
               CS.badge("已偵測 " + (st.frames_detected || 0) + " 檔"),
@@ -75,8 +73,7 @@
       }
       if (showNovel) {
         modList.push(
-          h("div", { class: "cs-card" },
-            h("div", { class: "cs-card-title" }, "③ 小說轉漫與出圖", CS.badge("t2c")),
+          CS.section("③ 小說轉漫與出圖", { color: "ok", id: "ov-t2c", badge: CS.badge("t2c") },
             h("p", { class: "cs-sub" }, "視覺聖經、七階段改編（原著→切對話→規劃→劇本→分鏡→ComfyUI 出圖→組版嵌字）。"),
             h("div", { class: "cs-badges" },
               CS.badge("角色卡 " + (st.bible_characters || 0)),
@@ -126,8 +123,7 @@
         }, "從路徑匯入");
 
         srcCards.push(
-          h("div", { class: "cs-card" },
-            h("div", { class: "cs-card-title" }, "原始漫畫頁（source/pages/）", CS.badge(pages.length + " 頁")),
+          CS.section("原始漫畫頁（source/pages/）", { color: "info", id: "ov-src-pages", badge: CS.badge(pages.length + " 頁") },
             h("p", { class: "cs-sub" }, "匯入一次即可同時提供「翻譯嵌字」與「分鏡偵測」使用，原圖永遠唯讀。"),
             h("div", { class: "cs-row" }, fileInput, uploadBtn),
             h("div", { class: "cs-row" }, pathSrcIn, pathSrcBtn),
@@ -200,8 +196,7 @@
         }, "匯入整本切章");
 
         srcCards.push(
-          h("div", { class: "cs-card" },
-            h("div", { class: "cs-card-title" }, "原著小說（source/novel/）", CS.badge((st.source_novels || 0) + " 章")),
+          CS.section("原著小說（source/novel/）", { color: "ok", id: "ov-src-novel", badge: CS.badge((st.source_novels || 0) + " 章") },
             h("p", { class: "cs-sub" }, "支援整本 .txt / .md / .docx 預覽切章，或直接貼上單章；覆蓋前自動備份。"),
             h("div", { class: "cs-row" }, bookFileIn, bookConflict, bookPreviewBtn, bookCommitBtn),
             bookPreviewOut,

@@ -43,6 +43,13 @@
       return h("span", { class: "cs-badge" + (cls ? " " + cls : "") }, text);
     },
 
+    // 可摺疊色塊區塊：沿用 CONFIG 頁的 FE.section 樣式；展開狀態以 id 存於 localStorage
+    section(title, opts, ...children) {
+      const o = Object.assign({}, opts || {});
+      if (o.id && !String(o.id).startsWith("ms-")) o.id = "ms-" + o.id;
+      return FE.section(title, o, ...children);
+    },
+
     field(label, control, hint) {
       const nodes = [h("label", {}, label), control];
       if (hint) nodes.push(h("small", { class: "cs-sub" }, hint));

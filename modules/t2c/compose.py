@@ -50,7 +50,14 @@ def pages_dir(project, chapter):
             base = None
         if base is not None:
             canonical = base / name
-            return canonical if (canonical.is_dir() or not legacy.is_dir()) else legacy
+            if not canonical.is_dir():
+                return legacy if legacy.is_dir() else canonical
+            if not legacy.is_dir():
+                return canonical
+            def newest(folder):
+                return max((p.stat().st_mtime for p in folder.iterdir() if p.is_file()), default=0.0)
+            # 新舊兩邊都有頁面時，用檔案較新的那一邊（舊專案用舊介面產生的新頁面不會被舊副本蓋掉）
+            return canonical if newest(canonical) > newest(legacy) else legacy
     return legacy
 
 

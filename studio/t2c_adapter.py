@@ -69,12 +69,14 @@ class UnifiedT2CProject(t2c_project.Project):
         return self.source_dir() / ("ch%03d.txt" % int(chapter))
 
     def source_path(self, chapter: int):
-        for base in (self.source_dir(), self.root / "source"):
-            for ext in (".txt", ".md"):
-                cand = base / ("ch%03d%s" % (int(chapter), ext))
-                if cand.is_file():
-                    return cand
-        return None
+        found = [base / ("ch%03d%s" % (int(chapter), ext))
+                 for base in (self.source_dir(), self.root / "source")
+                 for ext in (".txt", ".md")]
+        found = [cand for cand in found if cand.is_file()]
+        if not found:
+            return None
+        # 新舊位置都有時以較新的檔案為準（舊書用舊介面改過的內容不會被舊副本蓋掉）
+        return max(found, key=lambda p: p.stat().st_mtime)
 
     def plan_dir(self):
         return self._unified("plan")
@@ -118,7 +120,11 @@ class UnifiedT2CProject(t2c_project.Project):
 
     # --- 讀取路徑（canonical 優先，舊根目錄檔案仍可讀） -----------------------
     def _read_prefer(self, primary: Path, legacy: Path) -> Path:
-        return legacy if (not primary.is_file() and legacy.is_file()) else primary
+        if not primary.is_file():
+            return legacy if legacy.is_file() else primary
+        if not legacy.is_file():
+            return primary
+        return primary if primary.stat().st_mtime >= legacy.stat().st_mtime else legacy
 
     def read_scenes_path(self, chapter: int) -> Path:
         return self._read_prefer(self.scenes_path(chapter), self.root / "scenes" / ("ch%03d.json" % int(chapter)))

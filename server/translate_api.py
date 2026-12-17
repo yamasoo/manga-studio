@@ -59,6 +59,12 @@ def _rendered_path(folder: Path, page: int) -> Path:
     return folder / "translate" / "rendered" / ("p%03d.png" % page)
 
 
+def _translated_png(folder, page, base_path, ocr_data, reading, clean_base):
+    """譯嵌輸出。專案有啟用組版後處理（project.yaml 的 finish）時先套在底圖，再畫字。"""
+    from modules.t2c import translate_finish
+    return translate_finish.render_page_png(folder, page, base_path, ocr_data, reading=reading, clean_base=clean_base)
+
+
 def _read_ocr(folder: Path, page: int) -> dict | None:
     p = _ocr_path(folder, page)
     if not p.is_file():
@@ -141,12 +147,8 @@ def render_page_endpoint(pid: str, page: int):
 
     with common.guard("render_failed", 400):
         has_clean = clean_p.is_file()
-        png_bytes = c2t_typeset.render_page_png_bytes(
-            clean_p if has_clean else src,
-            ocr_data,
-            reading=str(meta.get("reading") or "rtl"),
-            clean_base=has_clean,
-        )
+        png_bytes = _translated_png(folder, page, clean_p if has_clean else src, ocr_data,
+                                    str(meta.get("reading") or "rtl"), has_clean)
         studio_project.write_atomic(out_p, png_bytes)
 
     return {
@@ -274,12 +276,7 @@ def _run_page_pipeline(folder: Path, page: int, cfg: dict, meta: dict, *, job=No
         job.set(note="第 %d 頁：嵌字並存檔成品圖…" % page)
     out_p = _rendered_path(folder, page)
     has_clean = clean_p.is_file()
-    png_bytes = c2t_typeset.render_page_png_bytes(
-        clean_p if has_clean else src,
-        ocr_data,
-        reading=reading,
-        clean_base=has_clean,
-    )
+    png_bytes = _translated_png(folder, page, clean_p if has_clean else src, ocr_data, reading, has_clean)
     studio_project.write_atomic(out_p, png_bytes)
     return {"page": page, "blocks": _count_blocks(ocr_data), "context": c2t_ocr.page_context(ocr_data)}
 
@@ -387,6 +384,46 @@ def export_cbz(pid: str):
     )
 
 
+@router.get("/{pid}/export/images")
+def export_images(pid: str, format: str = "jpg", quality: int = 85):
+    """全書成品頁打包成 JPG／PNG 壓縮檔（ZIP）：JPG 壓縮方便分享，PNG 無損。
+
+    已嵌字的頁面用成品頁；還沒嵌字的用原圖代替（和 PDF／CBZ 一致）。
+    """
+    import io
+    import zipfile
+    from PIL import Image
+
+    folder = common.project_dir(pid)
+    pages = _page_list(folder)
+    if not pages:
+        raise ApiError(400, "沒有可匯出的頁面", "no_pages")
+    fmt = str(format or "jpg").lower()
+    if fmt in ("jpg", "jpeg"):
+        fmt = "jpg"
+    elif fmt != "png":
+        raise ApiError(400, "格式要是 jpg 或 png", "bad_fmt")
+    quality = max(1, min(95, int(quality or 85)))
+    with common.guard("export_failed", 400):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for idx, src_p in pages:
+                ren = _rendered_path(folder, idx)
+                target = ren if ren.is_file() else src_p
+                if fmt == "png":
+                    zf.writestr("p%03d.png" % idx, target.read_bytes())
+                    continue
+                with Image.open(target) as im:
+                    out = io.BytesIO()
+                    im.convert("RGB").save(out, format="JPEG", quality=quality, optimize=True)
+                zf.writestr("p%03d.jpg" % idx, out.getvalue())
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="%s_%s.zip"' % (pid, fmt)},
+    )
+
+
 # ---------------------------------------------------------------------------
 # 1. 字體清單 & SVG 嵌字即時預覽／存檔
 # ---------------------------------------------------------------------------
@@ -407,12 +444,8 @@ def typeset_preview(pid: str, page: int, body: Optional[dict] = Body(default=Non
     clean_p = _clean_path(folder, page)
     has_clean = clean_p.is_file()
     with common.guard("preview_failed", 400):
-        png_bytes = c2t_typeset.render_page_png_bytes(
-            clean_p if has_clean else src,
-            ocr_data,
-            reading=str(meta.get("reading") or "rtl"),
-            clean_base=has_clean,
-        )
+        png_bytes = _translated_png(folder, page, clean_p if has_clean else src, ocr_data,
+                                    str(meta.get("reading") or "rtl"), has_clean)
     return Response(content=png_bytes, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
@@ -435,12 +468,8 @@ def typeset_save(pid: str, page: int, body: Optional[dict] = Body(default=None))
     out_p = _rendered_path(folder, page)
     studio_project.backup(folder, out_p)
     with common.guard("save_failed", 400):
-        png_bytes = c2t_typeset.render_page_png_bytes(
-            clean_p if has_clean else src,
-            ocr_data,
-            reading=str(meta.get("reading") or "rtl"),
-            clean_base=has_clean,
-        )
+        png_bytes = _translated_png(folder, page, clean_p if has_clean else src, ocr_data,
+                                    str(meta.get("reading") or "rtl"), has_clean)
         studio_project.write_atomic(out_p, png_bytes)
     return {"ok": True, "page": page, "url": "/api/translate/%s/pages/%d/rendered" % (pid, page)}
 

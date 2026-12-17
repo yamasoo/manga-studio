@@ -124,3 +124,17 @@ def test_translate_ocr_render_and_export(tmp_path, monkeypatch):
     assert rpzip.status_code == 200
     with zipfile.ZipFile(io.BytesIO(rpzip.content)) as zf:
         assert "p001.psd" in zf.namelist()
+
+    # 6. 成品頁壓縮圖檔：JPG／PNG 壓縮包（分享用）
+    rjpg = client.get(f"/api/translate/{pid}/export/images?format=jpg&quality=85", headers=headers)
+    assert rjpg.status_code == 200, rjpg.text
+    with zipfile.ZipFile(io.BytesIO(rjpg.content)) as zf:
+        assert "p001.jpg" in zf.namelist()
+        assert zf.read("p001.jpg")[:2] == b"\xff\xd8"
+    rpng = client.get(f"/api/translate/{pid}/export/images?format=png", headers=headers)
+    assert rpng.status_code == 200, rpng.text
+    with zipfile.ZipFile(io.BytesIO(rpng.content)) as zf:
+        assert "p001.png" in zf.namelist()
+        assert zf.read("p001.png")[:8] == b"\x89PNG\r\n\x1a\n"
+    rbad = client.get(f"/api/translate/{pid}/export/images?format=gif", headers=headers)
+    assert rbad.status_code == 400

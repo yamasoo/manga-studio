@@ -155,10 +155,9 @@
       },
     }, "匯入 NS 小說專案並進入小說轉漫");
 
-    const nsCard = h(
-      "div",
-      { class: "cs-card" },
-      h("div", { class: "cs-card-title" }, "從 Novel Studio（NS）小說專案目錄匯入", CS.badge("唯讀複製")),
+    const nsCard = CS.section(
+      "從 Novel Studio（NS）小說專案目錄匯入",
+      { color: "info", id: "imp-novel-ns", badge: CS.badge("唯讀複製") },
       h("p", { class: "cs-sub" }, "自動讀取 book.json、manuscript/ 正文定稿、bible/visual-cards/ 視覺卡、bible/characters/ 人物卡與世界觀參考設定（絕不更動原 NS 書庫）。"),
       CS.field("Novel Studio 書籍資料夾", h("div", { class: "cs-row" }, nsDirIn, nsPickBtn)),
       h("div", { class: "cs-grid" },
@@ -169,10 +168,9 @@
     );
 
     // ── 卡片 B：上傳 .txt / .md / .docx 整本切章 ──
-    const card = h(
-      "div",
-      { class: "cs-card", style: "margin-top:16px" },
-      h("div", { class: "cs-card-title" }, "上傳小說檔案（.txt / .md / .docx）"),
+    const card = CS.section(
+      "上傳小說檔案（.txt / .md / .docx）",
+      { color: "ok", id: "imp-novel-upload" },
       CS.field("選擇小說檔案（可多選）", fileInput),
       CS.field("匯入到", targetSel),
       titleRow,

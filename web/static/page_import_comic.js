@@ -154,9 +154,9 @@
       h("div", {}, h("h1", {}, "匯入漫畫"), h("p", { class: "cs-sub" }, "匯入一次原圖（source/pages/），即可同時用於「翻譯嵌字」與「分鏡偵測」。")),
     );
 
-    const card = h(
-      "div",
-      { class: "cs-card" },
+    const card = CS.section(
+      "上傳漫畫原圖",
+      { color: "accent", id: "imp-comic-upload" },
       fileInput,
       dropZone,
       h("div", { class: "cs-row" },

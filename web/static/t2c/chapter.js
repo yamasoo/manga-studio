@@ -14,7 +14,6 @@
   const DEP_LABEL = { scenes: "切對話", plan: "規劃", script: "劇本", storyboard: "分鏡" };
   function depsBanner(depState, ctx, n) {
     if (!depState || !depState.stages) return null;
-    const rows = [];
     const toggle = (stage, item) => h("button", {
       class: "btn btn-sm btn-ghost", type: "button",
       onclick: async () => {
@@ -25,20 +24,36 @@
         } catch (error) { FE.fail(error); }
       },
     }, item.locked ? "解除鎖定" : "鎖定");
-    for (const [stage, label] of Object.entries(DEP_LABEL)) {
-      const item = depState.stages[stage];
-      if (!item || (item.state === "missing" && !item.locked)) continue;
+    const statusText = (item) => {
       const bits = [];
       if (item.locked) bits.push("已鎖定");
       if (item.state === "hand_edited") bits.push("手改過，重生成前會先備份");
       else if (item.state === "stale") bits.push(`上游已變（${(item.reasons || []).join("、")}）`);
       else if (item.state === "untracked") bits.push("未追蹤");
       else if (item.state === "ok") bits.push("正常");
-      rows.push(h("li", {}, `${label}：${bits.join("；")} `, toggle(stage, item)));
+      return bits.join("；");
+    };
+    const all = [];
+    const needReview = [];
+    for (const [stage, label] of Object.entries(DEP_LABEL)) {
+      const item = depState.stages[stage];
+      if (!item || (item.state === "missing" && !item.locked)) continue;
+      const text = statusText(item);
+      all.push(h("li", {}, `${label}：${text} `, toggle(stage, item)));
+      if (item.locked || item.state === "hand_edited" || item.state === "stale") {
+        needReview.push(h("li", {}, `${label}：${text}`));
+      }
     }
-    if (!rows.length) return null;
-    return h("div", { class: "t2c-warn", role: "status", style: "margin:8px 0" },
-      h("strong", {}, "章節產物（不會自動重生）："), h("ul", {}, ...rows));
+    if (!all.length) return null;
+    const manage = h("details", { style: "margin:8px 0" },
+      h("summary", { class: "muted t2c-small" }, "章節產物鎖定／狀態"),
+      h("p", { class: "muted t2c-small" }, "未追蹤＝這個功能之前的舊產物，不影響使用；鎖定時會先記錄目前狀態。"),
+      h("ul", {}, ...all));
+    if (!needReview.length) return manage;
+    return h("div", { class: "stack", style: "margin:8px 0" },
+      h("div", { class: "t2c-warn", role: "status" },
+        h("strong", {}, "需要重審的產物（不會自動重生）："), h("ul", {}, ...needReview)),
+      manage);
   }
 
   function defaultTab(st) {

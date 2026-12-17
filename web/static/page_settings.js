@@ -112,10 +112,9 @@
         h("option", { value: "ltr", selected: cfg.reading === "ltr" }, "左翻（歐美／條漫）"),
       );
 
-      return h(
-        "div",
-        { class: "cs-card" },
-        h("div", { class: "cs-card-title" }, "一般與作品庫"),
+      return CS.section(
+        "一般與作品庫",
+        { color: "accent", id: "set-general" },
         CS.field("作品庫目錄（library）", h("div", { class: "cs-row" }, libIn, pickLibBtn), "目前生效：" + ((state.paths && state.paths.library) || "")),
         CS.field("共用模型目錄（models.dir）", h("div", { class: "cs-row" }, modIn, pickModBtn), "目前生效：" + ((state.paths && state.paths.models) || "")),
         CS.field("額外唯讀模型目錄（models.extra_dirs）", extraIn),
@@ -341,10 +340,9 @@
         },
       }, "＋ 新增 AI 供應商");
 
-      return h(
-        "div",
-        { class: "cs-card" },
-        h("div", { class: "cs-card-title" }, "AI 執行者"),
+      return CS.section(
+        "AI 執行者",
+        { color: "info", id: "set-runner" },
         h("p", { class: "cs-sub" }, "新輸入的 API 金鑰會存進 Windows 認證管理員（與 Novel Studio 共用服務名 novel-studio），不會寫進任何設定檔。"),
         CS.field("預設執行者", defSel),
         stageDetails,
@@ -564,8 +562,7 @@
       return h(
         "div",
         { style: "display:flex;flex-direction:column;gap:14px" },
-        h("div", { class: "cs-card" },
-          h("div", { class: "cs-card-title" }, "辨識、繁簡轉換與圖片縮放（c2t）"),
+        CS.section("辨識、繁簡轉換與圖片縮放（c2t）", { color: "ok", id: "set-ocr" },
           CS.field("譯文繁簡自動轉換（OpenCC）", openccSel),
           h("div", { class: "cs-g2" },
             CS.field("長邊上限（px）", h("input", { type: "number", step: 100, min: 600, max: 4096, value: cfg.ocr.max_edge ?? 1600, oninput: (e) => { cfg.ocr.max_edge = Number(e.target.value || 1600); } })),
@@ -574,8 +571,7 @@
             CS.field("預設目標語言", h("input", { type: "text", value: cfg.ocr.default_target_lang || "繁體中文（台灣用語）", oninput: (e) => { cfg.ocr.default_target_lang = e.target.value; } })),
           ),
         ),
-        h("div", { class: "cs-card" },
-          h("div", { class: "cs-card-title" }, "自動說話者（選配：Magi v2，CPU）"),
+        CS.section("自動說話者（選配：Magi v2，CPU）", { color: "warn", id: "set-magi", collapsed: true },
           CS.field("指定現有 PyTorch Python 路徑（選填）", h("div", { class: "cs-row" }, magiPyIn, pickMagiBtn)),
         ),
       );
@@ -725,10 +721,9 @@
     function renderLettering() {
       cfg.lettering = cfg.lettering || {};
       cfg.qa = cfg.qa || {};
-      return h(
-        "div",
-        { class: "cs-card" },
-        h("div", { class: "cs-card-title" }, "嵌字與自動校對（QA）"),
+      return CS.section(
+        "嵌字與自動校對（QA）",
+        { color: "ok", id: "set-lettering" },
         h("div", { class: "cs-g2" },
           CS.field("對話字型路徑（dialogue_font）", h("input", { type: "text", value: cfg.lettering.dialogue_font || "", placeholder: "空白＝自動找 Noto CJK TC / 思源 / 正黑體", oninput: (e) => { cfg.lettering.dialogue_font = e.target.value; } })),
           CS.field("對話字級（pt）", h("input", { type: "number", step: 0.5, value: cfg.lettering.dialogue_pt ?? 9, oninput: (e) => { cfg.lettering.dialogue_pt = Number(e.target.value || 9); } })),

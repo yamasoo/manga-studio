@@ -12,13 +12,14 @@ from PIL import Image
 from fekit import ApiError
 
 from modules.t2c import base_styles, comfy, compile as t2c_compile, compose, export, finish, gpu, importer, layout, llm, render, stale, styles, vision, workspace
+from modules.c2t import final_pages as c2t_final
 
 from .common import SAMPLE, body_project, chapter, config, guard, project_profile
 from .common import project as open_project
 
 router = APIRouter()
 
-IMAGE_DIRS = {"renders", "pages", "build"}
+IMAGE_DIRS = {"renders", "pages", "build", "translate"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg"}
 _THUMBS = OrderedDict()
 _THUMBS_MAX = 400
@@ -99,7 +100,9 @@ def finish_palettes():
 
 @router.post("/api/project/finish")
 def project_finish(body: dict = Body(...)):
-    """設定這部作品的組版後處理（程序化網點／限定色碼表），寫入 project.yaml。"""
+    """設定這部作品的組版後處理（程序化網點／限定色碼表），寫入 project.yaml。
+
+    小說轉漫：用在組版階段。漫畫翻譯／嵌字：預設 off；有開時譯嵌輸出會先套在底圖（modules/t2c/translate_finish.py）。"""
     proj = body_project(body)
     with guard("finish_failed"):
         result = workspace.set_finish(proj, body.get("finish"))
@@ -308,7 +311,7 @@ def _image_path(proj, rel):
     rel = str(rel or "").replace("\\", "/").strip("/")
     parts = rel.split("/")
     if not rel or parts[0] not in IMAGE_DIRS or ".." in parts:
-        raise ApiError(400, "只能讀專案的 renders/、pages/、build/ 裡的圖", "bad_path")
+        raise ApiError(400, "只能讀專案的 renders/、pages/、build/、translate/ 裡的圖", "bad_path")
     path = (proj.root / rel).resolve()
     if proj.root not in path.parents or path.suffix.lower() not in IMAGE_EXT:
         raise ApiError(400, "只能讀專案裡的 PNG／JPEG", "bad_path")
@@ -721,8 +724,14 @@ def crop_preview(project: str = "", chapter_no: int = Query(1, alias="chapter"),
 @router.get("/api/chapter/pages")
 def pages(project: str = "", chapter_no: int = Query(1, alias="chapter")):
     """頁面分頁：每頁的模板、格數、已輸出的 PNG。
-    explore（P4）：這一頁用的是沒有卡片的角色的格 [{"id", "slot", "explore", "picked"}]（分鏡編不過就是空的）。"""
+    explore（P4）：這一頁用的是沒有卡片的角色的格 [{"id", "slot", "explore", "picked"}]（分鏡編不過就是空的）。
+    沒有 T2C 分鏡但有「漫畫翻譯與嵌字」的定稿成品頁時走成品直通（mode="final"，第 1 章＝整本）。"""
     proj, n = _open(project), chapter(chapter_no)
+    if c2t_final.mode_for(proj, n):
+        rows = [{"page": r["page"], "template": None, "panels": 0, "explore": [],
+                 "png": r["png"], "mtime": r["mtime"]} for r in c2t_final.pages(proj.root)]
+        return {"mode": "final", "pages": rows, "size": c2t_final.page_size(proj.root),
+                "layout": None, "export": _export_status(proj, n)}
     with guard():
         board = proj.load_storyboard(n)
     try:
@@ -743,7 +752,11 @@ def pages(project: str = "", chapter_no: int = Query(1, alias="chapter")):
 
 
 def _export_status(proj, n):
-    """能不能下載 PDF／CBZ：走交付前 QA 閘門（頁面 PNG、嵌字溢出／壓臉／裁切／閱讀順序）。"""
+    """能不能下載 PDF／CBZ：走交付前 QA 閘門（頁面 PNG、嵌字溢出／壓臉／裁切／閱讀順序）。
+    定稿成品直通時改走成品頁的檢查（缺成品頁才擋）。"""
+    if c2t_final.mode_for(proj, n):
+        gate = c2t_final.qa(proj.root)
+        return {"ready": bool(gate["ready"]), "message": "定稿成品頁還沒有齊，請到「漫畫翻譯與嵌字」重新嵌字。", "warnings": [], "blockers": gate["blockers"]}
     try:
         gate = export.qa_gate(proj, n)
     except export.ExportError as error:
@@ -759,9 +772,13 @@ def export_download(project: str = "", chapter_no: int = Query(1, alias="chapter
     交付前 QA 未通過時會拒絕；override=true 可跳過嵌字排版阻擋（缺頁 PNG 仍一律擋）。"""
     proj, n = _open(project), chapter(chapter_no)
     with guard("export_failed"):
-        path, _ = export.export_chapter(proj, n, format, page=page or None, spread=not single,
-                                        quality=None if lossless else (quality or export.DEFAULT_QUALITY),
-                                        override=bool(override))
+        quality = None if lossless else (quality or export.DEFAULT_QUALITY)
+        if c2t_final.mode_for(proj, n):
+            path, _ = c2t_final.export_book(proj.root, format, page=page or None, single=single,
+                                            override=bool(override), quality=quality)
+        else:
+            path, _ = export.export_chapter(proj, n, format, page=page or None, spread=not single,
+                                            quality=quality, override=bool(override))
     media = {
         ".pdf": "application/pdf",
         ".cbz": "application/vnd.comicbook+zip",

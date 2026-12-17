@@ -20,7 +20,9 @@
       if (error.name === "AbortError") throw error;
       gate = { ready: Boolean(data.export.ready), blockers: [], warnings: [{ stage: "qa", message: `無法取得 QA 閘門狀態：${error.message}` }] };
     }
-    const live = FE.store.get("pages.live", true) !== false;
+    const finalMode = data.mode === "final";
+    const projectId = CS.currentPid || String(T2C.project() || "").split(/[\\/]/).filter(Boolean).pop() || "";
+    const live = !finalMode && FE.store.get("pages.live", true) !== false;
     const toggle = h("input", { type: "checkbox", checked: live, onchange: () => { FE.store.set("pages.live", toggle.checked); FE.route(); } });
     const spreadView = FE.store.get("pages.spread", false) === true;
     const spreadBox = h("input", { type: "checkbox", checked: spreadView, onchange: () => { FE.store.set("pages.spread", spreadBox.checked); FE.route(); } });
@@ -31,7 +33,7 @@
     const exploreChips = (p) => (exploreOf(p).length ? h("div", { class: "row t2c-tight" }, exploreOf(p).map((row) =>
       h("span", { class: "chip chip-warn", title: "這一格的外觀是猜的；補上卡片後會列成過期，到出圖分頁重畫" },
         `探索用：第 ${row.slot} 格 ${row.explore.join("、")} 還沒有卡片`))) : null);
-    const single = FE.store.get("pages.single", false) === true;
+    const single = !finalMode && FE.store.get("pages.single", false) === true;
     const singleBox = h("input", { type: "checkbox", checked: single, onchange: () => { FE.store.set("pages.single", singleBox.checked); FE.route(); } });
     /** 下載連結：整章或單頁的 PDF／CBZ（右翻）；頁面 PNG 還沒齊就不能按。 */
     const download = (format, label, page) => {
@@ -41,7 +43,9 @@
       if (data.export.ready && gate.ready) {
         return h("a", { class: "btn btn-sm", href: `/api/chapter/export?${new URLSearchParams(q)}`, download: "" }, label);
       }
-      const why = !data.export.ready ? data.export.message : "交付前 QA 未通過：請看下方阻擋清單；確定要下載請勾選「覆寫 QA 阻擋」";
+      const why = !data.export.ready ? data.export.message
+        : finalMode ? "定稿成品頁還沒有齊：請到「漫畫翻譯與嵌字」重新嵌字"
+        : "交付前 QA 未通過：請看下方阻擋清單；確定要下載請勾選「覆寫 QA 阻擋」";
       return h("button", { class: "btn btn-sm", type: "button", disabled: true, title: why }, label);
     };
     const cacheBust = String(Date.now());
@@ -74,21 +78,31 @@
       },
     }, "這頁 PDF");
     const pageCard = (p) => {
-      const src = live
-        ? `/api/letter/preview.jpg?${new URLSearchParams({ project: T2C.project(), chapter: n, page: p.page, _t: cacheBust })}`
-        : p.png ? T2C.img(p.png, 900, Math.round(p.mtime)) : "";
+      const src = finalMode
+        ? (p.png ? T2C.img(p.png, 900, Math.round(p.mtime || 0)) : "")
+        : live
+          ? `/api/letter/preview.jpg?${new URLSearchParams({ project: T2C.project(), chapter: n, page: p.page, _t: cacheBust })}`
+          : p.png ? T2C.img(p.png, 900, Math.round(p.mtime)) : "";
+      const encPid = encodeURIComponent(projectId);
       return h("figure", { class: "card card-flat stack t2c-tight pg-page" },
-        h("div", { class: "row" }, h("b", { class: "grow" }, `第 ${p.page} 頁`), T2C.chip(`模板 ${p.template}・${p.panels} 格`),
-          p.png ? T2C.chip("已輸出", "ok") : T2C.chip("未輸出")),
-        exploreChips(p),
-        src ? h("a", { href: live ? src : T2C.img(p.png), target: "_blank", rel: "noopener", title: "開大圖" },
+        h("div", { class: "row" }, h("b", { class: "grow" }, `第 ${p.page} 頁`),
+          finalMode ? T2C.chip("定稿成品", p.png ? "ok" : "") : T2C.chip(`模板 ${p.template}・${p.panels} 格`),
+          finalMode ? null : (p.png ? T2C.chip("已輸出", "ok") : T2C.chip("未輸出"))),
+        finalMode ? null : exploreChips(p),
+        src ? h("a", { href: finalMode ? src : (live ? src : T2C.img(p.png)), target: "_blank", rel: "noopener", title: "開大圖" },
           h("img", { class: "pg-img", src, alt: `第 ${p.page} 頁`, loading: "lazy", style: { "aspect-ratio": `${data.size[0]} / ${data.size[1]}` } }))
           : h("div", { class: "empty" }, "還沒有輸出"),
         h("div", { class: "row t2c-tight" },
-          h("a", { class: "btn btn-sm", href: FE.hash("chapter", n, { tab: "letter", page: p.page }) }, "嵌字微調"),
-          h("button", { class: "btn btn-sm", type: "button", onclick: () => T2C.run("/api/task/pages", { chapter: n, page: p.page }) }, "只輸出這一頁"),
-          p.png ? pagePdf(p) : null,
-          h("button", { class: "btn btn-sm", type: "button", title: "分層 PSD（保留完整未裁切原圖＋分鏡遮罩＋獨立框線與嵌字）", onclick: () => T2C.run("/api/task/export-psd", { chapter: n, page: p.page }) }, "這頁 PSD")));
+          finalMode
+            ? h("a", { class: "btn btn-sm", href: "#/translate/" + encPid + "/page/" + p.page }, "到翻譯頁微調")
+            : h("a", { class: "btn btn-sm", href: FE.hash("chapter", n, { tab: "letter", page: p.page }) }, "嵌字微調"),
+          finalMode
+            ? (p.png ? h("a", { class: "btn btn-sm", href: "/api/translate/" + encPid + "/pages/" + p.page + "/rendered", download: "p" + String(p.page).padStart(3, "0") + ".png" }, "下載 PNG") : null)
+            : h("button", { class: "btn btn-sm", type: "button", onclick: () => T2C.run("/api/task/pages", { chapter: n, page: p.page }) }, "只輸出這一頁"),
+          finalMode ? null : (p.png ? pagePdf(p) : null),
+          finalMode
+            ? (p.png ? h("a", { class: "btn btn-sm", href: "/api/translate/" + encPid + "/pages/" + p.page + "/psd", target: "_blank", rel: "noopener" }, "這頁 PSD") : null)
+            : h("button", { class: "btn btn-sm", type: "button", title: "分層 PSD（保留完整未裁切原圖＋分鏡遮罩＋獨立框線與嵌字）", onclick: () => T2C.run("/api/task/export-psd", { chapter: n, page: p.page }) }, "這頁 PSD")));
     };
     const renderSpreads = () => {
       // 日式右翻見開き：第 1 頁單頁起手，之後 (右=偶數頁, 左=奇數頁) 兩兩並排
@@ -124,33 +138,58 @@
     overrideBox.addEventListener("change", () => { overrideRow.hidden = !overrideBox.checked; });
     const canOverride = data.export.ready && gate.blockers.length > 0
       && !gate.blockers.some((b) => b.code === "missing_page");
-    const gateAlert = gate.blockers.length
-      ? h("div", { class: "alert alert-err" },
-        h("b", {}, `交付前 QA 未通過（${gate.blockers.length} 項阻擋）`),
-        h("ul", {}, gate.blockers.map((b) => h("li", {}, b.message))),
-        canOverride ? h("label", { class: "check" }, overrideBox, "我了解風險，仍要下載（覆寫 QA 阻擋）") : null,
-        canOverride ? overrideRow : null)
+    const warnText = (list) => (list || []).map((w) => (typeof w === "string" ? w : (w && w.message) || "")).filter(Boolean).join("；");
+    const gateFix = (b) => {
+      if (finalMode) {
+        if (b.stage === "frames") return h("a", { href: "#/frames/" + encodeURIComponent(projectId) }, "去分鏡偵測");
+        if (b.stage === "pages") return h("a", { href: "#/translate/" + encodeURIComponent(projectId) }, "去翻譯頁重嵌");
+        return null;
+      }
+      if (b.stage === "pages") return h("a", { href: FE.hash("chapter", n, { tab: "pages" }) }, "輸出頁面");
+      if (b.stage === "letter") return h("a", { href: FE.hash("chapter", n, { tab: "letter", page: b.page || 1 }) }, "去嵌字頁調整");
+      return null;
+    };
+    const gateSection = gate.blockers.length
+      ? FE.section(`交付前 QA 未通過（${gate.blockers.length} 項阻擋）`, { color: "err", id: "t2c-pages-gate", collapsed: true },
+        h("p", { class: "t2c-small" }, finalMode
+          ? "定稿成品直通：成品頁直接來自「漫畫翻譯與嵌字」，缺頁時請到翻譯頁重新嵌字。"
+          : "怎麼改：對話框壓到臉或超出格子→到嵌字頁拖動；閱讀順序不對→到分鏡頁改對話框錨點或先後順序。修完按「輸出頁面」再試。"),
+        h("ul", {}, gate.blockers.map((b) => h("li", {}, b.message, " ", gateFix(b)))))
       : null;
-    const gateWarnings = (gate.warnings || []).filter((w) => w.stage === "letter").map((w) => w.message);
+    const overrideBlock = canOverride
+      ? [h("label", { class: "check" }, overrideBox, "我了解風險，仍要下載（覆寫 QA 阻擋）"), overrideRow]
+      : [];
+    const gateWarnRows = (gate.warnings || []).filter((w) => w && (finalMode || w.stage === "letter"));
+    const gateWarnBlock = gateWarnRows.length
+      ? h("div", { class: "alert alert-warn t2c-small" },
+        h("ul", {}, gateWarnRows.map((w) => h("li", {}, w.message, " ", gateFix(w)))))
+      : null;
     body.replaceChildren(h("div", { class: "stack" },
       h("div", { class: "row" },
         h("span", { class: "grow" }, "下載（右翻）：", T2C.chip(gate.ready ? "QA 通過" : "QA 未通過", gate.ready ? "ok" : "warn"),
-          h("span", { class: "muted" }, data.export.ready ? "　用已輸出的頁面 PNG 打包，同時存在專案的 out/。" : `　${data.export.message}`)),
-        h("label", { class: "check" }, singleBox, "PDF 用單頁檢視開啟"),
+          h("span", { class: "muted" }, data.export.ready
+            ? (finalMode ? "　用「漫畫翻譯與嵌字」的定稿成品頁打包，同時存在專案的 out/。" : "　用已輸出的頁面 PNG 打包，同時存在專案的 out/。")
+            : `　${data.export.message}`)),
+        finalMode ? null : h("label", { class: "check" }, singleBox, "PDF 用單頁檢視開啟"),
         download("pdf", "整章 PDF"), download("cbz", "整章 CBZ"), download("zip", "整章 PNG（ZIP）"),
-        h("button", { class: "btn btn-sm", type: "button", title: "每頁各一份分層 PSD（保留完整未裁切原圖＋分鏡遮罩），背景執行並顯示進度，完成後自動下載", onclick: () => T2C.run("/api/task/export-psd", { chapter: n }) }, "整章分層 PSD（ZIP）")),
-      data.export.warnings.length ? h("div", { class: "alert alert-warn" }, data.export.warnings.join("；")) : null,
-      gateAlert,
-      gateWarnings.length ? h("div", { class: "alert alert-warn" }, gateWarnings.join("；")) : null,
+        finalMode
+          ? h("a", { class: "btn btn-sm", href: "/api/translate/" + encodeURIComponent(projectId) + "/export/psd-zip", target: "_blank", rel: "noopener", title: "每頁各一份分層 PSD（來自翻譯與嵌字模組）" }, "整章分層 PSD（ZIP）")
+          : h("button", { class: "btn btn-sm", type: "button", title: "每頁各一份分層 PSD（保留完整未裁切原圖＋分鏡遮罩），背景執行並顯示進度，完成後自動下載", onclick: () => T2C.run("/api/task/export-psd", { chapter: n }) }, "整章分層 PSD（ZIP）")),
+      (data.export.warnings || []).length ? h("div", { class: "alert alert-warn" }, warnText(data.export.warnings)) : null,
+      gateSection,
+      ...overrideBlock,
+      gateWarnBlock,
       // 頁面還沒輸出齊時 export.warnings 是空的：探索用的提醒另外顯示（輸出時任務也會再提醒一次）
-      !data.export.ready && exploreCount ? h("div", { class: "alert alert-warn" },
+      !finalMode && !data.export.ready && exploreCount ? h("div", { class: "alert alert-warn" },
         `有 ${exploreCount} 格用的是沒有卡片的角色（探索用）：照樣可以輸出，外觀是猜的；補上卡片後這幾格會列成過期。`) : null,
       h("div", { class: "row" },
-        h("span", { class: "grow" }, `${data.pages.length} 頁，已輸出 ${exported} 頁。`,
-          h("span", { class: "muted" }, "　預覽是用目前的選圖與嵌字即時組的；按「輸出頁面」才會寫成 PNG。")),
+        h("span", { class: "grow" }, finalMode
+          ? `${data.pages.length} 頁定稿成品（來自漫畫翻譯與嵌字；不經分鏡、組版與嵌字）。`
+          : `${data.pages.length} 頁，已輸出 ${exported} 頁。`,
+          finalMode ? null : h("span", { class: "muted" }, "　預覽是用目前的選圖與嵌字即時組的；按「輸出頁面」才會寫成 PNG。")),
         h("label", { class: "check" }, spreadBox, "雙頁攤開（右翻見開き）"),
-        h("label", { class: "check" }, toggle, "即時預覽（關掉就看已輸出的 PNG）"),
-        h("button", { class: "btn btn-primary", type: "button", onclick: () => T2C.run("/api/task/pages", { chapter: n }) }, "輸出整章頁面")),
+        finalMode ? null : h("label", { class: "check" }, toggle, "即時預覽（關掉就看已輸出的 PNG）"),
+        finalMode ? null : h("button", { class: "btn btn-primary", type: "button", onclick: () => T2C.run("/api/task/pages", { chapter: n }) }, "輸出整章頁面")),
       spreadView ? renderSpreads() : h("div", { class: "pg-grid" }, data.pages.map(pageCard))));
     T2C.onJobEnd(ctx, (job, res) => {
       if (job.kind === "export_psd" && res && res.download_url) {

@@ -23,6 +23,7 @@ class CanonicalSourceTests(unittest.TestCase):
         return Path(studio_project.create_project(Path(tmp), "T", kind="novel", style="jp_bw")["path"])
 
     def test_rewriting_unified_source_wins_over_old_root_copy(self):
+        import os
         with tempfile.TemporaryDirectory() as tmp:
             root = self._project(tmp)
             canonical = root / "source" / "novel" / "ch001.txt"
@@ -30,8 +31,24 @@ class CanonicalSourceTests(unittest.TestCase):
             canonical.write_text("NEW", encoding="utf-8")
             legacy = root / "source" / "ch001.txt"
             legacy.write_text("OLD", encoding="utf-8")
+            os.utime(legacy, (1_600_000_000, 1_600_000_000))      # 舊相容層留下的副本較舊
+            os.utime(canonical, (1_700_000_000, 1_700_000_000))
             proj = UnifiedT2CProject(root)
             self.assertEqual(proj.load_source(1), "NEW")
+
+    def test_newer_legacy_source_is_not_shadowed(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._project(tmp)
+            canonical = root / "source" / "novel" / "ch001.txt"
+            canonical.parent.mkdir(parents=True, exist_ok=True)
+            canonical.write_text("OLD", encoding="utf-8")
+            legacy = root / "source" / "ch001.txt"
+            legacy.write_text("EDITED_BY_OLD_UI", encoding="utf-8")
+            os.utime(canonical, (1_600_000_000, 1_600_000_000))
+            os.utime(legacy, (1_700_000_000, 1_700_000_000))
+            proj = UnifiedT2CProject(root)
+            self.assertEqual(proj.load_source(1), "EDITED_BY_OLD_UI")
 
     def test_old_book_with_only_root_source_is_still_readable(self):
         with tempfile.TemporaryDirectory() as tmp:

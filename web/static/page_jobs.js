@@ -53,14 +53,14 @@
           .map((s) => s.text)
           .join("");
 
-        detailNode = h("div", { class: "cs-card", style: "margin-bottom:16px" },
-          h("div", { class: "cs-card-title" },
-            detail.title + "（" + detail.id + "）",
-            h("div", { class: "cs-row" },
+        detailNode = CS.section(detail.title + "（" + detail.id + "）",
+          {
+            color: "info", id: "jobs-detail",
+            badge: h("div", { class: "cs-row" },
               statusBadge(detail.status),
               h("button", { class: "btn btn-sm", type: "button", onclick: () => { selectedId = ""; detail = null; render(); } }, "關閉"),
             ),
-          ),
+          },
           detail.error ? h("div", { class: "cs-banner", style: "background:rgba(160,42,42,0.1);border-color:rgba(160,42,42,0.3)" }, "錯誤：" + (typeof detail.error === "string" ? detail.error : JSON.stringify(detail.error))) : null,
           h("div", { class: "cs-sub" }, "結束時間：" + fmtTime(detail.ended_at) + (detail.note ? " ｜ " + detail.note : "")),
           logs.length
@@ -109,9 +109,11 @@
               ),
             ),
           )
-        : h("div", { class: "cs-card" }, h("p", { class: "cs-sub" }, "尚無歷史任務紀錄。"));
+        : h("p", { class: "cs-sub" }, "尚無歷史任務紀錄。");
 
-      ctx.view(h("div", { class: "cs-page" }, head, detailNode, table));
+      const historySec = CS.section("歷史任務", { color: "ok", id: "jobs-history", badge: CS.badge(list.length + " 筆") }, table);
+
+      ctx.view(h("div", { class: "cs-page" }, head, detailNode, historySec));
     }
 
     await render();

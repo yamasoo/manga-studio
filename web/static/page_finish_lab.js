@@ -344,9 +344,10 @@
       }
     });
     FE.api("/api/projects", { signal: ctx.signal }).then((res) => {
-      (res.projects || []).forEach((p) => projSel.append(h("option", { value: p.id }, p.title || p.id)));
+      const usable = res.projects || [];
+      usable.forEach((p) => projSel.append(h("option", { value: p.id }, p.title || p.id)));
       const cur = CS.currentPid || "";
-      if (cur) projSel.value = cur;
+      if (cur && usable.some((p) => p.id === cur)) projSel.value = cur;
     }).catch(() => {});
 
     // ---- 右欄：遮罩工具 -------------------------------------------------------------
@@ -614,6 +615,7 @@
       section("finish", "組版後處理", formHolder, true),
       section("mask", "遮罩（手動修正）", maskTools, false),
       section("apply", "套用到作品", h("div", { class: "stack" },
+        h("p", { class: "muted fl-tight" }, "小說轉漫：用在組版階段。漫畫翻譯／嵌字：可選擇啟用，譯嵌輸出時先套在底圖，文字保持清晰。預設關閉（off）。"),
         projSel, h("div", { class: "row fl-tight" }, loadBtn, saveBtn)), false));
 
     ctx.view(h("div", { class: "fl-page" }, top, h("div", { class: "fl-grid" }, left, middle, right)));

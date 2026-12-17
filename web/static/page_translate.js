@@ -17,6 +17,7 @@
       if (ctx.active && !ctx.active()) return;
       const p = pRes.project;
       CS.setProject(p.id, p.title, p.kind);
+      if (window.T2C && typeof window.T2C.setProject === "function" && p.path) window.T2C.setProject(p.path);
       ctx.crumbs([
         { label: "作品櫃", href: "#/" },
         { label: p.title, href: "#/project/" + encodeURIComponent(pid) },
@@ -27,7 +28,13 @@
       try {
         tRes = await FE.api("/api/translate/" + encodeURIComponent(pid) + "/overview");
       } catch (_) {}
+      let finRes = null;
+      try {
+        finRes = await FE.api("/api/project", { query: { project: pid }, signal: ctx.signal });
+      } catch (_) {}
       if (ctx.active && !ctx.active()) return;
+      const finCfg = (finRes && finRes.config && finRes.config.finish) || { mode: "off" };
+      const finLabel = finCfg.mode === "screentone" ? "網點" : finCfg.mode === "palette" ? "限定色表" : "關";
 
       const pages = tRes.pages || [];
       const ocrDone = pages.filter((x) => x.has_ocr).length;
@@ -187,6 +194,52 @@
         });
       }
 
+      async function openFinishModal() {
+        let cfg = null;
+        try {
+          cfg = await FE.api("/api/project", { query: { project: pid }, signal: ctx.signal });
+        } catch (err) {
+          if (err.name === "AbortError") return;
+          CS.toast("讀不到組版後處理設定：" + (err.message || err), "warn");
+          return;
+        }
+        const form = T2C.finishForm(ctx, (cfg && cfg.config && cfg.config.finish) || { mode: "off" }, {});
+        FE.modal({
+          title: "組版後處理（網點／限定色碼表）",
+          body: h("div", { class: "stack" },
+            h("p", { class: "cs-sub" }, "這部作品的組版後處理設定（與小說轉漫共用，寫在 project.yaml）。翻譯嵌字輸出時先套在底圖，再畫字。"),
+            form.el,
+            h("p", { class: "cs-sub" }, "存檔後既有成品頁不會自動更新；要重新嵌字才會套用（勾「已有成品圖也重新嵌字」再跑，或到單頁按「一鍵本頁」）。"),
+          ),
+          foot: (close) => [
+            h("a", { class: "btn btn-sm", href: "#/finish-lab" }, "到單圖測試調整"),
+            h("button", { class: "btn", type: "button", onclick: () => close() }, "取消"),
+            h("button", {
+              class: "btn btn-primary",
+              type: "button",
+              onclick: async (event) => {
+                const btn = event.currentTarget;
+                btn.disabled = true;
+                try {
+                  const saved = await FE.api("/api/project/finish", { method: "POST", body: { project: pid, finish: form.value() } });
+                  close();
+                  CS.toast(saved && saved.finish && saved.finish.mode === "off" ? "已關閉組版後處理" : "已儲存組版後處理設定", "ok");
+                  if (await FE.confirm("要現在把全部頁面重新嵌字，套用新的組版後處理嗎？", { ok: "全部重嵌" })) {
+                    const res = await FE.api("/api/translate/" + encodeURIComponent(pid) + "/run-all", { method: "POST", body: { force: true } });
+                    CS.toast("已開始重新嵌字（全部頁面）");
+                    CS.trackJob(res.job, () => render());
+                  }
+                  render();
+                } catch (err) {
+                  FE.fail(err);
+                  btn.disabled = false;
+                }
+              },
+            }, "儲存"),
+          ],
+        });
+      }
+
       const listBtn = h("button", {
         class: "btn btn-sm" + (viewMode === "list" ? " btn-primary" : ""),
         type: "button",
@@ -201,18 +254,44 @@
       const head = h("div", { class: "cs-head" },
         h("div", {},
           h("h1", {}, "漫畫翻譯與嵌字 — " + p.title),
-          h("p", { class: "cs-sub" }, "共 " + pages.length + " 頁 ｜ ① 已辨識 " + ocrDone + " 頁 ｜ ② 已擦字 " + cleanDone + " 頁 ｜ ③ 已存成品 " + renDone + " 頁"),
+          h("p", { class: "cs-sub" }, "共 " + pages.length + " 頁 ｜ ① 已辨識 " + ocrDone + " 頁 ｜ ② 已擦字 " + cleanDone + " 頁 ｜ ③ 已存成品 " + renDone + " 頁 ｜ 組版後處理：" + finLabel),
         ),
+      );
+
+      const viewSection = CS.section("外觀", { id: "tr-view" },
         h("div", { class: "cs-row" },
-          listBtn, cardBtn,
+          h("span", { class: "cs-sub" }, "檢視方式："), listBtn, cardBtn));
+
+      const startIn = h("input", { type: "number", min: 1, max: Math.max(1, pages.length), value: 1, style: "width:76px" });
+      const endIn = h("input", { type: "number", min: 1, max: Math.max(1, pages.length), value: Math.max(1, pages.length), style: "width:76px" });
+      const forceChk = h("input", { type: "checkbox" });
+      const batchRow = pages.length
+        ? h("div", { class: "cs-row" },
+            h("span", {}, "⚡ 自動完成第"), startIn, h("span", {}, "～"), endIn, h("span", {}, "頁"),
+            h("label", { class: "cs-row", style: "cursor:pointer;margin-left:8px" }, forceChk, h("span", { class: "cs-sub" }, "已有成品圖也重新嵌字")),
+            h("button", {
+              class: "btn btn-sm btn-primary",
+              type: "button",
+              onclick: async () => {
+                const res = await FE.api("/api/translate/" + encodeURIComponent(pid) + "/run-all", {
+                  method: "POST",
+                  body: { start_page: Number(startIn.value || 1), end_page: Number(endIn.value || pages.length), force: !!forceChk.checked },
+                });
+                CS.toast("已啟動區間翻譯與嵌字");
+                CS.trackJob(res.job, () => render());
+              },
+            }, "開始"),
+          )
+        : h("p", { class: "cs-sub" }, "尚未匯入原圖，沒有可批次處理的頁面。");
+
+      const toolsSection = CS.section("事前處理", { color: "info", id: "tr-tools" },
+        h("p", { class: "cs-sub" }, "翻譯與校對的工具；區間批次會把還沒辨識的頁跑完，再重新嵌字。"),
+        h("div", { class: "cs-row" },
           h("button", { class: "btn btn-sm", type: "button", onclick: openGlossaryModal }, "術語表／尋找取代"),
           h("button", { class: "btn btn-sm", type: "button", onclick: openCastModal }, "角色圖鑑"),
+          h("button", { class: "btn btn-sm", type: "button", title: "組版後處理（網點／限定色碼表）：輸出時先套在底圖再畫字", onclick: openFinishModal }, "組版後處理"),
           h("button", { class: "btn btn-sm", type: "button", onclick: () => convertAll("tw", "全書轉台灣繁體") }, "全書轉繁中"),
           h("button", { class: "btn btn-sm", type: "button", onclick: () => convertAll("sc", "全書轉簡體") }, "全書轉簡中"),
-          h("button", { class: "btn btn-sm", type: "button", onclick: () => window.open("/api/translate/" + encodeURIComponent(pid) + "/export/script", "_blank") }, "匯出劇本"),
-          h("button", { class: "btn btn-sm", type: "button", onclick: () => window.open("/api/translate/" + encodeURIComponent(pid) + "/export/cbz", "_blank") }, "CBZ"),
-          h("button", { class: "btn btn-sm", type: "button", onclick: () => window.open("/api/translate/" + encodeURIComponent(pid) + "/export/pdf", "_blank") }, "PDF"),
-          h("button", { class: "btn btn-sm", type: "button", onclick: () => window.open("/api/translate/" + encodeURIComponent(pid) + "/export/psd-zip", "_blank") }, "分層 PSD.zip"),
           h("button", {
             class: "btn btn-sm btn-primary",
             type: "button",
@@ -223,31 +302,35 @@
             },
           }, "⚡ 全書一鍵完成"),
         ),
-      );
+        batchRow);
 
-      const startIn = h("input", { type: "number", min: 1, max: Math.max(1, pages.length), value: 1, style: "width:76px" });
-      const endIn = h("input", { type: "number", min: 1, max: Math.max(1, pages.length), value: Math.max(1, pages.length), style: "width:76px" });
-      const forceChk = h("input", { type: "checkbox" });
-      const rangeBar = pages.length
-        ? h("div", { class: "cs-card", style: "margin-bottom:14px;padding:12px 16px" },
-            h("div", { class: "cs-row" },
-              h("span", {}, "⚡ 自動完成第"), startIn, h("span", {}, "～"), endIn, h("span", {}, "頁"),
-              h("label", { class: "cs-row", style: "cursor:pointer;margin-left:8px" }, forceChk, h("span", { class: "cs-sub" }, "已有成品圖也重新嵌字")),
-              h("button", {
-                class: "btn btn-sm btn-primary",
-                type: "button",
-                onclick: async () => {
-                  const res = await FE.api("/api/translate/" + encodeURIComponent(pid) + "/run-all", {
-                    method: "POST",
-                    body: { start_page: Number(startIn.value || 1), end_page: Number(endIn.value || pages.length), force: !!forceChk.checked },
-                  });
-                  CS.toast("已啟動區間翻譯與嵌字");
-                  CS.trackJob(res.job, () => render());
-                },
-              }, "開始"),
-            ),
-          )
-        : null;
+      const encPid = encodeURIComponent(pid);
+      const exportLink = (path, label, title) => h("a", {
+        class: "btn btn-sm", href: "/api/translate/" + encPid + "/" + path, target: "_blank", rel: "noopener", title: title || "",
+      }, label);
+      const jpgQuality = h("select", { "aria-label": "JPG 品質", title: "JPG 壓縮品質：越低檔案越小" },
+        h("option", { value: "75" }, "較小（75）"),
+        h("option", { value: "85", selected: true }, "標準（85）"),
+        h("option", { value: "92" }, "高（92）"),
+        h("option", { value: "95" }, "最高（95）"));
+      const jpgLink = exportLink("export/images?format=jpg&quality=85", "JPG 壓縮包", "全書成品頁轉成壓縮 JPG 並打包成 ZIP，適合分享");
+      jpgQuality.addEventListener("change", () => { jpgLink.href = "/api/translate/" + encPid + "/export/images?format=jpg&quality=" + encodeURIComponent(jpgQuality.value); });
+      const exportSection = CS.section("事後匯出", { color: "accent", id: "tr-export" },
+        h("p", { class: "cs-sub" }, "把已完成嵌字的成品頁（全書）打包。JPG 壓縮包適合分享；PNG 無損；分層 PSD 適合再修改。"),
+        h("div", { class: "cs-row" },
+          exportLink("export/pdf", "整本 PDF"),
+          exportLink("export/cbz", "整本 CBZ"),
+          h("label", { class: "cs-row", style: "flex-wrap:nowrap;flex:0 0 auto" }, h("span", { class: "cs-sub", style: "white-space:nowrap" }, "JPG 品質"), jpgQuality),
+          jpgLink,
+          exportLink("export/images?format=png", "PNG 壓縮包", "全書成品頁原尺寸 PNG 打包成 ZIP（無損）"),
+          exportLink("export/psd-zip", "分層 PSD（ZIP）", "每頁一份分層 PSD（文字可再編輯）"),
+        ),
+        h("div", { class: "cs-row" },
+          exportLink("export/script", "匯出劇本（Markdown）"),
+          exportLink("export/script?bilingual=1", "匯出劇本（日中對照）"),
+          exportLink("export/novel", "匯出譯文（小說 TXT）"),
+          h("a", { class: "btn btn-sm", href: FE.hash("chapter", 1, { tab: "pages" }), title: "到「頁面與輸出」看定稿成品（沒有分鏡時直接顯示這裡的成品頁）" }, "成品頁與輸出"),
+        ));
 
       function runSinglePage(pageNo) {
         return async () => {
@@ -327,7 +410,7 @@
         );
       }
 
-      ctx.view(h("div", { class: "cs-page" }, head, rangeBar, body));
+      ctx.view(h("div", { class: "cs-page" }, head, viewSection, toolsSection, exportSection, body));
     }
 
     await render();
@@ -359,6 +442,7 @@
     if (!curMeta.has_rendered && imgLayer === "rendered") imgLayer = curMeta.has_clean ? "clean" : "source";
 
     CS.setProject(p.id, p.title, p.kind);
+    if (window.T2C && typeof window.T2C.setProject === "function" && p.path) window.T2C.setProject(p.path);
     ctx.crumbs([
       { label: "作品櫃", href: "#/" },
       { label: p.title, href: "#/project/" + encodeURIComponent(pid) },
@@ -698,14 +782,15 @@
           })
         : [h("p", { class: "cs-sub" }, "本頁尚無對話框。")];
 
-      const rightPane = h("div", { class: "cs-card" },
-        h("div", { class: "cs-card-title" }, "文字校對與微調（" + items.length + " 框）",
-          h("div", { class: "cs-row" },
+      const rightPane = CS.section("文字校對與微調（" + items.length + " 框）",
+        {
+          color: "ok", id: "tr-edit",
+          badge: h("div", { class: "cs-row" },
             addMaskBtn,
             h("button", { class: "btn btn-sm", type: "button", onclick: doPreview }, "預覽嵌字"),
             h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: doSave }, "儲存並重嵌"),
           ),
-        ),
+        },
         ...itemCards,
       );
 
