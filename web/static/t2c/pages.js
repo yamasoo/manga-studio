@@ -21,6 +21,35 @@
       gate = { ready: Boolean(data.export.ready), blockers: [], warnings: [{ stage: "qa", message: `無法取得 QA 閘門狀態：${error.message}` }] };
     }
     const finalMode = data.mode === "final";
+    let silent = { ready: false, reason: "", pages: {} };
+    if (!finalMode) {
+      try {
+        silent = await T2C.get("/api/silent-read", { chapter: n }, ctx);
+      } catch (error) {
+        if (error.name === "AbortError") throw error;
+        silent.reason = error.message;                   // 讀不到結果不影響頁面分頁
+      }
+    }
+    const SILENT_VERDICT = { clear: ["無字看得懂", "ok"], partial: ["無字部分看懂", "warn"], lost: ["無字看不懂", "err"] };
+    /** 無字讀懂度的結果：模型寫的內容原樣顯示，不翻譯。 */
+    const silentBlock = (p) => {
+      const r = silent.pages[String(p.page)];
+      if (!r) return null;
+      const own = (text) => h("div", { "data-i18n-skip": "" }, text);
+      const [label, tone] = SILENT_VERDICT[r.verdict] || SILENT_VERDICT.partial;
+      return h("details", { class: "t2c-small" },
+        h("summary", {}, T2C.chip(label, tone), r.stale ? T2C.chip("檢查後改過", "warn") : null),
+        r.summary ? own(r.summary) : null,
+        h("div", { class: "muted" }, "讀者只看畫面時讀到："), own(r.seen.story),
+        r.items.length ? h("ul", {}, r.items.map((x) => h("li", {},
+          x.slot ? h("b", {}, `第 ${x.slot} 格 `) : null, h("span", { "data-i18n-skip": "" }, x.issue),
+          x.fix ? h("div", { class: "muted", "data-i18n-skip": "" }, "→ " + x.fix) : null))) : null);
+    };
+    const silentButton = (label, body) => h("button", {
+      class: "btn btn-sm", type: "button", disabled: !silent.ready,
+      title: silent.ready ? "把沒有台詞的整頁給看圖模型看，再和分鏡比對。每頁呼叫模型兩次，不會改分鏡。" : silent.reason,
+      onclick: () => T2C.run("/api/task/silent-read", Object.assign({ chapter: n }, body)),
+    }, label);
     const projectId = CS.currentPid || String(T2C.project() || "").split(/[\\/]/).filter(Boolean).pop() || "";
     const live = !finalMode && FE.store.get("pages.live", true) !== false;
     const toggle = h("input", { type: "checkbox", checked: live, onchange: () => { FE.store.set("pages.live", toggle.checked); FE.route(); } });
@@ -107,6 +136,7 @@
           finalMode ? T2C.chip("定稿成品", p.png ? "ok" : "") : T2C.chip(`模板 ${p.template}・${p.panels} 格`),
           finalMode ? null : (p.png ? T2C.chip("已輸出", "ok") : T2C.chip("未輸出"))),
         finalMode ? null : exploreChips(p),
+        finalMode ? null : silentBlock(p),
         src ? h("a", { href: finalMode ? src : (live ? src : T2C.img(p.png)), target: "_blank", rel: "noopener", title: "開大圖" },
           h("img", { class: "pg-img", src, alt: `第 ${p.page} 頁`, loading: "lazy", style: { "aspect-ratio": `${data.size[0]} / ${data.size[1]}` } }))
           : h("div", { class: "empty" }, "還沒有輸出"),
@@ -117,6 +147,7 @@
           finalMode
             ? (p.png ? h("a", { class: "btn btn-sm", href: "/api/translate/" + encPid + "/pages/" + p.page + "/rendered", download: "p" + String(p.page).padStart(3, "0") + ".png" }, "下載 PNG") : null)
             : h("button", { class: "btn btn-sm", type: "button", onclick: () => T2C.run("/api/task/pages", { chapter: n, page: p.page }) }, "只輸出這一頁"),
+          finalMode ? null : silentButton("無字檢查", { page: p.page }),
           finalMode ? null : (p.png ? pagePdf(p) : null),
           finalMode
             ? (p.png ? h("a", { class: "btn btn-sm", href: "/api/translate/" + encPid + "/pages/" + p.page + "/psd", target: "_blank", rel: "noopener" }, "這頁 PSD") : null)
@@ -206,6 +237,7 @@
           finalMode ? null : h("span", { class: "muted" }, "　預覽是用目前的選圖與嵌字即時組的；按「輸出頁面」才會寫成 PNG。")),
         h("label", { class: "check" }, spreadBox, "雙頁攤開（右翻見開き）"),
         finalMode ? null : h("label", { class: "check" }, toggle, "即時預覽（關掉就看已輸出的 PNG）"),
+        finalMode ? null : silentButton("整章無字檢查", {}),
         finalMode ? null : h("button", { class: "btn btn-primary", type: "button", onclick: () => T2C.run("/api/task/pages", { chapter: n }) }, "輸出整章頁面")),
       pageCount > 1 ? h("div", { class: "row t2c-tight" },
         h("button", { class: "btn btn-sm", type: "button", disabled: pageNum <= 1, onclick: () => goPage(pageNum - 1) }, "← 上一頁"),

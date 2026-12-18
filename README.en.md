@@ -17,6 +17,7 @@ Unifies **Comic Translation & Lettering (`c2t`)**, **Panel Detection & Layout Ex
    - Supports `.txt` / `.md` / `.docx` chapter splitting and read-only import of manuscripts, structured visual cards, character sheets, and illustrations from **Novel Studio (NS)**.
    - Structured Visual Bible editing with validation highlights, seven-stage adaptation pipeline (Source → Dialogue Split → Plan → Script → Storyboard → ComfyUI Render → Lettering & Composition).
    - 44 built-in storyboard layouts (including 13 commercial manga bleed, full-bleed, diagonal, and inset templates).
+   - Wordless check ("Wordless check" on the Pages tab): shows the page without dialogue to the vision model, asks what it sees, then compares that with the storyboard and lists panels whose action, emotion or order did not come across, with visual fixes. Uses the model assigned to "Vision QA" in Settings, two calls per page; it only reports, never edits the storyboard or blocks export.
 
 ## Quick Start (Windows)
 

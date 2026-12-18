@@ -10,7 +10,7 @@ from fastapi import APIRouter, Body
 
 from fekit import ApiError, JobError, JobStopped
 
-from modules.t2c import adapt, bible, comfy, compose, edit, export, page_draft, gpu, layout, letter, llm, qa, render, reverse, stale, vision, workspace
+from modules.t2c import adapt, bible, comfy, compose, edit, export, page_draft, gpu, layout, letter, llm, qa, render, reverse, silent_read, stale, vision, workspace
 from modules.t2c.compile import CompileError
 from modules.t2c.project import ProjectError
 
@@ -905,3 +905,62 @@ def start_qa_review(body: dict = Body(...)):
     color_only = bool(body.get("color_only"))
     return runner.start(qa_review_task, str(proj.root), n, bool(body.get("picks_only")), bool(body.get("force")), color_only,
                         kind="qa_review", title="第 %d 章%s校對" % (n, "彩色" if color_only else "看圖")).summary()
+
+
+# ---------------------------------------------------------------------------
+# 無字讀懂度：整頁去掉台詞，看圖模型看不看得懂
+# ---------------------------------------------------------------------------
+@router.get("/api/silent-read")
+def silent_read_status(project: str, chapter: int):
+    """頁面分頁用：看圖模型能不能用、每頁的檢查結果（stale＝檢查後分鏡或圖改過）。"""
+    from .common import project as open_one
+    proj = open_one(project)
+    try:
+        prov, why = vision.provider(config())
+    except ApiError:
+        prov, why = None, "讀不到設定"
+    try:
+        pages = silent_read.status(proj, chapter)
+    except CORE_ERRORS as error:
+        raise ApiError(400, str(error), "bad_storyboard")
+    return {"ready": prov is not None, "reason": why, "pages": pages}
+
+
+def silent_read_task(job, root, n, page=None, force=False):
+    proj = open_project(root)
+    cfg = config_or_fail()
+    prov, why = vision.provider(cfg)
+    if prov is None:
+        raise JobError(why)
+    if gpu.is_local(prov) and gpu.comfy_free((cfg.get("comfy") or {}).get("url") or "http://127.0.0.1:8188"):
+        job.say("已請 ComfyUI 卸下模型，讓出 VRAM 給看圖模型（%s）" % (prov.get("name") or prov.get("id")))
+    try:
+        result = silent_read.read_chapter(
+            proj, n, prov, page=page, force=force, cfg=cfg, checkpoint=job.checkpoint, should_stop=lambda: job.stopping,
+            progress=lambda i, total, name: job.set(progress=(i, total), note=name))
+    except llm.Cancelled as error:
+        _stopped_or(job, error)
+    except silent_read.SilentReadError as error:
+        raise JobError(str(error))
+    except CORE_ERRORS as error:
+        _fail(error)
+    for line in result["errors"]:
+        job.say("檢查失敗：%s" % line, "warn")
+    if result["missing"]:
+        job.say("第 %s 頁還有格子沒出圖，先跳過" % "、".join(str(x) for x in result["missing"]), "warn")
+    if not result["done"] and not result["skipped"]:
+        raise JobError("沒有檢查到任何一頁：%s" % (result["errors"][0] if result["errors"] else "還有格子沒出圖"))
+    weak = sorted(k for k, v in result["verdicts"].items() if v != "clear")
+    text = "無字讀懂度：檢查 %d 頁、略過 %d 頁（沒變過）" % (result["done"], result["skipped"])
+    text += "；第 %s 頁光看畫面不夠清楚" % "、".join(str(x) for x in weak) if weak else ""
+    if result["errors"]:
+        text += "；%d 頁失敗" % len(result["errors"])
+    return _result(text, proj, n, ["pages"])
+
+
+@router.post("/api/task/silent-read")
+def start_silent_read(body: dict = Body(...)):
+    proj, n = body_project(body), chapter(body.get("chapter"))
+    page = int(body["page"]) if body.get("page") else None
+    return runner.start(silent_read_task, str(proj.root), n, page, bool(body.get("force")), kind="silent_read",
+                        title="第 %d 章無字讀懂度%s" % (n, "（第 %d 頁）" % page if page else "")).summary()

@@ -1988,5 +1988,14 @@
   "用既有 OCR 原文重新翻譯（套用目前的術語表），並重新嵌字": "Re-translate from the existing OCR text (with the current glossary) and re-letter",
   "要用目前的術語表（{0} 條）重新翻譯全部 {1} 頁嗎？會保留辨識結果與座標，只重新翻譯並重新嵌字（需要呼叫翻譯模型，較花時間）。": "Re-translate all {1} pages with the current glossary ({0} entries)? The OCR results and coordinates are kept — only the translation and lettering are redone (calls the translation model; takes a while).",
   "重新翻譯": "Re-translate",
-  "還沒有術語表：先到「術語表／尋找取代」建立詞條": "No glossary yet: add entries via \"Glossary / find & replace\" first"
+  "還沒有術語表：先到「術語表／尋找取代」建立詞條": "No glossary yet: add entries via \"Glossary / find & replace\" first",
+  "無字看得懂": "Readable without words",
+  "無字部分看懂": "Partly readable without words",
+  "無字看不懂": "Not readable without words",
+  "檢查後改過": "Changed since the check",
+  "讀者只看畫面時讀到：": "What a reader gets from the pictures alone:",
+  "第 {0} 格": "Panel {0}",
+  "無字檢查": "Wordless check",
+  "整章無字檢查": "Wordless check (whole chapter)",
+  "把沒有台詞的整頁給看圖模型看，再和分鏡比對。每頁呼叫模型兩次，不會改分鏡。": "Shows the page without dialogue to the vision model, then compares its reading with the storyboard. Two model calls per page; the storyboard is not changed."
 }
