@@ -31,6 +31,13 @@
         "adapter": "deepseek",
         "default": "off",
         "bible": "low"
+      },
+      "stage_temperature": {
+        "annotate": 0.2,
+        "adapt": 0.3,
+        "script": 0.5,
+        "storyboard": 0.3,
+        "qa": 0.2
       }
     },
     {

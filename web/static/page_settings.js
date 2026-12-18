@@ -194,7 +194,7 @@
         return h(
           "details",
           Object.assign({ style: "margin-top:8px" }, (p.reasoning && p.reasoning.adapter && p.reasoning.adapter !== "none") ? { open: true } : {}),
-          h("summary", { style: "cursor:pointer;font-size:0.9rem" }, "思考強度（進階）"),
+          h("summary", { style: "cursor:pointer;font-size:0.9rem" }, "思考強度與各階段溫度（進階）"),
           h(
             "div",
             { class: "cs-g2", style: "margin-top:8px" },
@@ -205,6 +205,19 @@
             )),
             CS.field("預設強度", lvlSel("default")),
             ...REASON_STAGES.map(([k, l]) => CS.field(l, lvlSel(k, "（跟隨預設）"))),
+          ),
+          h("div", { style: "margin-top:10px;font-size:0.9rem" }, "各階段溫度（空白＝用上面的「溫度」；純 JSON 輸出建議 0.1–0.3）"),
+          h(
+            "div",
+            { class: "cs-g2", style: "margin-top:6px" },
+            ...REASON_STAGES.map(([k, l]) => CS.field(l + " 溫度", h("input", {
+              type: "number", step: 0.1, min: 0, max: 2, placeholder: "跟隨預設",
+              value: (p.stage_temperature || {})[k] ?? "",
+              oninput: (e) => {
+                p.stage_temperature = p.stage_temperature || {};
+                if (e.target.value === "") delete p.stage_temperature[k]; else p.stage_temperature[k] = Number(e.target.value);
+              },
+            }))),
           ),
         );
       }
