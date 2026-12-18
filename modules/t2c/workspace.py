@@ -999,14 +999,17 @@ def compile_one(project, n, panel_id, doc=None):
 # ---------------------------------------------------------------------------
 # 出圖與選圖
 # ---------------------------------------------------------------------------
+EDIT_SUFFIX = re.compile(r"^edit\d+$")
 SUFFIX_RE = re.compile(r"_s(\d+)(?:_([A-Za-z0-9-]+))?(?:__([A-Za-z0-9-]+))?\.png$")
 
 
 def candidate_info(name):
     """候選圖的檔名 → {file, seed, preset, profile}（見 comfy.render_name）。"""
     m = SUFFIX_RE.search(name)
+    profile = (m.group(3) or "") if m else ""
+    edited = bool(EDIT_SUFFIX.match(profile))          # 局部修圖的結果 <原檔名>__editNN.png（modules/t2c/edit.py），不是 profile 後綴
     return {"file": name, "seed": int(m.group(1)) if m else None,
-            "preset": (m.group(2) or "") if m else "", "profile": (m.group(3) or "") if m else ""}
+            "preset": (m.group(2) or "") if m else "", "profile": "" if edited else profile, "edit": edited}
 
 
 def panels_status(project, n):

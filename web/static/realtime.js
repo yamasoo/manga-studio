@@ -27,6 +27,10 @@
 
   function refreshNow() {
     clearTimeout(retryTimer);
+    if (document.querySelector(".modal-backdrop")) {   // 視窗開著（局部修圖、預覽…）不重新整理，關掉後再補
+      retryTimer = setTimeout(refreshNow, RETRY_MS);
+      return;
+    }
     if (FE.dirty && FE.dirty.is()) {            // 使用者有未存編輯：不覆蓋，等存檔後再沖
       if (!warned) { warned = true; FE.toast("專案檔案在外部有更新；存檔或放棄修改後會自動重新整理", "warn"); }
       retryTimer = setTimeout(refreshNow, RETRY_MS);
@@ -74,6 +78,21 @@
       onState(data, false);
     } catch (e) { /* 下次再試 */ }
   }
+
+  // 網頁自己啟動的任務：結束時各頁面自己會更新，不要再被「外部改動」重複整理一次（會把剛開的視窗關掉）
+  async function acknowledge() {
+    const p = project();
+    if (!p) return;
+    try {
+      const data = await FE.api("/api/system/revision", { query: { project: p } });
+      lastRev = data.revision;
+      state = { jobs: data.jobs || [], external: data.external || [] };
+      clearTimeout(settleTimer);
+      pending = false;
+      paint();
+    } catch (e) { /* 下次輪詢會對齊 */ }
+  }
+  if (FE.jobs && FE.jobs.onend) FE.jobs.onend(() => acknowledge());
 
   window.addEventListener("t2c-project", connect);
   setInterval(connect, 3000);          // 專案是存在 FE.store，切換時補一次連線

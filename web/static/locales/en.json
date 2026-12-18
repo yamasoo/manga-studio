@@ -1963,5 +1963,7 @@
   "中文備註（只給人看，不進提示詞）": "Note (human-only, not sent to the model)",
   "整頁試稿（實驗）": "Whole-page draft (experimental)",
   "實驗性：只花一次出圖，預覽這一頁的格數節奏與構圖（不進候選、不影響選圖）；成品仍以逐格出圖為準": "Experimental: one render to preview this page's panel rhythm and composition (not a candidate, does not affect picks). Final output still uses per-panel renders.",
-  "整頁試稿（實驗：只看格數節奏與構圖，成品以逐格出圖為準）": "Whole-page draft (experimental: rhythm and composition only; final output uses per-panel renders)"
+  "整頁試稿（實驗：只看格數節奏與構圖，成品以逐格出圖為準）": "Whole-page draft (experimental: rhythm and composition only; final output uses per-panel renders)",
+  "修圖版": "Edited",
+  "局部修圖的結果（來源與標記記在 build/edit/）": "Result of a local edit (source and marks are recorded in build/edit/)"
 }

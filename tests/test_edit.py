@@ -93,3 +93,11 @@ def test_missing_config_and_placeholders(tmp_path):
         edit.run(cfg2, tmp_path / "b", renders2, "p001_k1_s5.png", "x", MARKS, transport=t2)
     with pytest.raises(edit.EditError):
         edit.run(cfg, tmp_path, renders, "../x.png", "x", MARKS, transport=transport)
+
+
+def test_edit_candidates_are_not_mistaken_for_profile_suffix():
+    from modules.t2c import workspace
+    info = workspace.candidate_info("p001_k1_s5__edit02.png")
+    assert info["edit"] is True and info["profile"] == "" and info["seed"] == 5
+    other = workspace.candidate_info("p001_k1_s5_final__anima.png")
+    assert other["edit"] is False and other["profile"] == "anima" and other["preset"] == "final"

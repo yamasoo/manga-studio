@@ -245,18 +245,19 @@
           h("button", { class: "btn btn-sm", type: "button", title: `這一頁每一格畫到 ${target()} 張（固定的前 ${target()} 個 seed，已經有的不重畫）`,
             onclick: () => render({ page: activePage }) }, `第 ${activePage} 頁畫到 ${target()} 張`),
           moreBtn, h("label", { class: "row t2c-inline" }, moreInput, "張"),
-          h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "實驗性：只花一次出圖，預覽這一頁的格數節奏與構圖（不進候選、不影響選圖）；成品仍以逐格出圖為準",
-            onclick: () => T2C.run("/api/task/page_draft", { chapter: n, page: activePage }) }, "整頁試稿（實驗）"),
         ] : []));
 
+      const draftBtn = (pg) => h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "實驗性：只花一次出圖，預覽這一頁的格數節奏與構圖（不進候選、不影響選圖）；成品仍以逐格出圖為準",
+        onclick: () => T2C.run("/api/task/page_draft", { chapter: n, page: pg }) }, "整頁試稿（實驗）");
       const shownPages = single ? [activePage] : pages;
       const sections = shownPages.map((pg) => {
         const rows = data.panels.filter((p) => p.page === pg && matches(p));
         if (!rows.length) return null;
         return h("section", { class: "stack t2c-tight" },
-          single ? null : h("div", { class: "row" }, h("h2", { class: "t2c-h2 grow" }, `第 ${pg} 頁`),
-            h("button", { class: "btn btn-sm", type: "button", title: `這一頁每一格畫到 ${target()} 張（已經有的不重畫）`,
-              onclick: () => render({ page: pg }) }, `畫到 ${target()} 張`)),
+          single ? h("div", { class: "row" }, h("span", { class: "grow" }), draftBtn(pg))
+            : h("div", { class: "row" }, h("h2", { class: "t2c-h2 grow" }, `第 ${pg} 頁`), draftBtn(pg),
+              h("button", { class: "btn btn-sm", type: "button", title: `這一頁每一格畫到 ${target()} 張（已經有的不重畫）`,
+                onclick: () => render({ page: pg }) }, `畫到 ${target()} 張`)),
           h("div", { class: "pn-grid" }, rows.map((p) => panelCard(p))));
       }).filter(Boolean);
       listHost.replaceChildren(...(sections.length ? sections
@@ -391,11 +392,12 @@
         h("figcaption", { class: "row t2c-tight" },
           h("span", { class: "grow t2c-small" }, `s${c.seed}`, c.preset ? h("span", { class: "chip" }, c.preset) : null,
             c.profile ? h("span", { class: "chip chip-info", title: `出圖 profile：${c.profile}` }, c.profile) : null,
+            c.edit ? h("span", { class: "chip chip-info", title: "局部修圖的結果（來源與標記記在 build/edit/）" }, "修圖版") : null,
             c.file === chosen ? T2C.chip("已選", "ok") : null),
           h("a", { class: "btn btn-sm btn-ghost", href: T2C.img(`${data.renders}/${c.file}`), target: "_blank", rel: "noopener", title: "看原圖" }, "原圖"),
           h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "在圖上畫標記，請編輯模型只改標記處（存成新候選）",
             onclick: () => T2C.editImage({ chapter: n, file: c.file, url: T2C.img(`${data.renders}/${c.file}`) }) }, "修圖"),
-          h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "用同一個 seed 重畫（覆蓋這張）",
+          c.edit ? null : h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "用同一個 seed 重畫（覆蓋這張）",
             onclick: async () => { if (await FE.confirm(`用 seed ${c.seed} 重畫並覆蓋 ${c.file}？`, { ok: "重畫" })) render({ panel: p.id, seed: c.seed, preset: c.preset || null, profile: c.profile || null }); } }, "重畫"),
           h("button", { class: "btn btn-sm btn-ghost", type: "button", disabled: c.file === chosen,
             title: c.file === chosen ? "已選中的那張不能刪；先改選別張" : "刪掉這張候選圖",
