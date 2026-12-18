@@ -30,7 +30,7 @@
 - 台詞不交給 MOSS 畫（`NO_LETTERING`），由 `modules/t2c/letter.py` 嵌字；狀聲詞才可選 `sfx_mode: moss`。
 - 逐格出圖＋後期組版是主線；不要改成整頁一次出圖。
 - GPL 專案（manga-image-translator、PanelCleaner）只能當參考，不能複製程式碼進這個 MIT repo。
-- 改 UI 字串要同步 `web/static/locales/en.json`、`ja.json`（`python tools/check_i18n.py --strict` 要過）。
+- 改 UI 字串要同步 `web/static/locales/en.json`、`ja.json`：加完先跑 `python tools/check_i18n.py --sort`（依鍵排序，避免分支同時加翻譯時衝突），再跑 `--strict` 要過。
 
 ## 要改程式時查哪裡
 | 想做的事 | 看這裡 |

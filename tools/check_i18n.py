@@ -5,7 +5,10 @@
     python tools/check_i18n.py           # 印出各語系覆蓋率與主要缺口檔案
     python tools/check_i18n.py --missing # 列出所有未覆蓋的字串
     python tools/check_i18n.py --parity  # 只檢查 en.json / ja.json 鍵集合與格式
-    python tools/check_i18n.py --strict  # 若有任何缺翻、萬用鍵或格式錯誤即回傳非 0
+    python tools/check_i18n.py --strict  # 若有任何缺翻、萬用鍵、格式錯誤或沒排序即回傳非 0
+    python tools/check_i18n.py --sort    # 把 en.json / ja.json 依鍵排序（加完新翻譯後跑一次）
+
+語系檔依鍵排序：新句子會散在各處，兩個分支同時加翻譯時才不會都改到最後一行而衝突。
 """
 from __future__ import annotations
 
@@ -321,6 +324,52 @@ def load_locale(code: str) -> dict[str, str]:
     return {k: v for k, v in data.items() if not k.startswith("_") and isinstance(v, str)}
 
 
+def _key_order(key: str) -> tuple[bool, str]:
+    return (not key.startswith("_"), key)             # _meta 這類說明排最前面
+
+
+def check_file_layout(code: str, text: str) -> list[str]:
+    """檔案本身的問題（json.loads 看不出來的）：衝突標記、重複的鍵、沒排序。"""
+    name = "%s.json" % code
+    if re.search(r"^(<{7}|={7}$|>{7})", text, re.M):
+        return ["%s 還有 git 衝突標記（<<<<<<<／>>>>>>>）：兩邊的翻譯都保留、刪掉標記，再跑 --sort" % name]
+    try:
+        keys = [k for k, _ in json.loads(text, object_pairs_hook=list)]
+    except ValueError as error:
+        return ["%s 不是合法的 JSON：%s" % (name, error)]
+    errors = []
+    dupes = sorted({k for k in keys if keys.count(k) > 1}) if len(set(keys)) != len(keys) else []
+    if dupes:
+        errors.append("%s 有重複的鍵（%d）：%s" % (name, len(dupes), "、".join(k[:30] for k in dupes[:5])))
+    if keys != sorted(keys, key=_key_order):
+        errors.append("%s 沒有依鍵排序：請跑 python tools/check_i18n.py --sort" % name)
+    return errors
+
+
+def sort_locales() -> int:
+    """依鍵排序並存檔，保留原本的換行格式。重複的鍵若翻譯不同，不猜哪個對，請人先處理。"""
+    for code in LANGS:
+        path = LOCALES_DIR / ("%s.json" % code)
+        raw = path.read_bytes().decode("utf-8")
+        blocking = [e for e in check_file_layout(code, raw) if "沒有依鍵排序" not in e and "重複的鍵" not in e]
+        table: dict[str, str] = {}
+        if not blocking:
+            for key, value in json.loads(raw, object_pairs_hook=list):
+                if table.setdefault(key, value) != value:
+                    blocking.append("%s.json 的「%s」有兩種翻譯，請先留下一種" % (code, key[:40]))
+        if blocking:
+            for error in blocking:
+                print("  [ERR]", error)
+            return 1
+        out = json.dumps({k: table[k] for k in sorted(table, key=_key_order)}, ensure_ascii=False, indent=2) + "\n"
+        if "\r\n" in raw:
+            out = out.replace("\n", "\r\n")
+        if out != raw:
+            path.write_bytes(out.encode("utf-8"))
+        print("%s.json：%s（%d 條）" % (code, "已排序" if out != raw else "本來就排好了", len(table)))
+    return 0
+
+
 def is_wildcard_key(key: str) -> bool:
     """只由 {0} 與空白組成的萬用鍵（會把任何字串都誤判為已翻譯）。"""
     return not re.sub(r"\{\d+\}|\s+", "", key)
@@ -380,10 +429,23 @@ def main(argv=None) -> int:
     parser.add_argument("--parity", action="store_true", help="只檢查 en/ja 鍵集合與格式是否正確")
     parser.add_argument("--missing", action="store_true", help="列出所有尚未覆蓋的字串")
     parser.add_argument("--strict", action="store_true", help="有缺翻、萬用鍵或格式錯誤即回傳非 0")
+    parser.add_argument("--sort", action="store_true", help="把 en.json / ja.json 依鍵排序後存檔")
     args = parser.parse_args(argv)
 
+    if args.sort:
+        return sort_locales()
+    layout: list[str] = []
+    for code in LANGS:
+        path = LOCALES_DIR / ("%s.json" % code)
+        if path.is_file():
+            layout += check_file_layout(code, path.read_text(encoding="utf-8"))
+    if any("衝突標記" in e or "合法的 JSON" in e for e in layout):      # 讀不進來，後面的檢查都做不了
+        for e in layout:
+            print("  [ERR]", e)
+        return 1
+
     locales = {code: load_locale(code) for code in LANGS}
-    errors = validate_locales(locales)
+    errors = layout + validate_locales(locales)
     print("Locale parity & format (en=%d, ja=%d): %s" % (len(locales["en"]), len(locales["ja"]), "OK" if not errors else "FAIL"))
     for e in errors[:20]:
         print("  [ERR]", e)

@@ -51,3 +51,34 @@ def test_check_i18n_strict_passes():
     import check_i18n
 
     assert check_i18n.main(["--strict"]) == 0
+
+
+def _locale_dir(monkeypatch, tmp_path, text):
+    import sys
+
+    sys.path.insert(0, str(ROOT / "tools"))
+    import check_i18n
+
+    for code in check_i18n.LANGS:
+        (tmp_path / ("%s.json" % code)).write_bytes(text.encode("utf-8"))
+    monkeypatch.setattr(check_i18n, "LOCALES_DIR", tmp_path)
+    return check_i18n
+
+
+def test_sort_keeps_content_meta_first_and_newlines(monkeypatch, tmp_path):
+    tool = _locale_dir(monkeypatch, tmp_path, '{\r\n  "_meta": "m",\r\n  "頁": "Page",\r\n  "A": "a",\r\n  "A": "a"\r\n}\r\n')
+    assert tool.main(["--parity"]) == 1                       # 沒排序、有重複
+    assert tool.main(["--sort"]) == 0
+    raw = (tmp_path / "en.json").read_bytes()
+    assert list(json.loads(raw)) == ["_meta", "A", "頁"] and raw.count(b"\n") == raw.count(b"\r\n") == 5
+    assert tool.main(["--parity"]) == 0 and tool.main(["--sort"]) == 0 and (tmp_path / "en.json").read_bytes() == raw
+
+
+def test_conflict_markers_and_two_translations_are_not_guessed(monkeypatch, tmp_path, capsys):
+    broken = '{\n<<<<<<< HEAD\n  "A": "a"\n=======\n  "B": "b"\n>>>>>>> x\n}\n'
+    tool = _locale_dir(monkeypatch, tmp_path, broken)
+    assert tool.main(["--strict"]) == 1 and tool.main(["--sort"]) == 1
+    assert "衝突標記" in capsys.readouterr().out and (tmp_path / "en.json").read_text(encoding="utf-8") == broken
+    two = '{\n  "A": "a",\n  "A": "b"\n}\n'
+    tool = _locale_dir(monkeypatch, tmp_path, two)
+    assert tool.main(["--sort"]) == 1 and (tmp_path / "en.json").read_text(encoding="utf-8") == two
