@@ -10,7 +10,7 @@ from fastapi import APIRouter, Body
 
 from fekit import ApiError, JobError, JobStopped
 
-from modules.t2c import adapt, bible, comfy, compose, export, gpu, layout, letter, llm, qa, render, reverse, stale, vision, workspace
+from modules.t2c import adapt, bible, comfy, compose, edit, export, gpu, layout, letter, llm, qa, render, reverse, stale, vision, workspace
 from modules.t2c.compile import CompileError
 from modules.t2c.project import ProjectError
 
@@ -418,6 +418,54 @@ def start_render(body: dict = Body(...)):
                                      else "（每格 %d 張）" % candidates if candidates else "")
     return runner.start(render_task, str(proj.root), n, page, panel, more, seed, body.get("preset") or None, force,
                         str(body.get("profile") or "") or None, stale_only, candidates, kind="render", title=title).summary()
+
+
+def edit_task(job, root, n, image, request, marks, seed=None):
+    """局部修圖：在候選圖上畫標記，請編輯模型只改標記處；結果存成新候選（renders/chNNN/<原檔名>__editNN.png）。"""
+    proj = open_project(root)
+    cfg = config_or_fail()
+    folder = proj.out_dir("renders", compose.chapter_name(n))
+    try:
+        result = edit.run(cfg, proj.root, folder, image, request, marks, seed=seed,
+                          should_stop=lambda: job.stopping, log=job.say)
+    except edit.EditError as error:
+        _stopped_or(job, error)
+    for warning in result["warnings"]:
+        job.say(warning, "dim")
+    if result["note"]:
+        job.say(result["note"], "dim")
+    out = _result("修圖完成：%s（來源 %s）" % (result["name"], result["base"]), proj, n, ["panels"])
+    out["edit"] = result
+    return out
+
+
+@router.post("/api/task/edit")
+def start_edit(body: dict = Body(...)):
+    proj, n = body_project(body), chapter(body.get("chapter"))
+    image = str(body.get("image") or "")
+    seed = int(body["seed"]) if body.get("seed") not in (None, "") else None
+    return runner.start(edit_task, str(proj.root), n, image, body.get("request"), body.get("marks"), seed,
+                        kind="edit", title="第 %d 章局部修圖：%s" % (n, image)).summary()
+
+
+@router.get("/api/edit/info")
+def edit_info(project: str = "", chapter_no: int = 1, image: str = ""):
+    """修圖前的檢查：修圖 workflow 設好了沒、這張圖是不是修圖版（要不要提醒從原始版修）。"""
+    proj = open_project(project) if project else None
+    cfg = config_or_fail()
+    info = {"ready": True, "problem": "", "warnings": []}
+    try:
+        path, _params, _url = edit.edit_settings(cfg)
+        missing, warnings = edit.check_workflow(comfy.load_workflow(path))
+        info["warnings"] = warnings
+        if missing:
+            info.update(ready=False, problem="修圖 workflow 缺少 %s" % "、".join("{{%s}}" % m for m in missing))
+    except (edit.EditError, comfy.ComfyError) as error:
+        info.update(ready=False, problem=str(error))
+    if proj is not None and image:
+        base, was_edit = edit.root_of(proj.root, image)
+        info.update(base=base, is_edit=was_edit)
+    return info
 
 
 RENDER_MAX_CANDIDATES = 12

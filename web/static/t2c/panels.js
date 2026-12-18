@@ -383,6 +383,8 @@
             c.profile ? h("span", { class: "chip chip-info", title: `出圖 profile：${c.profile}` }, c.profile) : null,
             c.file === chosen ? T2C.chip("已選", "ok") : null),
           h("a", { class: "btn btn-sm btn-ghost", href: T2C.img(`${data.renders}/${c.file}`), target: "_blank", rel: "noopener", title: "看原圖" }, "原圖"),
+          h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "在圖上畫標記，請編輯模型只改標記處（存成新候選）",
+            onclick: () => T2C.editImage({ chapter: n, file: c.file, url: T2C.img(`${data.renders}/${c.file}`) }) }, "修圖"),
           h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "用同一個 seed 重畫（覆蓋這張）",
             onclick: async () => { if (await FE.confirm(`用 seed ${c.seed} 重畫並覆蓋 ${c.file}？`, { ok: "重畫" })) render({ panel: p.id, seed: c.seed, preset: c.preset || null, profile: c.profile || null }); } }, "重畫"),
           h("button", { class: "btn btn-sm btn-ghost", type: "button", disabled: c.file === chosen,
