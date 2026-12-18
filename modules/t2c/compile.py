@@ -11,24 +11,11 @@ import hashlib
 import json
 import re
 
-from . import base_styles, cast, layout, look, promptfmt, styles
+from . import base_styles, cast, dialect, layout, look, promptfmt, styles
 
-SHOT = {
-    "extreme_wide": "extreme wide establishing shot",
-    "wide": "wide shot",
-    "full": "full body shot",
-    "medium": "medium shot",
-    "close": "close-up shot",
-    "extreme_close": "extreme close-up shot",
-}
-ANGLE = {
-    "eye": "eye-level view",
-    "high": "high-angle view looking down",
-    "low": "low-angle view looking up",
-    "bird": "bird's-eye view from directly above",
-    "dutch": "tilted dutch angle",
-    "over_shoulder": "over-the-shoulder view",
-}
+_BUILTIN = dialect.builtin()
+SHOT = _BUILTIN["shot"]           # 鏡頭／角度詞表在 data/prompt_dialect.json（可被 config.json／project.yaml 的 prompt_dialect 覆寫）
+ANGLE = _BUILTIN["angle"]
 BUBBLE_KINDS = {"speech", "thought", "shout", "whisper", "radio", "narration"}
 OFFSCREEN_KINDS = {"speech", "shout", "whisper", "radio"}   # 可以 offscreen 的種類（M1 修正）
 SFX_MODES = {"overlay", "moss"}
@@ -56,17 +43,18 @@ def _seed(panel_id, index, base=0):
     return (int(digest[:8], 16) + int(base)) % 2_147_483_647
 
 
-def cast_sentence(count):
+def cast_sentence(count, dia=None):
+    dia = dia or _BUILTIN
     if count == 0:
-        return "There are no people in this panel."
+        return dia["cast_none"]
     who = NUMBERS.get(count, "%d people" % count)
-    return "This panel shows exactly %s, and each person appears only once." % who
+    return dia["cast_some"].replace("{who}", who)
 
 
-NO_FRAME = "The image has no border or frame."
+NO_FRAME = _BUILTIN["no_frame"]
 # 臨時角色（D9）：沒有卡片時的通用外觀。不猜性別、髮型、年齡——猜錯比空泛更貴（S1 實測）。
-EXTRA_LOOK = "An unnamed minor character with a plain generic appearance"
-NO_LETTERING = "The artwork has no speech bubbles, captions or lettering."
+EXTRA_LOOK = _BUILTIN["extra_look"]
+NO_LETTERING = _BUILTIN["no_lettering"]
 
 
 def side_of_frame(box):
@@ -213,13 +201,7 @@ def final_negative(job, profile=None):
 
 BREAK_FRAME_DIRS = ("top", "bottom", "left", "right", "all")
 BREAK_FRAME_MARGIN = 0.18
-BREAK_FRAME_HINT = {
-    "top": "Pop-out composition with extra headroom at the top: keep the subject's head, hands, and weapons completely inside the canvas with a clean margin along the top edge for panel break-out, never cropped at the top border.",
-    "bottom": "Pop-out composition with extra space at the bottom: keep the subject's lower body, hands, or action completely inside the canvas with a clean margin along the bottom edge for panel break-out.",
-    "left": "Pop-out composition with extra space on the left: keep the subject's reaching limbs or weapon completely inside the canvas with a clean margin along the left edge for panel break-out.",
-    "right": "Pop-out composition with extra space on the right: keep the subject's reaching limbs or weapon completely inside the canvas with a clean margin along the right edge for panel break-out.",
-    "all": "Pop-out composition with breathing room on all sides: keep the full subject completely inside the canvas with clean margins around the edges for panel break-out, never cropped at the frame border.",
-}
+BREAK_FRAME_HINT = _BUILTIN["break_frame_hint"]
 
 
 def normalize_break_frame(value):
@@ -255,9 +237,26 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
         width, height = break_frame_canvas(aspect, settings.get("megapixels", 1.0), bf)
 
         chars = panel.get("characters") or []
+        dia = settings.get("dialect") or _BUILTIN
+        mono = bool(settings.get("mono"))
+        filter_colors = mono and dia.get("mono_color_filter")
+        color_map = dia.get("mono_color_map")
+        warnings = []
+
+        def mono_text(text, where):
+            """黑白專案：顏色詞會讓 MOSS 局部溢色。預設只警告，mono_color_filter 開了才淨化。"""
+            if not mono or not text:
+                return text
+            found = dialect.find_color_words(text, color_map)
+            if found:
+                warnings.append("%s 有顏色詞（%s），黑白網點頁容易溢色%s" % (where, "、".join(found), "；已依對照表改成黑白語意" if filter_colors else "；可在 prompt_dialect 開 mono_color_filter 自動淨化"))
+                if filter_colors:
+                    return dialect.mono_sanitize(text, color_map)
+            return text
+
         caption = [
             _sentence(settings["style"]),
-            _sentence("%s, %s" % (SHOT.get(panel.get("shot"), SHOT["medium"]), ANGLE.get(panel.get("angle"), ANGLE["eye"]))),
+            _sentence("%s, %s" % (dia["shot"].get(panel.get("shot"), dia["shot"]["medium"]), dia["angle"].get(panel.get("angle"), dia["angle"]["eye"]))),
         ]
         location = None
         if panel.get("location"):
@@ -265,18 +264,18 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
             if card is None:
                 raise KeyError("地點「%s」不在 bible/locations" % panel["location"])
             location = card
-            caption.append(_sentence("Setting: " + look.look_en(card)))
-        caption.append(_sentence(panel.get("scene", "")))
+            caption.append(_sentence("Setting: " + mono_text(look.look_en(card), "地點「%s」" % panel["location"])))
+        caption.append(_sentence(mono_text(panel.get("scene", ""), "這一格的 scene")))
         if bf:
-            caption.append(BREAK_FRAME_HINT[bf])
-        caption.append(cast_sentence(len(chars)))
-        caption.append(NO_FRAME)
-        caption.append(NO_LETTERING)
+            caption.append(dia["break_frame_hint"][bf])
+        caption.append(cast_sentence(len(chars), dia))
+        caption.append(dia["no_frame"])
+        caption.append(dia["no_lettering"])
 
         items = []
         subjects = []          # P3：給 Anima 格式用的同一份內容（比例框＋逐字的外觀段），不送給 MOSS
         if location is not None:
-            items.append({"label": "object", "caption": _sentence(look.look_en(location)) + " Background of the whole panel.",
+            items.append({"label": "object", "caption": _sentence(mono_text(look.look_en(location), "地點")) + " Background of the whole panel.",
                           "bbox": layout.to_moss_bbox([0, 0, 1, 1], width, height)})
         seen = set()
         shot = panel.get("shot")
@@ -307,14 +306,14 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
                 unresolved.append({"id": raw, "suggest": suggests})
                 continue
             if grade == "extra":                 # 臨時角色：通用外觀，指紋記常數所以不會永遠算過期
-                caption = [EXTRA_LOOK] + (["This character is " + _side_text(side)] if side else [])
+                caption = [dia["extra_look"]] + (["This character is " + _side_text(side)] if side else [])
                 caption += [entry["pose"]] if entry.get("pose") else []
                 caption += ["Facial expression: " + entry["expression"]] if entry.get("expression") else []
                 fingerprints["extra:%s" % raw] = {"outfit": "extra", "parts": {"extra": ""}}
                 keys[raw] = "extra:%s" % raw
                 items.append({"label": "character", "caption": " ".join(_sentence(c) for c in caption),
                               "bbox": layout.to_moss_bbox(box, width, height)})
-                subjects.append({"kind": "character", "id": raw, "gender": "other", "box": list(box), "look": [EXTRA_LOOK],
+                subjects.append({"kind": "character", "id": raw, "gender": "other", "box": list(box), "look": [dia["extra_look"]],
                                  "pose": entry.get("pose") or "", "expression": entry.get("expression") or ""})
                 continue
             card = project.characters[cid]
@@ -330,8 +329,16 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
             if state_neg and state_neg not in extra_negs:
                 extra_negs.append(state_neg)
             fingerprints[cid] = {"outfit": outfit_id, "parts": look.fingerprint(card, shot, outfit_id, outfit_state, outfit_mode=outfit_mode)}
-            items.append({"label": "character", "caption": character_caption(card, entry, side, shot, rating=rating, states=states),
-                          "bbox": layout.to_moss_bbox(box, width, height)})
+            char_caption = mono_text(character_caption(card, entry, side, shot, rating=rating, states=states), "角色「%s」" % cid)
+            label = "character"
+            if entry.get("detail") and shot == "extreme_close":
+                # 局部特寫（手、眼、嘴、武器）：label 為 character 時 MOSS 會把框當成「要畫完整人物」而長出多餘的頭
+                label = "object"
+                char_caption = "%s %s." % (dia["detail_prefix"], (entry.get("pose") or entry.get("expression") or "the detail").rstrip(". "))
+            elif dia.get("contrast_prefix") and len(chars) >= 2 and entry is not chars[0]:
+                # 多角色防串味：第二位起明講「對比」，避免第一位的服裝或臉型外溢
+                char_caption = "%s %s" % (dia["contrast_prefix"].strip(), char_caption[:1].lower() + char_caption[1:])
+            items.append({"label": label, "caption": char_caption, "bbox": layout.to_moss_bbox(box, width, height)})
             subj_look = [part["text"] for part in look.caption_parts(card, shot, outfit_id, outfit_state, outfit_mode=outfit_mode)]
             if state_pos:
                 subj_look.append(state_pos)
@@ -378,7 +385,7 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
     return {
         "id": pid, "page": page["page"], "slot": panel["slot"],
         "rect_px": list(rect), "width": width, "height": height,
-        "layout": doc, "validation": issues, "prompt": prompt, "auto_prompt": auto_prompt, "prompt_edit": edit,
+        "layout": doc, "validation": issues, "warnings": warnings, "prompt": prompt, "auto_prompt": auto_prompt, "prompt_edit": edit,
         # P3：moss_prompt 永遠是 MOSS 的 JSON（換格式時從這裡與 subjects 重算）；format 是 prompt／auto_prompt 目前的格式
         "moss_prompt": auto_prompt, "subjects": subjects, "caption": doc_caption, "format": "moss", "base_tags": base_tags,
         "base_names": list(settings.get("base_names") or []),
@@ -549,6 +556,11 @@ def compile_chapter(project, storyboard, pages_data=None, only_page=None, overri
         "seed_base": cfg.get("seed_base", 0),
         "base_names": _base_names(cfg),
     }
+    try:
+        settings["dialect"] = dialect.resolve(dialect.GLOBAL_CFG, cfg, getattr(project, "root", None))
+    except dialect.DialectError as error:
+        raise CompileError(str(error))
+    settings["mono"] = dialect.is_mono(look["style"], look["meta"], look.get("gray"))
     settings["base_tags"] = base_styles.tags(settings["base_names"])
     if any(base_styles.is_pack(n) for n in settings["base_names"]):
         settings["base_moss"] = base_styles.moss_text(settings["base_names"])

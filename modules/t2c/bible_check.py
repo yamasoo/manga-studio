@@ -11,7 +11,7 @@
 """
 import re
 
-from . import look
+from . import dialect, look
 from .check import CJK
 from .project import ID_RE
 from .script import Issue
@@ -251,8 +251,28 @@ def check_location_look(look_en, label):
     return issues
 
 
-def check_card(card, kind="character", label=None):
-    """角色卡或地點卡的 frontmatter（dict）→ issues。"""
+def check_prompt_hygiene(card, kind, label, mono=False):
+    """MOSS 實測的防呆（都是 warn）：髮型別名混用、只有氣質詞沒有硬辨識標記、黑白專案的顏色詞。"""
+    text = look.look_en(card)
+    issues = []
+    if kind == "character":
+        for alias, canon in dialect.hair_aliases(text):
+            issues.append(Issue("warn", label, "髮型寫「%s」；標準詞是「%s」，同一角色混用別名是跨頁換臉的常見原因，請統一" % (alias, canon)))
+        has_marker, abstract = dialect.hair_hints(text)
+        if abstract:
+            issues.append(Issue("warn", label, "「%s」是抽象氣質詞，不會產生像素；改寫成看得到的特徵" % "、".join(abstract)))
+        if text and not has_marker and not is_nonhuman(text):
+            issues.append(Issue("warn", label, "沒有硬辨識標記（痣、呆毛、固定髮飾、眼鏡、疤痕…）；跨頁維持同一張臉最靠這類特徵"))
+    if mono:
+        parts = [text] + [v for v in (card.get("outfits") or {}).values() if isinstance(v, str)]
+        found = dialect.find_color_words(" ".join(parts))
+        if found:
+            issues.append(Issue("warn", label, "黑白網點專案裡有顏色詞（%s），MOSS 容易局部溢色；改成 dark／light／bright 等深淺描述" % "、".join(found)))
+    return issues
+
+
+def check_card(card, kind="character", label=None, mono=False):
+    """角色卡或地點卡的 frontmatter（dict）→ issues。mono：這是黑白網點專案時，額外警告顏色詞。"""
     label = label or "%s %s" % ("角色" if kind == "character" else "地點", card.get("id") or card.get("name") or "?")
     issues = []
     cid = str(card.get("id") or "")
@@ -287,6 +307,7 @@ def check_card(card, kind="character", label=None):
                         issues.append(Issue("warn", label, "outfit_notes 的「%s」不在 outfits 裡" % oid))
     else:
         issues += check_location_look(card.get("look_en"), label)
+    issues += check_prompt_hygiene(card, kind, label, mono)
     return issues
 
 

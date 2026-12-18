@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fekit import ApiError, JobRunner
 
-from modules.t2c import bible, comfy, compose, export, importer, layout, letter, llm, outline, psd_export, styles, workspace
+from modules.t2c import bible, comfy, compose, dialect, export, importer, layout, letter, llm, outline, psd_export, styles, workspace
 from modules.t2c.adapt import AdaptError
 from modules.t2c.compile import CompileError
 from modules.t2c.project import ProjectError
@@ -69,6 +69,7 @@ def config():
                 secret = studio_config.get_secret(p["key_env"], ROOT, provider_id=p.get("id", ""))
                 if secret:
                     p["api_key"] = secret
+        dialect.set_global(cfg)            # 提示詞方言的「全域覆寫」（config.json 的 prompt_dialect）
         return cfg
     except Exception as error:
         raise ApiError(400, "讀不到工具設定：%s" % error, "no_config")

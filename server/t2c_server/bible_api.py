@@ -5,7 +5,7 @@ from fastapi import APIRouter, Body, Query
 
 from fekit import ApiError
 
-from modules.t2c import bible, bible_check, look, stale
+from modules.t2c import bible, bible_check, dialect, look, stale, styles
 from modules.t2c.project import ID_RE, ProjectError, read_front_matter
 from modules.t2c.script import Issue, errors
 
@@ -61,6 +61,14 @@ def overview(project: str = ""):
     return {"cards": cards, "status": status}
 
 
+def _is_mono(proj):
+    try:
+        look = styles.resolve(proj.config)
+        return dialect.is_mono(look["style"], look["meta"], look.get("gray"))
+    except Exception:
+        return False
+
+
 @router.get("/api/bible/card")
 def card_get(project: str = "", kind: str = "character", id: str = "", draft: bool = False):
     proj = open_project(project)
@@ -70,7 +78,7 @@ def card_get(project: str = "", kind: str = "character", id: str = "", draft: bo
     text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
     try:
         meta, body = read_front_matter(path)
-        issues = bible_check.check_card(meta, kind)
+        issues = bible_check.check_card(meta, kind, mono=_is_mono(proj))
     except ProjectError as error:
         meta, body, issues = {}, text, [Issue("error", path.name, str(error))]
     return {"path": str(path), "text": text, "body": body, "issues": _issues(issues),
