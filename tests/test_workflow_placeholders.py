@@ -72,3 +72,11 @@ def test_validate_moss_doc_reports_errors_and_warnings():
     assert ("warn", "items[2].bbox") in paths
     assert t2c_compile.moss_errors(issues)
     assert t2c_compile.validate_moss_doc("{oops")[0]["level"] == "error"
+
+
+def test_profile_params_flow_into_placeholders():
+    cfg = {"comfy": {"profiles": {"p": {"kind": "moss", "params": {"steps": 5, "_note": "x", "bad": [1]}}}, "default_profile": "p"}}
+    profile = comfy.resolve_profile(cfg)
+    assert profile["params"] == {"steps": 5}
+    wf, _ = comfy.prepare(WF, "hi", "n", 1, 64, 64, params=profile["params"])
+    assert wf["2"]["inputs"]["steps"] == 5

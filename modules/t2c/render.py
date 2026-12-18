@@ -162,7 +162,8 @@ def render_jobs(project, chapter, jobs, cfg, preset_name=None, force=False, shou
                 negative = final_negative(job, profile)
                 wf, out_id = comfy.prepare(workflow, job["prompt"], negative, seed, job["width"], job["height"],
                                            models=profile.get("models"), prefix="text2comics/%s" % compose.chapter_name(chapter),
-                                           preset=preset, loras=profile.get("loras"), profile_name=profile["name"])
+                                           preset=preset, loras=profile.get("loras"), profile_name=profile["name"],
+                                           params=profile.get("params"))
                 assignments = plans.get(job["id"]) or []
                 if assignments:
                     comfy.inject_references(wf, assignments, upload=upload_reference)

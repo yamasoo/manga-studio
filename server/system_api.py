@@ -1,6 +1,7 @@
 """系統 API：統一設定、金鑰狀態、llama-server 控制、ComfyUI 檢測、模型中心下載與刪除。"""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -311,6 +312,26 @@ def comfy_ping():
         return {"ok": 200 <= r.status_code < 300, "url": url, "status": r.status_code}
     except Exception as err:
         return {"ok": False, "url": url, "error": str(err)}
+
+
+@router.get("/comfy/workflow/scan", dependencies=[Depends(require_token)])
+def comfy_workflow_scan(path: str = ""):
+    """掃描自訂 workflow（ComfyUI API JSON）裡的 {{名稱}}／{{名稱:預設}} 佔位符，設定頁用它動態生成參數欄位。"""
+    from modules.t2c import comfy as t2c_comfy
+
+    p = Path(str(path or "").strip())
+    if not str(path or "").strip() or p.suffix.lower() != ".json":
+        raise ApiError(400, "請給 workflow 的 .json 檔路徑", "bad_workflow")
+    if not p.is_file() or p.stat().st_size > 8 * 1024 * 1024:
+        raise ApiError(400, "找不到檔案，或檔案太大（上限 8 MB）：%s" % p, "bad_workflow")
+    with common.guard("bad_workflow", 400):
+        wf = t2c_comfy.load_workflow(p)
+        if not isinstance(wf, dict):
+            raise t2c_comfy.ComfyError("workflow 最外層要是物件（ComfyUI 選單 Export (API)）")
+        params = t2c_comfy.scan_placeholders(wf)
+    builtin = list(t2c_comfy.BUILTIN_PARAMS) + ["image"]
+    return {"ok": True, "placeholders": bool(params), "params": params, "builtin": builtin,
+            "mode": "placeholders" if params else "ksampler-trace"}
 
 
 @router.get("/comfy/models", dependencies=[Depends(require_token)])

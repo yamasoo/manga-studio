@@ -785,7 +785,8 @@ def render_sheets(project, jobs, manifest, cfg, preset_name=None, force=False, s
         apply_format(job, profile)                     # P3：Anima 的 profile 收標籤＋句子，不收 MOSS 的 JSON
         wf, out_id = comfy.prepare(workflow, job["prompt"], negative, seed, job["width"], job["height"],
                                    models=profile.get("models"), prefix="text2comics/bible", preset=preset,
-                                   loras=profile.get("loras"), profile_name=profile["name"])
+                                   loras=profile.get("loras"), profile_name=profile["name"],
+                                   params=profile.get("params"))
         try:
             data = comfy.run(base, wf, out_id, should_stop=should_stop or (lambda: False))
         except comfy.ComfyError as error:
