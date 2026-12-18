@@ -23,10 +23,15 @@
       "base_url": "https://api.deepseek.com",
       "model": "deepseek-flash",
       "key_env": "DEEPSEEK_API_KEY",
-      "context_tokens": 128000,
-      "max_output": 32000,
+      "context_tokens": 1000000,
+      "max_output": 64000,
       "temperature": 1.0,
-      "json_mode": true
+      "json_mode": true,
+      "reasoning": {
+        "adapter": "deepseek",
+        "default": "off",
+        "bible": "low"
+      }
     },
     {
       "id": "gemini",
