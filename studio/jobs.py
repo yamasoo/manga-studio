@@ -37,7 +37,7 @@ def _persist_job(job, jobs_dir: Path = JOBS_DIR) -> None:
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         tmp.replace(dst)
         # 清理超過上限的舊紀錄
-        files = sorted(jobs_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        files = sorted(jobs_dir.glob("*.json"), key=_mtime, reverse=True)
         for old in files[KEEP_HISTORY:]:
             try:
                 old.unlink()
@@ -59,11 +59,19 @@ class PersistentJobRunner(JobRunner):
             _persist_job(job, self.jobs_dir)
 
 
+def _mtime(path: Path) -> float:
+    """檔案可能在排序途中被清理掉（舊紀錄修剪、另一個程序），消失的當成最舊。"""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def list_history(limit: int = 50, jobs_dir: Path = JOBS_DIR) -> list[dict]:
     d = Path(jobs_dir)
     if not d.is_dir():
         return []
-    files = sorted(d.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    files = sorted(d.glob("*.json"), key=_mtime, reverse=True)
     out = []
     for p in files[: max(1, int(limit))]:
         try:
