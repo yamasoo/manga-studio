@@ -1965,5 +1965,22 @@
   "實驗性：只花一次出圖，預覽這一頁的格數節奏與構圖（不進候選、不影響選圖）；成品仍以逐格出圖為準": "Experimental: one render to preview this page's panel rhythm and composition (not a candidate, does not affect picks). Final output still uses per-panel renders.",
   "整頁試稿（實驗：只看格數節奏與構圖，成品以逐格出圖為準）": "Whole-page draft (experimental: rhythm and composition only; final output uses per-panel renders)",
   "修圖版": "Edited",
-  "局部修圖的結果（來源與標記記在 build/edit/）": "Result of a local edit (source and marks are recorded in build/edit/)"
+  "局部修圖的結果（來源與標記記在 build/edit/）": "Result of a local edit (source and marks are recorded in build/edit/)",
+  "DeepSeek（thinking 開關＋reasoning_effort）": "DeepSeek (thinking switch + reasoning_effort)",
+  "OpenAI 相容（reasoning_effort）": "OpenAI-compatible (reasoning_effort)",
+  "{0} 溫度": "{0} temperature",
+  "不處理（用供應商預設）": "Don't handle (provider default)",
+  "中": "Medium",
+  "低": "Low",
+  "高": "High",
+  "最高": "Max",
+  "分鏡生成": "Storyboard",
+  "改編規劃": "Adaptation plan",
+  "漫畫劇本": "Comic script",
+  "跟隨預設": "Follow default",
+  "（跟隨預設）": "(follow default)",
+  "預設強度": "Default level",
+  "思考方式（adapter）": "Reasoning mode (adapter)",
+  "思考強度與各階段溫度（進階）": "Reasoning level & per-stage temperature (advanced)",
+  "各階段溫度（空白＝用上面的「溫度」；純 JSON 輸出建議 0.1–0.3）": "Per-stage temperature (blank = use the temperature above; 0.1–0.3 recommended for pure JSON output)"
 }

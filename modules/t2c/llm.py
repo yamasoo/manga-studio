@@ -182,6 +182,17 @@ def apply_reasoning(body, prov, stage):
         body["chat_template_kwargs"] = {"enable_thinking": effort != "off"}
 
 
+def stage_temperature(prov, stage=None, temperature=None):
+    """溫度：呼叫端明確指定 > `prov["stage_temperature"][階段]` > `prov["temperature"]`。
+    純 JSON 輸出的階段可以設得很低（0.1–0.3）；空字串／缺少就往下一層找。"""
+    if temperature is not None:
+        return temperature
+    per_stage = prov.get("stage_temperature")
+    if stage and isinstance(per_stage, dict) and per_stage.get(stage) not in (None, ""):
+        return per_stage[stage]
+    return prov.get("temperature")
+
+
 def build_body(prov, messages, json_mode=False, max_tokens=None, stage=None, temperature=None):
     body = {
         "model": prov.get("model") or "default",
@@ -190,7 +201,7 @@ def build_body(prov, messages, json_mode=False, max_tokens=None, stage=None, tem
         "stream_options": {"include_usage": True},
         "max_tokens": int(max_tokens or prov.get("max_output") or 4096),
     }
-    temp = temperature if temperature is not None else prov.get("temperature")
+    temp = stage_temperature(prov, stage, temperature)
     if temp not in (None, ""):
         body["temperature"] = float(temp)
     if json_mode and prov.get("json_mode", True):
@@ -478,7 +489,7 @@ def _gemini_build_body(prov, messages, json_mode=False, max_tokens=None, stage=N
         contents = [{"role": "user", "parts": [{"text": ""}]}]
 
     gen_cfg = {"maxOutputTokens": int(max_tokens or prov.get("max_output") or 8192)}
-    temp = temperature if temperature is not None else prov.get("temperature")
+    temp = stage_temperature(prov, stage, temperature)
     if temp not in (None, ""):
         gen_cfg["temperature"] = float(temp)
     if json_mode and prov.get("json_mode", True):
