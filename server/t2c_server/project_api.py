@@ -793,7 +793,7 @@ def export_download_existing(project: str = "", file: str = ""):
     """下載已由背景任務產出在 <專案>/out/ 裡的輸出檔（例如分層 PSD 或 PSD ZIP）。"""
     proj = _open(project)
     name = Path(str(file or "")).name
-    if not name or name != file or name.startswith("."):
+    if not name or name != file or name.startswith(".") or "\\" in file or "/" in file:   # 反斜線在 POSIX 不算分隔字元，要明擋
         raise ApiError(400, "檔名無效", "bad_file")
     path = proj.root / "out" / name
     if not path.is_file():
