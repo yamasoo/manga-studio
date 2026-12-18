@@ -112,7 +112,7 @@ def character_caption(card, entry, side=None, shot=None, rating="all_ages", stat
         raise KeyError("服裝「%s」不在角色「%s」的 outfits 裡" % (outfit_id, card.get("id")))
     outfit_state = entry.get("outfit_state") or "normal"
     outfit_mode, state_pos, _ = outfit_state_spec(outfit_state, rating, states)
-    for part in look.caption_parts(card, shot, outfit_id, outfit_state, outfit_mode=outfit_mode):
+    for part in look.caption_parts(card, shot, outfit_id, outfit_state, outfit_mode=outfit_mode, variant_ids=look.variant_ids(entry.get("variant"))):
         parts.append(_sentence(part["text"]))
     if state_pos:
         parts.append(_sentence(state_pos))
@@ -328,7 +328,7 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
                                % (card.get("name") or cid, cid, outfit_id, outfit_state, outfit_mode))
             if state_neg and state_neg not in extra_negs:
                 extra_negs.append(state_neg)
-            fingerprints[cid] = {"outfit": outfit_id, "parts": look.fingerprint(card, shot, outfit_id, outfit_state, outfit_mode=outfit_mode)}
+            fingerprints[cid] = {"outfit": outfit_id, "parts": look.fingerprint(card, shot, outfit_id, outfit_state, outfit_mode=outfit_mode, variant_ids=look.variant_ids(entry.get("variant")))}
             char_caption = mono_text(character_caption(card, entry, side, shot, rating=rating, states=states), "角色「%s」" % cid)
             label = "character"
             if entry.get("detail") and shot == "extreme_close":
@@ -339,7 +339,7 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
                 # 多角色防串味：第二位起明講「對比」，避免第一位的服裝或臉型外溢
                 char_caption = "%s %s" % (dia["contrast_prefix"].strip(), char_caption[:1].lower() + char_caption[1:])
             items.append({"label": label, "caption": char_caption, "bbox": layout.to_moss_bbox(box, width, height)})
-            subj_look = [part["text"] for part in look.caption_parts(card, shot, outfit_id, outfit_state, outfit_mode=outfit_mode)]
+            subj_look = [part["text"] for part in look.caption_parts(card, shot, outfit_id, outfit_state, outfit_mode=outfit_mode, variant_ids=look.variant_ids(entry.get("variant")))]
             if state_pos:
                 subj_look.append(state_pos)
             subjects.append({"kind": "character", "id": cid, "gender": _gender(card), "box": list(box),

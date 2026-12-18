@@ -78,6 +78,42 @@ def look_en(card):
     return " ".join(str(card.get("look_en") or "").split())
 
 
+def variants(card):
+    """角色卡的 variants：{id: {"sections": {段: ("append"|"replace", (短語…))}, "note": 中文說明}}。
+
+    非服裝維度的狀態差分（年齡階段、臨時換髮型、戰損…），編譯時疊在基底 sections 上，不用複製整張角色卡
+    （複製會讓五官漂移）。段的值是清單＝接在基底那段後面；寫成 {"replace": [...]} ＝整段取代。
+    note 只給人看，不進提示詞。"""
+    raw = (card or {}).get("variants")
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for vid, spec in raw.items():
+        if not isinstance(spec, dict):
+            continue
+        secs = {}
+        for name in SECTIONS:
+            value = spec.get(name)
+            if isinstance(value, dict) and "replace" in value:
+                phrases = _phrases(value.get("replace"))
+                if phrases:
+                    secs[name] = ("replace", phrases)
+            else:
+                phrases = _phrases(value)
+                if phrases:
+                    secs[name] = ("append", phrases)
+        out[str(vid)] = {"sections": secs, "note": " ".join(str(spec.get("note") or "").split())}
+    return out
+
+
+def variant_ids(entry_value):
+    """分鏡裡的 variant 欄位（字串或字串清單）→ id 元組。"""
+    if not entry_value:
+        return ()
+    items = entry_value if isinstance(entry_value, (list, tuple)) else [entry_value]
+    return tuple(str(v).strip() for v in items if str(v or "").strip())
+
+
 def outfit(card, outfit_id="default"):
     """某一套服裝 → {"parts": {top: (…), bottom: (…), set: (…)}, "sentence": 舊格式的整句, "notes": 中文說明}。"""
     outfits = (card or {}).get("outfits") or {}
@@ -193,7 +229,7 @@ def normalize_outfit_state(value, states=None):
     return s.lower() if s.lower() in OUTFIT_STATES else s
 
 
-def caption_parts(card, shot, outfit_id="default", outfit_state="normal", outfit_mode=None):
+def caption_parts(card, shot, outfit_id="default", outfit_state="normal", outfit_mode=None, variant_ids=()):
     """這一格這一個角色要貼上的片段，依序 [{"source", "text"}]。
     source 是「哪一段」：section 名、"outfits.<id>.<part>"、"look_en"。指紋與過期清單都靠它。
     outfit_id == "none" 或 outfit_mode == "skip" 時跳過服裝段（只保留臉／髮／身形）；
@@ -207,15 +243,32 @@ def caption_parts(card, shot, outfit_id="default", outfit_state="normal", outfit
         mode = str(outfit_mode).strip().lower()
     parts = sections(card)
     out = []
+    table = variants(card)
+    for vid in variant_ids:
+        if vid not in table:
+            raise KeyError("角色「%s」沒有 variant「%s」（有：%s）" % (card.get("id"), vid, "、".join(table) or "無"))
     if parts:
         for name in SHOT_SECTIONS[shot]:
-            phrases = parts.get(name) or ()
+            phrases = list(parts.get(name) or ())
+            sources = [name]
+            for vid in variant_ids:                       # 依序疊：append 接在後面、replace 整段取代
+                mode_v, extra = table[vid]["sections"].get(name, (None, ()))
+                if mode_v == "replace":
+                    phrases, sources = list(extra), ["variants.%s.%s" % (vid, name)]
+                elif mode_v == "append":
+                    phrases += list(extra)
+                    sources.append("variants.%s.%s" % (vid, name))
             if phrases:
-                out.append({"source": name, "text": ", ".join(phrases)})
+                out.append({"source": "+".join(sources), "text": ", ".join(phrases)})
     else:
         text = look_en(card)
+        for vid in variant_ids:                           # 沒有 sections 的舊卡片：差分的短語直接接在整段外觀後面
+            for name in SECTIONS:
+                mode_v, extra = table[vid]["sections"].get(name, (None, ()))
+                if extra:
+                    text = "%s, %s" % (text, ", ".join(extra)) if text else ", ".join(extra)
         if text:
-            out.append({"source": "look_en", "text": text})
+            out.append({"source": "look_en" + "".join("+variants.%s" % v for v in variant_ids), "text": text})
     if outfit_id == OUTFIT_NONE or mode in ("skip", "none"):
         return out
     fit = outfit(card, outfit_id)
@@ -239,9 +292,9 @@ def _digest(text):
     return hashlib.sha1(" ".join(str(text or "").split()).encode("utf-8")).hexdigest()[:12]
 
 
-def fingerprint(card, shot, outfit_id="default", outfit_state="normal", outfit_mode=None):
+def fingerprint(card, shot, outfit_id="default", outfit_state="normal", outfit_mode=None, variant_ids=()):
     """這一格這一個角色用到的每一段 → {source: 指紋}。卡片改了哪一段，比對就知道。"""
-    return {part["source"]: _digest(part["text"]) for part in caption_parts(card, shot, outfit_id, outfit_state, outfit_mode)}
+    return {part["source"]: _digest(part["text"]) for part in caption_parts(card, shot, outfit_id, outfit_state, outfit_mode, variant_ids)}
 
 
 def all_sources(card, outfit_id="default"):

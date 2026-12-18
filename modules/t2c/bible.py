@@ -388,6 +388,9 @@ def render_card(card, body="", status="draft"):
     if legacy_notes:
         out.append("outfit_notes:")
         out += ["  %s: %s" % (oid, _q(t)) for oid, t in legacy_notes.items()]
+    if isinstance(card.get("variants"), dict) and card["variants"]:      # 非服裝維度的差分（年齡、換髮型、戰損…），原樣保留
+        import yaml
+        out.append(yaml.safe_dump({"variants": card["variants"]}, allow_unicode=True, sort_keys=False, default_flow_style=False).rstrip())
     out += ["---", "", body.strip(), ""]
     return "\n".join(out)
 

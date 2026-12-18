@@ -271,6 +271,38 @@ def check_prompt_hygiene(card, kind, label, mono=False):
     return issues
 
 
+def check_variants(card, label):
+    """variants：{id: {head|body|upper|lower|accessory: [英文短語] 或 {replace: [...]}, note: 中文}}。"""
+    raw = card.get("variants")
+    if raw is None:
+        return []
+    if not isinstance(raw, dict):
+        return [Issue("error", label, "variants 要是 {variant id: {段名: [英文短語], note: 中文}}")]
+    issues = []
+    for vid, spec in raw.items():
+        where = _where(label, "variants.%s" % vid)
+        if not ID_RE.match(str(vid)):
+            issues.append(Issue("error", where, "variant id 只能用 a-z、0-9、底線、連字號"))
+        if not isinstance(spec, dict):
+            issues.append(Issue("error", where, "要是物件（段名: 英文短語清單；note: 中文說明）"))
+            continue
+        extra = sorted(k for k in spec if k not in look.SECTIONS and k != "note")
+        if extra:
+            issues.append(Issue("error", where, "不認得的欄位：%s（可用：%s、note）" % ("、".join(map(str, extra)), "、".join(look.SECTIONS))))
+        if not any(look._phrases(v.get("replace")) if isinstance(v, dict) else look._phrases(v) for k, v in spec.items() if k in look.SECTIONS):
+            issues.append(Issue("error", where, "沒有任何段落內容：至少寫一段（例如 head: [\"short ponytail\"]）"))
+        for name in look.SECTIONS:
+            value = spec.get(name)
+            texts = look._phrases(value.get("replace") if isinstance(value, dict) else value)
+            if any(CJK.search(t) for t in texts):
+                issues.append(Issue("error", where, "%s 要寫英文（生圖提示詞用英文）" % name))
+            for vocabulary, what in ((EXPRESSION_WORDS, "表情"), (POSE_WORDS, "動作")):
+                found = _hits(" ".join(texts), vocabulary)
+                if found:
+                    issues.append(Issue("error", where, "%s 裡的「%s」是%s，不是外觀差分" % (name, "、".join(found), what)))
+    return issues
+
+
 def check_card(card, kind="character", label=None, mono=False):
     """角色卡或地點卡的 frontmatter（dict）→ issues。mono：這是黑白網點專案時，額外警告顏色詞。"""
     label = label or "%s %s" % ("角色" if kind == "character" else "地點", card.get("id") or card.get("name") or "?")
@@ -297,6 +329,7 @@ def check_card(card, kind="character", label=None, mono=False):
         )
         if not (is_nonhuman(look_text) and not has_outfit_content):
             issues += check_outfits(outfits_val, look_text, label)
+        issues += check_variants(card, label)
         notes = card.get("outfit_notes")
         if notes is not None:
             if not isinstance(notes, dict):

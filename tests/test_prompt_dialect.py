@@ -99,3 +99,42 @@ def test_generated_docs_pass_validation_for_every_template():
         for slot, box in enumerate(tpl["panels"], 1):
             job = t2c_compile.compile_panel(_project(), page, {"slot": slot, "shot": "wide", "scene": "x"}, box, _settings())
             assert t2c_compile.moss_errors(job["validation"]) == [], (name, slot, job["validation"])
+
+
+SEC_CARD = {"id": "kai", "name": "Kai", "sections": {"head": ["a 17-year-old boy", "short black hair"], "body": ["lean build"]},
+            "variants": {"ponytail": {"head": ["hair tied in a short ponytail"], "note": "臨時綁馬尾"},
+                         "age_10": {"head": {"replace": ["a 10-year-old boy", "short black hair"]}, "body": ["small child build"]}}}
+
+
+def test_variants_append_replace_and_fingerprint():
+    from modules.t2c import look
+    base = look.caption_parts(SEC_CARD, "medium")
+    assert [p["text"] for p in base][0] == "a 17-year-old boy, short black hair"
+    pony = look.caption_parts(SEC_CARD, "medium", variant_ids=("ponytail",))
+    assert pony[0]["text"] == "a 17-year-old boy, short black hair, hair tied in a short ponytail" and pony[0]["source"] == "head+variants.ponytail.head"
+    young = look.caption_parts(SEC_CARD, "full", variant_ids=("age_10",))
+    assert young[0]["text"] == "a 10-year-old boy, short black hair" and "small child build" in young[1]["text"]
+    assert look.fingerprint(SEC_CARD, "medium") != look.fingerprint(SEC_CARD, "medium", variant_ids=("ponytail",))
+    with pytest.raises(KeyError, match="沒有 variant"):
+        look.caption_parts(SEC_CARD, "medium", variant_ids=("nope",))
+
+
+def test_variant_reaches_compile_and_bad_variant_is_compile_error():
+    project = _project({"kai": SEC_CARD})
+    job = _compile({"characters": [{"id": "kai", "variant": "ponytail"}]}, project=project)
+    assert "short ponytail" in job["layout"]["items"][0]["caption"]
+    with pytest.raises(t2c_compile.CompileError, match="沒有 variant"):
+        _compile({"characters": [{"id": "kai", "variant": "nope"}]}, project=project)
+
+
+def test_variants_validation_and_card_roundtrip():
+    issues = bible_check.check_variants(dict(SEC_CARD, variants={"bad id!": {"head": ["笑"]}, "x": {"zzz": ["a"]}, "y": {"note": "n"}}), "kai")
+    text = " ".join(i.message for i in issues)
+    assert "a-z" in text and "英文" in text and "不認得的欄位" in text and "沒有任何段落內容" in text
+    assert bible_check.check_variants(SEC_CARD, "kai") == []
+    from modules.t2c import bible
+    card = dict(SEC_CARD, aliases=[], outfits={})
+    md = bible.render_card(card, "body", status="confirmed")
+    import yaml
+    meta = yaml.safe_load(md.split("---")[1])
+    assert meta["variants"]["age_10"]["head"] == {"replace": ["a 10-year-old boy", "short black hair"]}
