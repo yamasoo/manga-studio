@@ -455,3 +455,65 @@ def ocr_page(prov, image_path, page_no, *, source_lang="日文", target_lang="�
     if mode != "none":
         res = convert_page_chinese(res, mode)
     return res
+
+
+def retranslate_page(prov, ocr_data, page_no, *, target_lang="繁體中文（台灣用語）", reading="rtl",
+                     root=None, should_stop=None, glossary=None, llama_model_path="", chinese_mode=""):
+    """用既有 OCR 的原文重新翻譯一次（不重跑 OCR）：套用目前的術語表，回傳更新後的頁面資料。
+
+    只更新 items[].translation（以及 review 旗標）；kind、speaker、bbox、layout 等通通保留。
+    """
+    import copy
+
+    doc = copy.deepcopy(ocr_data if isinstance(ocr_data, dict) else {})
+    doc.setdefault("page", int(page_no))
+    blocks, targets = [], []
+    for panel in doc.get("panels") or []:
+        for item in panel.get("items") or []:
+            orig = " ".join(str(item.get("original") or "").split())
+            if not orig:
+                continue
+            blocks.append({"text": orig, "bbox": item.get("bbox")})
+            targets.append(item)
+    if not blocks:
+        return doc
+    if _is_sakura_hint(prov, llama_model_path):
+        res = _translate_blocks_line_by_line(prov, blocks, page_no, target_lang=target_lang, root=root,
+                                             should_stop=should_stop, glossary=glossary)
+    else:
+        order_desc = "日式右翻（由右到左、由上到下）" if reading != "ltr" else "左翻（由左到右、由上到下）"
+        lines = [
+            "這是第 %d 頁漫畫的既有 OCR 結果（原文已辨識，不要重新辨識）。" % int(page_no),
+            "閱讀方向：%s" % order_desc,
+            "翻譯目標語言：%s" % (target_lang or "繁體中文（台灣用語）"),
+        ]
+        hits = glossary_mod.match(glossary, [b.get("text") for b in blocks]) if glossary else []
+        if hits:
+            lines.append("術語表（以下原文務必使用指定譯法，沒有列出的詞照一般譯法）：")
+            lines.append(glossary_mod.prompt_lines(hits))
+        lines.append("OCR 區塊清單（JSON，text 是原文）：")
+        lines.append(vlm.json.dumps(blocks, ensure_ascii=False))
+        lines.append("請將上述每一條原文翻譯為自然流暢的目標語言，並依規定 JSON 格式輸出（務必保留原始 bbox 座標）。")
+        try:
+            raw = vlm.chat_json(prov, LOCAL_TRANSLATE_SYSTEM, "\n".join(lines), root=root, should_stop=should_stop)
+            res = normalize_page_result(raw, page_no)
+        except vlm.VLMError as err:
+            if "不是有效 JSON" not in str(err):
+                raise
+            res = _translate_blocks_line_by_line(prov, blocks, page_no, target_lang=target_lang, root=root,
+                                                 should_stop=should_stop, glossary=glossary)
+    translated = [it for p in (res.get("panels") or []) for it in (p.get("items") or []) if isinstance(it, dict)]
+    if len(translated) != len(targets):
+        raise vlm.VLMError("重新翻譯回傳 %d 句，和原本的 %d 句對不上（第 %d 頁）" % (len(translated), len(targets), int(page_no)))
+    for item, got in zip(targets, translated):
+        tr = str(got.get("translation") or "").strip()
+        if tr:
+            item["translation"] = tr
+        if got.get("review") is True:
+            item["review"] = True
+        else:
+            item.pop("review", None)
+    mode = str(chinese_mode or "").strip().lower()
+    if mode and mode != "none":
+        doc = convert_page_chinese(doc, mode)
+    return doc

@@ -1982,5 +1982,11 @@
   "預設強度": "Default level",
   "思考方式（adapter）": "Reasoning mode (adapter)",
   "思考強度與各階段溫度（進階）": "Reasoning level & per-stage temperature (advanced)",
-  "各階段溫度（空白＝用上面的「溫度」；純 JSON 輸出建議 0.1–0.3）": "Per-stage temperature (blank = use the temperature above; 0.1–0.3 recommended for pure JSON output)"
+  "各階段溫度（空白＝用上面的「溫度」；純 JSON 輸出建議 0.1–0.3）": "Per-stage temperature (blank = use the temperature above; 0.1–0.3 recommended for pure JSON output)",
+  "套用術語表重新翻譯": "Re-translate with glossary",
+  "已開始重新翻譯（套用術語表）": "Started re-translation (glossary applied)",
+  "用既有 OCR 原文重新翻譯（套用目前的術語表），並重新嵌字": "Re-translate from the existing OCR text (with the current glossary) and re-letter",
+  "要用目前的術語表（{0} 條）重新翻譯全部 {1} 頁嗎？會保留辨識結果與座標，只重新翻譯並重新嵌字（需要呼叫翻譯模型，較花時間）。": "Re-translate all {1} pages with the current glossary ({0} entries)? The OCR results and coordinates are kept — only the translation and lettering are redone (calls the translation model; takes a while).",
+  "重新翻譯": "Re-translate",
+  "還沒有術語表：先到「術語表／尋找取代」建立詞條": "No glossary yet: add entries via \"Glossary / find & replace\" first"
 }

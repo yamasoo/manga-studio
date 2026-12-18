@@ -129,14 +129,7 @@ def translate_overview(pid: str):
             "has_rendered": ren.is_file(),
             "mtime": ren.stat().st_mtime if ren.is_file() else 0,
         })
-    gpath = folder / "bible" / "glossary.json"
-    glossary_count = 0
-    if gpath.is_file():
-        try:
-            gdata = json.loads(gpath.read_text(encoding="utf-8"))
-            glossary_count = len(gdata) if isinstance(gdata, (list, dict)) else 0
-        except Exception:
-            pass
+    glossary_count = len(c2t_glossary.load(folder / "bible"))
     return {"pages": pages, "glossary_count": glossary_count}
 
 
@@ -261,7 +254,7 @@ def _run_page_pipeline(folder: Path, page: int, cfg: dict, meta: dict, *, job=No
         llama_model_path = _ensure_llama_if_needed(job, cfg, prov, mdir)
         if job is not None:
             job.set(note="第 %d 頁：CTD ＋ manga-ocr 辨識並翻譯…" % page)
-        glossary_items = c2t_glossary.load(folder / "bible") if (folder / "bible" / "glossary.json").is_file() else []
+        glossary_items = c2t_glossary.load(folder / "bible")
         ocr_data = c2t_ocr.ocr_page(
             prov,
             src,
@@ -369,6 +362,77 @@ def start_all_pipeline(pid: str, body: Optional[dict] = Body(default=None)):
     force = bool(data.get("force", False))
     label = "翻譯與嵌字（第 %s–%s 頁）" % (sp, ep) if (sp or ep) else "全書翻譯與嵌字（斷點續跑）"
     job = common.runner.start(_all_pages_job, pid, sp, ep, force, kind="translate_all", title=label)
+    return {"job": job.summary()}
+
+
+def _retranslate_job(job, pid: str, opts: dict):
+    folder = common.project_dir(pid)
+    cfg = common.cfg()
+    meta = studio_project.read_meta(folder)
+    reading = str(meta.get("reading") or "rtl")
+    ocr_opts = cfg.get("ocr") or {}
+    mdir = _resolve_c2t_models_dir(cfg)
+    prov = studio_config.get_provider(cfg, stage="translate")
+    pages = opts.get("pages")
+    start, end = opts.get("start_page"), opts.get("end_page")
+    targets = []
+    for idx, _p in _page_list(folder):
+        if pages is not None and idx not in pages:
+            continue
+        if start is not None and idx < int(start):
+            continue
+        if end is not None and idx > int(end):
+            continue
+        targets.append(idx)
+    if not targets:
+        raise ValueError("沒有可重新翻譯的頁面")
+    llama_model_path = _ensure_llama_if_needed(job, cfg, prov, mdir) if vlm.is_local_ocr(prov) else ""
+    glossary_items = c2t_glossary.load(folder / "bible")
+    target_lang = (meta.get("target_lang") or ocr_opts.get("default_target_lang")
+                   or "繁體中文（台灣用語）")
+    chinese_mode = _chinese_mode(cfg)
+    job.set(progress=(0, len(targets)), note="重新翻譯 %d 頁（術語表 %d 條）" % (len(targets), len(glossary_items)))
+    done = changed = 0
+    for page in targets:
+        job.checkpoint()
+        ocr_data = _read_ocr(folder, page)
+        if ocr_data is None:
+            done += 1
+            continue
+        job.set(note="第 %d 頁：重新翻譯（套用術語表）" % page)
+        new_data = c2t_ocr.retranslate_page(
+            prov, ocr_data, page, target_lang=target_lang, reading=reading,
+            root=common.ROOT, should_stop=lambda: bool(job.stopping),
+            glossary=glossary_items, llama_model_path=llama_model_path, chinese_mode=chinese_mode,
+        )
+        studio_project.backup(folder, _ocr_path(folder, page))
+        studio_project.write_json_atomic(_ocr_path(folder, page), new_data)
+        if _rendered_path(folder, page).is_file():
+            clean_p = _clean_path(folder, page)
+            src_p = folder / "source" / "pages" / ("p%03d.png" % page)
+            has_clean = clean_p.is_file()
+            png_bytes = _translated_png(folder, page, clean_p if has_clean else src_p, new_data, reading, has_clean)
+            studio_project.write_atomic(_rendered_path(folder, page), png_bytes)
+        changed += 1
+        done += 1
+        job.set(progress=(done, len(targets)), note="第 %d/%d 頁完成" % (done, len(targets)))
+    return {"done": done, "changed": changed, "total": len(targets), "glossary": len(glossary_items)}
+
+
+@router.post("/{pid}/retranslate")
+def start_retranslate(pid: str, body: Optional[dict] = Body(default=None)):
+    """用既有 OCR 原文重新翻譯（不重跑 OCR），套用目前在 bible/glossary.tsv 的術語表；
+    已有成品頁的頁面會一併重新嵌字。可傳 pages（清單）或 start_page／end_page；沒給就是全書。"""
+    common.project_dir(pid)
+    data = body or {}
+    pages = data.get("pages")
+    if isinstance(pages, list):
+        pages = sorted({int(x) for x in pages})
+    else:
+        pages = None
+    opts = {"pages": pages, "start_page": data.get("start_page"), "end_page": data.get("end_page")}
+    label = "套用術語表重新翻譯（%d 頁）" % len(pages) if pages else "套用術語表重新翻譯"
+    job = common.runner.start(_retranslate_job, pid, opts, kind="translate_retranslate", title=label)
     return {"job": job.summary()}
 
 

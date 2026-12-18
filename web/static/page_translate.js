@@ -284,6 +284,39 @@
           )
         : h("p", { class: "cs-sub" }, "尚未匯入原圖，沒有可批次處理的頁面。");
 
+      function trackJobUntilDone(job, onDone) {
+        CS.trackJob(job);
+        const started = Date.now();
+        const tick = async () => {
+          try {
+            const reply = await FE.api("/api/jobs/" + encodeURIComponent(job.id));
+            const status = (reply.job || reply).status;
+            if (status === "done" || status === "error" || status === "stopped") {
+              if (status === "done" && onDone) onDone(reply.job || reply);
+              return;
+            }
+          } catch (_) { /* 暫時讀不到就再試 */ }
+          if (Date.now() - started < 4 * 3600 * 1000) setTimeout(tick, 900);
+        };
+        setTimeout(tick, 900);
+      }
+
+      async function openRetranslateModal() {
+        let glossaryCount = 0;
+        try {
+          const g = await FE.api("/api/translate/" + encodeURIComponent(pid) + "/glossary", { signal: ctx.signal });
+          glossaryCount = (g.entries || []).length;
+        } catch (err) {
+          if (err.name === "AbortError") return;
+        }
+        if (!glossaryCount) { CS.toast("還沒有術語表：先到「術語表／尋找取代」建立詞條", "warn"); return; }
+        const ok = await FE.confirm("要用目前的術語表（" + glossaryCount + " 條）重新翻譯全部 " + pages.length + " 頁嗎？會保留辨識結果與座標，只重新翻譯並重新嵌字（需要呼叫翻譯模型，較花時間）。", { ok: "重新翻譯" });
+        if (!ok) return;
+        const res = await FE.api("/api/translate/" + encodeURIComponent(pid) + "/retranslate", { method: "POST", body: {} });
+        CS.toast("已開始重新翻譯（套用術語表）");
+        trackJobUntilDone(res.job, () => render());
+      }
+
       const toolsSection = CS.section("事前處理", { color: "info", id: "tr-tools" },
         h("p", { class: "cs-sub" }, "翻譯與校對的工具；區間批次會把還沒辨識的頁跑完，再重新嵌字。"),
         h("div", { class: "cs-row" },
@@ -292,6 +325,7 @@
           h("button", { class: "btn btn-sm", type: "button", title: "組版後處理（網點／限定色碼表）：輸出時先套在底圖再畫字", onclick: openFinishModal }, "組版後處理"),
           h("button", { class: "btn btn-sm", type: "button", onclick: () => convertAll("tw", "全書轉台灣繁體") }, "全書轉繁中"),
           h("button", { class: "btn btn-sm", type: "button", onclick: () => convertAll("sc", "全書轉簡體") }, "全書轉簡中"),
+          h("button", { class: "btn btn-sm", type: "button", title: "用既有 OCR 原文重新翻譯（套用目前的術語表），並重新嵌字", onclick: openRetranslateModal }, "套用術語表重新翻譯"),
           h("button", {
             class: "btn btn-sm btn-primary",
             type: "button",
@@ -421,7 +455,7 @@
     const pid = ctx.params.id;
     const pageNo = Number(ctx.params.page || 1);
     let imgLayer = "rendered";
-    let showSvgBoxes = true;
+    let showSvgBoxes = FE.store.get("translate.svgboxes", false) === true;
     let selectedIdx = -1;
     let previewBlobUrl = "";
 
@@ -643,7 +677,7 @@
         h("div", { class: "cs-row", style: "justify-content:space-between" },
           h("div", { class: "cs-row" }, ...layerBtns,
             h("label", { class: "cs-row", style: "cursor:pointer;margin-left:6px" },
-              h("input", { type: "checkbox", checked: showSvgBoxes, onchange: (e) => { showSvgBoxes = !!e.target.checked; render(); } }),
+              h("input", { type: "checkbox", checked: showSvgBoxes, onchange: (e) => { showSvgBoxes = !!e.target.checked; FE.store.set("translate.svgboxes", showSvgBoxes); render(); } }),
               h("span", { class: "cs-sub" }, "SVG 框線拖曳"),
             ),
           ),
