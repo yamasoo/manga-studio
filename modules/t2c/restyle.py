@@ -155,7 +155,8 @@ def build_workflow(profile, preset, spec, image_name, size, seed, panel_prompt="
         loras.append({"name": spec["lora"], "strength": float(spec.get("lora_strength", 0.8))})
     positive, negative = prompts(spec, profile, panel_prompt)
     wf, out_id = comfy.prepare(wf, positive, negative, seed, size[0], size[1], models=profile.get("models"),
-                               prefix="text2comics/restyle", preset=preset, loras=loras, profile_name=profile.get("name"))
+                               prefix="text2comics/restyle", preset=preset, loras=loras, profile_name=profile.get("name"),
+                               params=profile.get("params"))
     return to_img2img(wf, image_name, spec["denoise"]), out_id
 
 

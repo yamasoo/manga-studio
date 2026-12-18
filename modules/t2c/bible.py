@@ -388,6 +388,9 @@ def render_card(card, body="", status="draft"):
     if legacy_notes:
         out.append("outfit_notes:")
         out += ["  %s: %s" % (oid, _q(t)) for oid, t in legacy_notes.items()]
+    if isinstance(card.get("variants"), dict) and card["variants"]:      # 非服裝維度的差分（年齡、換髮型、戰損…），原樣保留
+        import yaml
+        out.append(yaml.safe_dump({"variants": card["variants"]}, allow_unicode=True, sort_keys=False, default_flow_style=False).rstrip())
     out += ["---", "", body.strip(), ""]
     return "\n".join(out)
 
@@ -785,7 +788,8 @@ def render_sheets(project, jobs, manifest, cfg, preset_name=None, force=False, s
         apply_format(job, profile)                     # P3：Anima 的 profile 收標籤＋句子，不收 MOSS 的 JSON
         wf, out_id = comfy.prepare(workflow, job["prompt"], negative, seed, job["width"], job["height"],
                                    models=profile.get("models"), prefix="text2comics/bible", preset=preset,
-                                   loras=profile.get("loras"), profile_name=profile["name"])
+                                   loras=profile.get("loras"), profile_name=profile["name"],
+                                   params=profile.get("params"))
         try:
             data = comfy.run(base, wf, out_id, should_stop=should_stop or (lambda: False))
         except comfy.ComfyError as error:

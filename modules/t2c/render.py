@@ -123,8 +123,13 @@ def render_jobs(project, chapter, jobs, cfg, preset_name=None, force=False, shou
     stop = should_stop or (lambda: False)
     from .compile import apply_format, final_negative, save_job
     plans = plan_references(project, jobs, workflow, profile) if profile.get("references") else {}
+    from .compile import moss_errors, validate_moss_doc
     for job in jobs:
         apply_format(job, profile)                     # P3：依 profile 換成 MOSS 的 JSON 或 Anima 的標籤＋句子
+        if job.get("format") == "moss" and str(job["prompt"]).lstrip().startswith("{"):   # 預檢：線格式有 error 就不送（省下跑數十秒的廢圖）；非 JSON 的整段取代照舊只警告
+            errs = moss_errors(validate_moss_doc(job["prompt"], job["width"], job["height"]))
+            if errs:
+                raise RenderError("%s 的 MOSS Layout JSON 預檢沒過：%s" % (job["id"], "；".join("%s：%s" % (e["path"] or "最外層", e["message"]) for e in errs[:5])))
         # 只為「真的會畫」的格記指紋：全部略過（force=False 且檔案都在）時還寫指紋，
         # 會讓過期清單以為圖已經跟新卡片一致（舊圖還在、清單卻變 0 格）。
         seeds = job["run_seeds"] if "run_seeds" in job else job["seeds"]
@@ -157,7 +162,8 @@ def render_jobs(project, chapter, jobs, cfg, preset_name=None, force=False, shou
                 negative = final_negative(job, profile)
                 wf, out_id = comfy.prepare(workflow, job["prompt"], negative, seed, job["width"], job["height"],
                                            models=profile.get("models"), prefix="text2comics/%s" % compose.chapter_name(chapter),
-                                           preset=preset, loras=profile.get("loras"), profile_name=profile["name"])
+                                           preset=preset, loras=profile.get("loras"), profile_name=profile["name"],
+                                           params=profile.get("params"))
                 assignments = plans.get(job["id"]) or []
                 if assignments:
                     comfy.inject_references(wf, assignments, upload=upload_reference)

@@ -1,0 +1,40 @@
+{
+  "_說明": "MOSS 提示詞的句式與詞表。優先序：內建（本檔）← config.json 的 prompt_dialect ← project.yaml 的 prompt_dialect（或 prompt_dialect_file 指到的 JSON）。只要寫想改的鍵；物件（shot、angle、break_frame_hint、mono_color_map）逐鍵疊加，字串整句取代。",
+  "shot": {
+    "extreme_wide": "extreme wide establishing shot",
+    "wide": "wide shot",
+    "full": "full body shot",
+    "medium": "medium shot",
+    "close": "close-up shot",
+    "extreme_close": "extreme close-up shot"
+  },
+  "angle": {
+    "eye": "eye-level view",
+    "high": "high-angle view looking down",
+    "low": "low-angle view looking up",
+    "bird": "bird's-eye view from directly above",
+    "dutch": "tilted dutch angle",
+    "over_shoulder": "over-the-shoulder view"
+  },
+  "no_frame": "The image has no border or frame.",
+  "no_lettering": "The artwork has no speech bubbles, captions or lettering.",
+  "extra_look": "An unnamed minor character with a plain generic appearance",
+  "cast_none": "There are no people in this panel.",
+  "cast_some": "This panel shows exactly {who}, and each person appears only once.",
+  "break_frame_hint": {
+    "top": "Pop-out composition with extra headroom at the top: keep the subject's head, hands, and weapons completely inside the canvas with a clean margin along the top edge for panel break-out, never cropped at the top border.",
+    "bottom": "Pop-out composition with extra space at the bottom: keep the subject's lower body, hands, or action completely inside the canvas with a clean margin along the bottom edge for panel break-out.",
+    "left": "Pop-out composition with extra space on the left: keep the subject's reaching limbs or weapon completely inside the canvas with a clean margin along the left edge for panel break-out.",
+    "right": "Pop-out composition with extra space on the right: keep the subject's reaching limbs or weapon completely inside the canvas with a clean margin along the right edge for panel break-out.",
+    "all": "Pop-out composition with breathing room on all sides: keep the full subject completely inside the canvas with clean margins around the edges for panel break-out, never cropped at the frame border."
+  },
+  "detail_prefix": "Extreme close-up showing ONLY",
+  "contrast_prefix": "",
+  "mono_color_filter": false,
+  "mono_color_map": {
+    "red": "dark", "crimson": "dark", "scarlet": "dark", "maroon": "dark", "burgundy": "dark", "dark blue": "dark", "navy": "dark",
+    "blue": "dark", "green": "dark", "purple": "dark", "violet": "dark", "brown": "dark", "chestnut": "dark", "black": "black",
+    "pink": "light", "yellow": "light", "pale yellow": "bright", "gold": "bright", "golden": "bright", "orange": "light",
+    "golden afternoon light": "strong backlight", "golden sunset": "strong backlight", "sunset glow": "strong backlight"
+  }
+}

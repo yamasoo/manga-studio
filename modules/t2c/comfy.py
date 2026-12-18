@@ -107,6 +107,15 @@ def _number(value, label):
         raise ComfyError("%s 要是數字：%r" % (label, value))
 
 
+def _params(value, label):
+    """profile 的 params：{佔位符名稱: 值}，給有 {{佔位符}} 的 workflow 用（steps、cfg、denoise…）。"""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ComfyError("%s 要是物件（{佔位符名稱: 值}）：目前是 %s" % (label, type(value).__name__))
+    return {str(k): v for k, v in value.items() if not str(k).startswith("_") and isinstance(v, (str, int, float, bool))}
+
+
 def _models(value, label):
     """{unet, clip, vae} → 去掉空白的 dict。"""
     if value is None:
@@ -214,7 +223,8 @@ def resolve_profile(cfg, name=None, project_config=None):
                 "models": _models(comfy_cfg.get("models"), "config.json 的 comfy.models"),
                 "presets": presets, "default_preset": str(comfy_cfg.get("default_preset") or "") or None,
                 "negative": "", "prompt_format": "auto", "format": "moss", "anima_tags": "",
-                "loras": _merge_project_loras([]), "base_url": base_url, "references": False}
+                "loras": _merge_project_loras([]), "base_url": base_url, "references": False,
+                "params": _params(comfy_cfg.get("params"), "config.json 的 comfy.params")}
     if picked not in table:
         raise ComfyError("找不到出圖 profile「%s」（config.json 的 comfy.profiles 有：%s；"
                          "用 comfy.default_profile 或 project.yaml 的 comfy_profile 指定）" % (picked, "、".join(table) or "無"))
@@ -247,7 +257,8 @@ def resolve_profile(cfg, name=None, project_config=None):
             "negative": (negative or "").strip() or promptfmt.default_negative(fmt),   # anima 留空＝預設負向（P3）
             "prompt_format": fmt_choice, "format": fmt, "anima_tags": (anima_tags or "").strip(),
             "loras": _merge_project_loras(base_loras),
-            "base_url": base_url, "references": references}
+            "base_url": base_url, "references": references,
+            "params": _params(entry.get("params"), "config.json 的 comfy.profiles.%s.params" % picked)}
 
 
 def resolve_preset(profile, name=None):

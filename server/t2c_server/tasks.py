@@ -10,7 +10,7 @@ from fastapi import APIRouter, Body
 
 from fekit import ApiError, JobError, JobStopped
 
-from modules.t2c import adapt, bible, comfy, compose, export, gpu, layout, letter, llm, qa, render, reverse, stale, vision, workspace
+from modules.t2c import adapt, bible, comfy, compose, edit, export, page_draft, gpu, layout, letter, llm, qa, render, reverse, stale, vision, workspace
 from modules.t2c.compile import CompileError
 from modules.t2c.project import ProjectError
 
@@ -418,6 +418,91 @@ def start_render(body: dict = Body(...)):
                                      else "（每格 %d 張）" % candidates if candidates else "")
     return runner.start(render_task, str(proj.root), n, page, panel, more, seed, body.get("preset") or None, force,
                         str(body.get("profile") or "") or None, stale_only, candidates, kind="render", title=title).summary()
+
+
+def edit_task(job, root, n, image, request, marks, seed=None):
+    """局部修圖：在候選圖上畫標記，請編輯模型只改標記處；結果存成新候選（renders/chNNN/<原檔名>__editNN.png）。"""
+    proj = open_project(root)
+    cfg = config_or_fail()
+    folder = proj.out_dir("renders", compose.chapter_name(n))
+    try:
+        result = edit.run(cfg, proj.root, folder, image, request, marks, seed=seed,
+                          should_stop=lambda: job.stopping, log=job.say)
+    except edit.EditError as error:
+        _stopped_or(job, error)
+    for warning in result["warnings"]:
+        job.say(warning, "dim")
+    if result["note"]:
+        job.say(result["note"], "dim")
+    out = _result("修圖完成：%s（來源 %s）" % (result["name"], result["base"]), proj, n, ["panels"])
+    out["edit"] = result
+    return out
+
+
+@router.post("/api/task/edit")
+def start_edit(body: dict = Body(...)):
+    proj, n = body_project(body), chapter(body.get("chapter"))
+    image = str(body.get("image") or "")
+    seed = int(body["seed"]) if body.get("seed") not in (None, "") else None
+    return runner.start(edit_task, str(proj.root), n, image, body.get("request"), body.get("marks"), seed,
+                        kind="edit", title="第 %d 章局部修圖：%s" % (n, image)).summary()
+
+
+@router.get("/api/edit/info")
+def edit_info(project: str = "", chapter_no: int = 1, image: str = ""):
+    """修圖前的檢查：修圖 workflow 設好了沒、這張圖是不是修圖版（要不要提醒從原始版修）。"""
+    proj = open_project(project) if project else None
+    cfg = config_or_fail()
+    info = {"ready": True, "problem": "", "warnings": []}
+    try:
+        path, _params, _url = edit.edit_settings(cfg)
+        missing, warnings = edit.check_workflow(comfy.load_workflow(path))
+        info["warnings"] = warnings
+        if missing:
+            info.update(ready=False, problem="修圖 workflow 缺少 %s" % "、".join("{{%s}}" % m for m in missing))
+    except (edit.EditError, comfy.ComfyError) as error:
+        info.update(ready=False, problem=str(error))
+    if proj is not None and image:
+        base, was_edit = edit.root_of(proj.root, image)
+        info.update(base=base, is_edit=was_edit)
+    return info
+
+
+def page_draft_task(job, root, n, page, profile=None):
+    """整頁快速試稿（實驗）：一次推論預覽整頁節奏；結果在 build/draft/chNNN/，不進候選、不參與選圖。"""
+    proj = open_project(root)
+    cfg = config_or_fail()
+    try:
+        path = page_draft.render(proj, compose.chapter_name(n), proj.load_storyboard(n), page, cfg, profile=profile,
+                                 should_stop=lambda: job.stopping)
+    except (page_draft.DraftError, ProjectError) as error:
+        _stopped_or(job, error)
+    rel = path.relative_to(proj.root).as_posix()
+    out = _result("整頁試稿完成：%s" % path.name, proj, n)
+    out["draft"] = rel
+    return out
+
+
+@router.post("/api/task/page_draft")
+def start_page_draft(body: dict = Body(...)):
+    proj, n = body_project(body), chapter(body.get("chapter"))
+    try:
+        page = int(body.get("page"))
+    except (TypeError, ValueError):
+        raise ApiError(400, "要指定頁碼（page）", "bad_request")
+    return runner.start(page_draft_task, str(proj.root), n, page, str(body.get("profile") or "") or None,
+                        kind="page_draft", title="第 %d 章第 %d 頁整頁試稿" % (n, page)).summary()
+
+
+@router.get("/api/chapter/page_draft")
+def page_draft_preview(project: str = "", chapter_no: int = 1, page: int = 1):
+    """整頁試稿的 Layout JSON 預覽（不出圖）：看每格怎麼換算到整頁、預檢有沒有錯。"""
+    proj = open_project(project)
+    try:
+        built = page_draft.build(proj, proj.load_storyboard(chapter(chapter_no)), page)
+    except (page_draft.DraftError, ProjectError) as error:
+        raise ApiError(400, str(error), "bad_draft")
+    return {"width": built["width"], "height": built["height"], "panels": built["panels"], "validation": built["validation"], "doc": built["doc"]}
 
 
 RENDER_MAX_CANDIDATES = 12

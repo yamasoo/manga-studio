@@ -580,6 +580,7 @@
     /* ── 分頁 5：分鏡與出圖（comicframe + ComfyUI 完整 Profile / 模型 / Preset） ── */
     let comfyLists = null;
     let comfyGuess = null;
+    const wfScan = {};      // profile 名稱 → /comfy/workflow/scan 的結果（宣告式佔位符參數）
 
     function renderVision() {
       cfg.detect = cfg.detect || {};
@@ -617,6 +618,28 @@
           },
         }, "依 kind 自動挑模型");
 
+        const scanBtn = h("button", { class: "btn btn-sm", type: "button", onclick: async () => {
+          if (!(p.workflow || "").trim()) { CS.toast("請先填自訂 Workflow 路徑", "warn"); return; }
+          try {
+            wfScan[pname] = await FE.api("/api/system/comfy/workflow/scan?path=" + encodeURIComponent(p.workflow.trim()), { headers: feTokenHeaders() });
+            CS.toast(wfScan[pname].placeholders ? `找到 ${wfScan[pname].params.length} 個佔位符參數` : "沒有佔位符，沿用 KSampler 追溯模式");
+          } catch (err) { wfScan[pname] = null; CS.toast(String(err.message || err), "err"); }
+          render();
+        } }, "解析 workflow 參數");
+        const scanned = wfScan[pname];
+        const paramRows = scanned && scanned.placeholders ? [h("div", { class: "cs-prov-row", style: "margin-top:8px" },
+          h("div", { style: "font-weight:600;margin-bottom:6px" }, "Workflow 參數（{{名稱:預設}}；提示詞、種子、寬高由系統填入）"),
+          h("div", { class: "cs-g2" }, ...scanned.params.filter((q) => !scanned.builtin.includes(q.name)).map((q) => {
+            p.params = p.params || {};
+            const cur = p.params[q.name];
+            const label = q.required ? `${q.name}（必填）` : q.default !== null ? `${q.name}（預設 ${q.default}）` : q.name;
+            if (q.type === "boolean") {
+              return CS.field(label, h("input", { type: "checkbox", checked: cur === undefined ? String(q.default).toLowerCase() === "true" : !!cur, onchange: (e) => { p.params[q.name] = e.target.checked; } }));
+            }
+            return CS.field(label, h("input", { type: q.type === "number" ? "number" : "text", step: "any", value: cur === undefined ? (q.default ?? "") : cur,
+              oninput: (e) => { const v = e.target.value; if (v === "") delete p.params[q.name]; else p.params[q.name] = q.type === "number" ? Number(v) : v; } }));
+          })))] : [];
+
         const presetRows = presetNames.map((prName) => {
           const pr = p.presets[prName] || {};
           return h("div", { class: "cs-prov-row", style: "margin-top:8px" },
@@ -650,8 +673,9 @@
               CS.field("UNET 模型（unet）", h("input", { type: "text", list: "cs-comfy-unet", value: p.models.unet || "", oninput: (e) => { p.models.unet = e.target.value; } })),
               CS.field("CLIP 模型（clip）", h("input", { type: "text", list: "cs-comfy-clip", value: p.models.clip || "", oninput: (e) => { p.models.clip = e.target.value; } })),
               CS.field("VAE 模型（vae）", h("input", { type: "text", list: "cs-comfy-vae", value: p.models.vae || "", oninput: (e) => { p.models.vae = e.target.value; } })),
-              CS.field("自訂 Workflow 路徑（留空用內建）", h("input", { type: "text", value: p.workflow || "", oninput: (e) => { p.workflow = e.target.value; } })),
+              CS.field("自訂 Workflow 路徑（留空用內建）", h("div", { class: "cs-row" }, h("input", { type: "text", class: "grow", value: p.workflow || "", oninput: (e) => { p.workflow = e.target.value; } }), scanBtn)),
             ),
+            ...paramRows,
             CS.field("負面提示詞（negative）", h("textarea", { rows: 2, oninput: (e) => { p.negative = e.target.value; } }, p.negative || "")),
             ...presetRows,
           ),

@@ -247,14 +247,17 @@
           moreBtn, h("label", { class: "row t2c-inline" }, moreInput, "張"),
         ] : []));
 
+      const draftBtn = (pg) => h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "實驗性：只花一次出圖，預覽這一頁的格數節奏與構圖（不進候選、不影響選圖）；成品仍以逐格出圖為準",
+        onclick: () => T2C.run("/api/task/page_draft", { chapter: n, page: pg }) }, "整頁試稿（實驗）");
       const shownPages = single ? [activePage] : pages;
       const sections = shownPages.map((pg) => {
         const rows = data.panels.filter((p) => p.page === pg && matches(p));
         if (!rows.length) return null;
         return h("section", { class: "stack t2c-tight" },
-          single ? null : h("div", { class: "row" }, h("h2", { class: "t2c-h2 grow" }, `第 ${pg} 頁`),
-            h("button", { class: "btn btn-sm", type: "button", title: `這一頁每一格畫到 ${target()} 張（已經有的不重畫）`,
-              onclick: () => render({ page: pg }) }, `畫到 ${target()} 張`)),
+          single ? h("div", { class: "row" }, h("span", { class: "grow" }), draftBtn(pg))
+            : h("div", { class: "row" }, h("h2", { class: "t2c-h2 grow" }, `第 ${pg} 頁`), draftBtn(pg),
+              h("button", { class: "btn btn-sm", type: "button", title: `這一頁每一格畫到 ${target()} 張（已經有的不重畫）`,
+                onclick: () => render({ page: pg }) }, `畫到 ${target()} 張`)),
           h("div", { class: "pn-grid" }, rows.map((p) => panelCard(p))));
       }).filter(Boolean);
       listHost.replaceChildren(...(sections.length ? sections
@@ -288,6 +291,13 @@
       h("section", { class: "card stack" }, pageBar, filterBar, listHost)));
     draw();
 
+    // 整頁試稿（實驗）：任務結束後把圖放在視窗裡看；圖在 build/draft/，不是候選
+    T2C.onJobEnd(ctx, (job, r) => {
+      if (!r.draft) return;
+      FE.modal({ title: "整頁試稿（實驗：只看格數節奏與構圖，成品以逐格出圖為準）",
+        body: h("img", { src: T2C.img(r.draft), alt: r.draft, style: "max-width:100%;max-height:75vh;display:block;margin:auto" }),
+        foot: (done) => [h("button", { class: "btn", type: "button", onclick: () => done() }, "關閉")] });
+    }, n);
 
     /* ── 這一格的提示詞（1.23.0）── */
 
@@ -344,6 +354,7 @@
         h("p", { class: "muted t2c-small" },
           `profile ${info.profile}（${info.kind === "anima" ? "Anima" : info.kind === "moss" ? "MOSS-Image" : info.kind}）· 格式：${isMoss ? "MOSS 的 JSON" : "Anima 的標籤＋句子"} · ${info.width}×${info.height} · seed ${info.seeds.join("、")}`),
         ...(info.warnings || []).map((w) => h("div", { class: "alert alert-warn t2c-small" }, w)),
+        ...(info.validation || []).map((v) => h("div", { class: ["alert t2c-small", v.level === "error" ? "alert-err" : "alert-warn"] }, `${v.level === "error" ? "預檢錯誤" : "預檢警告"}：${v.path ? v.path + " — " : ""}${v.message}`)),
         h("label", { class: "field" }, h("span", { class: "t2c-small" }, "實際送出：正向（唯讀）"),
           area(pretty(info.positive), 6, { readonly: true })),
         h("label", { class: "field" }, h("span", { class: "t2c-small" }, "實際送出：負向（唯讀）"),
@@ -381,9 +392,12 @@
         h("figcaption", { class: "row t2c-tight" },
           h("span", { class: "grow t2c-small" }, `s${c.seed}`, c.preset ? h("span", { class: "chip" }, c.preset) : null,
             c.profile ? h("span", { class: "chip chip-info", title: `出圖 profile：${c.profile}` }, c.profile) : null,
+            c.edit ? h("span", { class: "chip chip-info", title: "局部修圖的結果（來源與標記記在 build/edit/）" }, "修圖版") : null,
             c.file === chosen ? T2C.chip("已選", "ok") : null),
           h("a", { class: "btn btn-sm btn-ghost", href: T2C.img(`${data.renders}/${c.file}`), target: "_blank", rel: "noopener", title: "看原圖" }, "原圖"),
-          h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "用同一個 seed 重畫（覆蓋這張）",
+          h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "在圖上畫標記，請編輯模型只改標記處（存成新候選）",
+            onclick: () => T2C.editImage({ chapter: n, file: c.file, url: T2C.img(`${data.renders}/${c.file}`) }) }, "修圖"),
+          c.edit ? null : h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "用同一個 seed 重畫（覆蓋這張）",
             onclick: async () => { if (await FE.confirm(`用 seed ${c.seed} 重畫並覆蓋 ${c.file}？`, { ok: "重畫" })) render({ panel: p.id, seed: c.seed, preset: c.preset || null, profile: c.profile || null }); } }, "重畫"),
           h("button", { class: "btn btn-sm btn-ghost", type: "button", disabled: c.file === chosen,
             title: c.file === chosen ? "已選中的那張不能刪；先改選別張" : "刪掉這張候選圖",
@@ -400,6 +414,8 @@
         h("div", { class: "row" }, h("b", {}, `第 ${p.page} 頁第 ${p.slot} 格`), h("code", { class: "t2c-small" }, p.id),
           h("span", { class: "muted t2c-small grow" }, `${p.gen_size[0]}×${p.gen_size[1]}`),
           p.stale ? h("span", { class: "chip chip-warn", title: (p.stale_reasons || []).join("\n") }, "過期：要重畫") : null,
+          p.precheck && p.precheck.errors ? h("span", { class: "chip chip-err", title: "MOSS Layout JSON 預檢有錯，出圖會被擋下；到「提示詞」看哪個欄位" }, `預檢錯誤 ${p.precheck.errors}`) : null,
+          p.precheck && !p.precheck.errors && p.precheck.warns ? h("span", { class: "chip chip-warn", title: "預檢警告：不擋出圖，但可能出廢圖；到「提示詞」看細節" }, `預檢警告 ${p.precheck.warns}`) : null,
           p.pick ? h("button", { class: "btn btn-sm", type: "button", onclick: () => cropDialog(p) }, `裁切${p.pick.zoom > 1 || p.pick.focus[0] !== 0.5 || p.pick.focus[1] !== 0.5 ? "（已調）" : ""}`) : null),
         exploring ? h("div", { class: "row t2c-tight" }, explore.map((cid) => T2C.chip(`探索用：還沒有 ${cid} 的卡片`, "warn"))) : null,
         exploring ? h("ul", { class: "t2c-small muted" }, (p.unresolved || []).map((row) => h("li", {},

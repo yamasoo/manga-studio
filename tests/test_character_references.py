@@ -214,8 +214,11 @@ def test_upload_image_posts_multipart_and_returns_load_name(tmp_path, monkeypatc
 # 4. render_jobs：profile 開啟 references 才注入；沒鉤子略過並記警告
 # ---------------------------------------------------------------------------
 
+_DOC = ('{"summary": {"caption": "x"}, "items": [], "bbox_coord_space": "abs_centralized", "bbox_format": "yxyx"}')
+
+
 def _job():
-    return {"id": "p001_k1", "page": 1, "slot": 1, "prompt": "{}", "auto_prompt": "{}", "moss_prompt": "{}",
+    return {"id": "p001_k1", "page": 1, "slot": 1, "prompt": _DOC, "auto_prompt": _DOC, "moss_prompt": _DOC,
             "caption": "", "subjects": [], "base_tags": "", "base_names": [], "prompt_edit": {},
             "negative": "", "width": 64, "height": 64, "seeds": [7],
             "characters": [{"id": "heroine", "outfit": "default"}], "fingerprint": {}}
