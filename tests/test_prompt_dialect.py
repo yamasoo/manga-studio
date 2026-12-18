@@ -90,3 +90,12 @@ def test_bible_hygiene_warnings():
     assert "pony tail" in text and "twin tails" in text and "抽象氣質詞" in text and "硬辨識標記" in text
     mono = bible_check.check_card({"id": "b", "name": "B", "look_en": "a 30-year-old man with red hair and blue eyes, a scar, lean build"}, mono=True)
     assert any("顏色詞" in i.message for i in mono)
+
+
+def test_generated_docs_pass_validation_for_every_template():
+    pages = layout.load_pages()
+    for name, tpl in pages["templates"].items():
+        page = {"page": 1, "template": name}
+        for slot, box in enumerate(tpl["panels"], 1):
+            job = t2c_compile.compile_panel(_project(), page, {"slot": slot, "shot": "wide", "scene": "x"}, box, _settings())
+            assert t2c_compile.moss_errors(job["validation"]) == [], (name, slot, job["validation"])

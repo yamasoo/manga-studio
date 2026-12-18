@@ -1944,5 +1944,11 @@
   "還沒設定修圖 workflow": "Edit workflow is not configured yet",
   "黑": "Black",
   "局部修圖：{0}": "Edit image: {0}",
-  "要改什麼？例如：把多出來的第六根手指拿掉": "What to change? e.g. remove the extra sixth finger"
+  "要改什麼？例如：把多出來的第六根手指拿掉": "What to change? e.g. remove the extra sixth finger",
+  "預檢錯誤 {0}": "Precheck errors {0}",
+  "預檢警告 {0}": "Precheck warnings {0}",
+  "MOSS Layout JSON 預檢有錯，出圖會被擋下；到「提示詞」看哪個欄位": "MOSS Layout JSON precheck found errors; rendering will be blocked. Open “Prompt” to see which field.",
+  "預檢警告：不擋出圖，但可能出廢圖；到「提示詞」看細節": "Precheck warnings do not block rendering but may waste a render. Open “Prompt” for details.",
+  "預檢錯誤": "Precheck error",
+  "預檢警告": "Precheck warning"
 }

@@ -581,10 +581,12 @@ def panels(project: str = "", chapter_no: int = Query(1, alias="chapter"), profi
     explore = {job["id"]: list(job.get("explore") or []) for job in jobs}
     unresolved = {job["id"]: list(job.get("unresolved") or []) for job in jobs}
     edited = {job["id"]: sorted(job.get("prompt_edit") or {}) for job in jobs}
+    checks = {job["id"]: _precheck(job) for job in jobs}
     data["panels"] = [dict(row, explore=explore.get(row["id"], []),
                            unresolved=unresolved.get(row["id"], []), stale=row["id"] in stale_ids,
                            stale_reasons=[r["message"] for r in stale_rows[row["id"]]["reasons"]] if row["id"] in stale_ids else [],
-                           prompt_edit=edited.get(row["id"], []))       # 1.23.0：這一格手動改了哪幾項提示詞
+                           prompt_edit=edited.get(row["id"], []),       # 1.23.0：這一格手動改了哪幾項提示詞
+                           precheck=checks.get(row["id"], {"errors": 0, "warns": 0}))
                       for row in data["panels"]]
     cfg = config()
     vision.attach_scores(proj, n, data, cfg)               # V6b：每個候選帶 qa（沒校對過是 null）
@@ -618,6 +620,13 @@ def _viewed_profile(cfg, proj, profile):
     return _project_profile(cfg, proj)
 
 
+def _precheck(job):
+    """出圖前預檢的件數（給卡片上的徽章）：MOSS Layout JSON 的 error／warn ＋ 編譯期警告（黑白溢色詞等）。"""
+    issues = job.get("validation") or []
+    return {"errors": len([i for i in issues if i["level"] == "error"]),
+            "warns": len([i for i in issues if i["level"] == "warn"]) + len(job.get("warnings") or [])}
+
+
 def _prompt_payload(proj, n, panel_id, profile=""):
     with guard():
         jobs = render.chapter_jobs(proj, n, panel=panel_id)
@@ -639,7 +648,9 @@ def _prompt_payload(proj, n, panel_id, profile=""):
         "positive": job["prompt"], "negative": t2c_compile.final_negative(job, viewed),
         "auto_positive": job["auto_prompt"], "auto_negative": t2c_compile.final_negative(dict(job, prompt_edit={}), viewed),
         "edit": {key: edit.get(key, "") for key in t2c_compile.PROMPT_EDIT_KEYS},
-        "width": job["width"], "height": job["height"], "seeds": job["seeds"], "warnings": warnings,
+        "width": job["width"], "height": job["height"], "seeds": job["seeds"], "warnings": warnings + list(job.get("warnings") or []),
+        # 送出前預檢（error 會擋下出圖，warn 只提醒）；只有 MOSS 格式才是 Layout JSON
+        "validation": t2c_compile.validate_moss_doc(job["prompt"], job["width"], job["height"]) if job["format"] == "moss" else [],
     }
 
 
