@@ -6,6 +6,7 @@ from typing import Optional
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Body, Depends, Request
+from fastapi.responses import StreamingResponse
 import httpx
 
 from fekit import ApiError
@@ -312,6 +313,79 @@ def comfy_ping():
         return {"ok": 200 <= r.status_code < 300, "url": url, "status": r.status_code}
     except Exception as err:
         return {"ok": False, "url": url, "error": str(err)}
+
+
+# ---- 診斷與即時同步 -------------------------------------------------------------------
+
+@router.get("/doctor")
+def system_doctor():
+    """一鍵診斷：ONNX 加速、ComfyUI 與各 profile、修圖 workflow、llama.cpp、模型檔、嵌字字型（同 `python -m studio.cli doctor`）。"""
+    from studio import doctor
+
+    with common.guard("doctor_failed", 400):
+        return doctor.run(common.cfg(), common.ROOT)
+
+
+def _live_state(project: str):
+    """目前的即時狀態：專案指紋、背景任務摘要、外部（CLI）任務。"""
+    from studio import events
+
+    root = Path(project) if project else None
+    if root is not None and not root.is_dir():
+        root = None
+    jobs = [{"id": j.get("id"), "kind": j.get("kind"), "title": j.get("title"), "status": j.get("status")}
+            for j in (_job_rows() or [])]
+    return {"revision": events.revision(root) if root else "", "jobs": jobs,
+            "external": events.external_tasks(root) if root else []}
+
+
+def _job_rows():
+    try:
+        return [j.summary() if hasattr(j, "summary") else j for j in common.runner.jobs()]
+    except Exception:
+        return []
+
+
+@router.get("/revision")
+def system_revision(project: str = ""):
+    """低頻輪詢的兜底：專案指紋變了就代表磁碟上有改動（SSE 斷線或漏事件時前端用它補）。"""
+    return _live_state(project)
+
+
+@router.get("/events")
+async def system_events(request: Request, project: str = "", once: bool = False):
+    """SSE：連上先送一次完整狀態（resync），之後只在專案指紋、任務或外部任務有變時送 state；每 15 秒一個 ping。
+    once=true 只送一次就結束（測試與 curl 用）。"""
+    import asyncio
+    import json as _json
+
+    from starlette.concurrency import run_in_threadpool
+
+    def frame(event, data):
+        return "event: %s\ndata: %s\n\n" % (event, _json.dumps(data, ensure_ascii=False))
+
+    async def stream():
+        last, idle = None, 0.0
+        while True:
+            if await request.is_disconnected():
+                return
+            state = await run_in_threadpool(_live_state, project)
+            if last is None:
+                yield frame("resync", state)
+                if once:
+                    return
+            elif state != last:
+                yield frame("state", state)
+                idle = 0.0
+            last = state
+            await asyncio.sleep(1.5)
+            idle += 1.5
+            if idle >= 15:
+                yield frame("ping", {"t": 0})
+                idle = 0.0
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
 @router.get("/comfy/workflow/scan", dependencies=[Depends(require_token)])
