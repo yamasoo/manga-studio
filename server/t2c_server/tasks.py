@@ -10,7 +10,7 @@ from fastapi import APIRouter, Body
 
 from fekit import ApiError, JobError, JobStopped
 
-from modules.t2c import adapt, bible, comfy, compose, edit, export, gpu, layout, letter, llm, qa, render, reverse, stale, vision, workspace
+from modules.t2c import adapt, bible, comfy, compose, edit, export, page_draft, gpu, layout, letter, llm, qa, render, reverse, stale, vision, workspace
 from modules.t2c.compile import CompileError
 from modules.t2c.project import ProjectError
 
@@ -466,6 +466,43 @@ def edit_info(project: str = "", chapter_no: int = 1, image: str = ""):
         base, was_edit = edit.root_of(proj.root, image)
         info.update(base=base, is_edit=was_edit)
     return info
+
+
+def page_draft_task(job, root, n, page, profile=None):
+    """整頁快速試稿（實驗）：一次推論預覽整頁節奏；結果在 build/draft/chNNN/，不進候選、不參與選圖。"""
+    proj = open_project(root)
+    cfg = config_or_fail()
+    try:
+        path = page_draft.render(proj, compose.chapter_name(n), proj.load_storyboard(n), page, cfg, profile=profile,
+                                 should_stop=lambda: job.stopping)
+    except (page_draft.DraftError, ProjectError) as error:
+        _stopped_or(job, error)
+    rel = path.relative_to(proj.root).as_posix()
+    out = _result("整頁試稿完成：%s" % path.name, proj, n)
+    out["draft"] = rel
+    return out
+
+
+@router.post("/api/task/page_draft")
+def start_page_draft(body: dict = Body(...)):
+    proj, n = body_project(body), chapter(body.get("chapter"))
+    try:
+        page = int(body.get("page"))
+    except (TypeError, ValueError):
+        raise ApiError(400, "要指定頁碼（page）", "bad_request")
+    return runner.start(page_draft_task, str(proj.root), n, page, str(body.get("profile") or "") or None,
+                        kind="page_draft", title="第 %d 章第 %d 頁整頁試稿" % (n, page)).summary()
+
+
+@router.get("/api/chapter/page_draft")
+def page_draft_preview(project: str = "", chapter_no: int = 1, page: int = 1):
+    """整頁試稿的 Layout JSON 預覽（不出圖）：看每格怎麼換算到整頁、預檢有沒有錯。"""
+    proj = open_project(project)
+    try:
+        built = page_draft.build(proj, proj.load_storyboard(chapter(chapter_no)), page)
+    except (page_draft.DraftError, ProjectError) as error:
+        raise ApiError(400, str(error), "bad_draft")
+    return {"width": built["width"], "height": built["height"], "panels": built["panels"], "validation": built["validation"], "doc": built["doc"]}
 
 
 RENDER_MAX_CANDIDATES = 12

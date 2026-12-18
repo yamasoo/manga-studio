@@ -1959,5 +1959,9 @@
   "{0}（必填）": "{0} (required)",
   "{0}（預設 {1}）": "{0} (default {1})",
   "專案檔案在外部有更新；存檔或放棄修改後會自動重新整理": "Project files were updated externally; the page will refresh once you save or discard your edits",
-  "外部任務進行中：{0}": "External task running: {0}"
+  "外部任務進行中：{0}": "External task running: {0}",
+  "中文備註（只給人看，不進提示詞）": "Note (human-only, not sent to the model)",
+  "整頁試稿（實驗）": "Whole-page draft (experimental)",
+  "實驗性：只花一次出圖，預覽這一頁的格數節奏與構圖（不進候選、不影響選圖）；成品仍以逐格出圖為準": "Experimental: one render to preview this page's panel rhythm and composition (not a candidate, does not affect picks). Final output still uses per-panel renders.",
+  "整頁試稿（實驗：只看格數節奏與構圖，成品以逐格出圖為準）": "Whole-page draft (experimental: rhythm and composition only; final output uses per-panel renders)"
 }

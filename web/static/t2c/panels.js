@@ -245,6 +245,8 @@
           h("button", { class: "btn btn-sm", type: "button", title: `這一頁每一格畫到 ${target()} 張（固定的前 ${target()} 個 seed，已經有的不重畫）`,
             onclick: () => render({ page: activePage }) }, `第 ${activePage} 頁畫到 ${target()} 張`),
           moreBtn, h("label", { class: "row t2c-inline" }, moreInput, "張"),
+          h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "實驗性：只花一次出圖，預覽這一頁的格數節奏與構圖（不進候選、不影響選圖）；成品仍以逐格出圖為準",
+            onclick: () => T2C.run("/api/task/page_draft", { chapter: n, page: activePage }) }, "整頁試稿（實驗）"),
         ] : []));
 
       const shownPages = single ? [activePage] : pages;
@@ -288,6 +290,13 @@
       h("section", { class: "card stack" }, pageBar, filterBar, listHost)));
     draw();
 
+    // 整頁試稿（實驗）：任務結束後把圖放在視窗裡看；圖在 build/draft/，不是候選
+    T2C.onJobEnd(ctx, (job, r) => {
+      if (!r.draft) return;
+      FE.modal({ title: "整頁試稿（實驗：只看格數節奏與構圖，成品以逐格出圖為準）",
+        body: h("img", { src: T2C.img(r.draft), alt: r.draft, style: "max-width:100%;max-height:75vh;display:block;margin:auto" }),
+        foot: (done) => [h("button", { class: "btn", type: "button", onclick: () => done() }, "關閉")] });
+    }, n);
 
     /* ── 這一格的提示詞（1.23.0）── */
 

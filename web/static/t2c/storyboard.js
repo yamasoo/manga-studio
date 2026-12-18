@@ -193,7 +193,8 @@
                 h("td", { class: "num" }, panel.slot),
                 h("td", {}, `${T2C.shot[panel.shot || "medium"] || panel.shot}${panel.angle && panel.angle !== "eye" ? "・" + (T2C.angle[panel.angle] || panel.angle) : ""}`),
                 h("td", {}, panel.location ? locName(panel.location) : h("span", { class: "muted" }, "－")),
-                h("td", {}, h("div", { class: "sb-scene" }, panel.scene || h("span", { class: "t2c-err" }, "（缺畫面）"))),
+                h("td", {}, panel.note ? h("div", { class: "sb-note", title: "中文備註（只給人看，不進提示詞）" }, panel.note) : null,
+                  h("div", { class: ["sb-scene", panel.note && "muted"] }, panel.scene || h("span", { class: "t2c-err" }, "（缺畫面）"))),
                 h("td", {}, (panel.characters || []).map((c) => charName(c.id)).join("、")),
                 h("td", { class: "sb-lines" }, (panel.bubbles || []).map((b) => h("div", {}, h("span", { class: "muted" }, `${T2C.kind[b.kind || "speech"]}${b.speaker ? "・" + charName(b.speaker) : ""}${b.offscreen ? "（畫面外）" : ""}：`), String(b.text || "").replace(/\n/g, "／"))))))))));
       }), h("div", { class: "row" }, h("button", { class: "btn btn-sm", type: "button", onclick: addPage }, "＋ 新增一頁"))].filter(Boolean));
@@ -428,7 +429,8 @@
               if (e.target.checked) panel.border = false; else delete panel.border;
               changed();
             } }), "無框出血（bleed）"),
-          h("div", { class: "sb-span" }, field("畫面（英文，不寫角色外觀）", text(panel.scene, (v) => { panel.scene = v; }, { multi: true, rows: 3 })))),
+          h("div", { class: "sb-span" }, field("畫面（英文，不寫角色外觀）", text(panel.scene, (v) => { panel.scene = v; }, { multi: true, rows: 3 }))),
+          h("div", { class: "sb-span" }, field("中文備註（只給人看，不進提示詞）", text(panel.note || "", (v) => { if (v.trim()) panel.note = v; else delete panel.note; })))),
         canvasEl,
         lists,
         FE.section("送給 MOSS 的提示詞（依目前的編輯即時編譯）", { color: "neutral", id: "ms-sb-prompt", collapsed: true }, promptEl));

@@ -138,3 +138,25 @@ def test_variants_validation_and_card_roundtrip():
     import yaml
     meta = yaml.safe_load(md.split("---")[1])
     assert meta["variants"]["age_10"]["head"] == {"replace": ["a 10-year-old boy", "short black hair"]}
+
+
+def test_page_draft_builds_valid_page_layout(tmp_path):
+    from modules.t2c import page_draft
+    pages = layout.load_pages()
+    name = next(k for k, v in pages["templates"].items() if len(v["panels"]) == 3)
+    cards = {"aya": {"id": "aya", "name": "Aya", "look_en": "a 19-year-old woman with long black hair and a mole, slim build"}}
+    project = _project(cards, {"candidates": 1, "style": "Black and white manga."})
+    project.pages = lambda: pages
+    board = {"pages": [{"page": 1, "template": name, "panels": [
+        {"slot": 1, "shot": "wide", "scene": "A harbor.", "characters": [{"id": "aya", "box": [0.3, 0.2, 0.7, 1]}]},
+        {"slot": 2, "shot": "close", "scene": "A hand."}, {"slot": 3, "shot": "medium", "scene": "A door."}]}]}
+    built = page_draft.build(project, board, 1)
+    assert t2c_compile.moss_errors(built["validation"]) == [], built["validation"]
+    assert built["width"] % 16 == 0 and built["height"] > built["width"]
+    frames = [i for i in built["doc"]["items"] if i["caption"].startswith("Panel ")]
+    assert len(frames) == 3 and len(built["doc"]["items"]) >= 4
+    chars = [i for i in built["doc"]["items"] if i["label"] == "character"]
+    f1 = frames[0]["bbox"]
+    assert chars and f1[0] <= chars[0]["bbox"][0] and chars[0]["bbox"][2] <= f1[2] + 1       # 角色框落在第 1 格的框內
+    with pytest.raises(page_draft.DraftError):
+        page_draft.build(project, board, 9)
