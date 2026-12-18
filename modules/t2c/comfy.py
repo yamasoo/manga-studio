@@ -23,6 +23,7 @@ workflow 沒有這種節點、或節點沒接線，就略過並記警告；沒�
 import hashlib
 import copy
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -520,6 +521,99 @@ def _req(base, path, data=None, timeout=30, raw=False):
     return payload if raw else json.loads(payload.decode("utf-8") or "{}")
 
 
+# ---------------------------------------------------------------------------
+# 宣告式佔位符：workflow 裡寫 "{{name}}" 或 "{{name:預設值}}"，不用改程式就能接任意 ComfyUI 工作流
+# （SamplerCustomAdvanced、Flux Guidance、ControlNet、編輯模型…）。有佔位符的 workflow 走這條路，
+# 沒有的照舊從 KSampler 往回追，既有 workflow 完全不受影響。
+# 內建參數：prompt、negative、seed、width、height；其餘由 params（或預設值）提供。
+# ---------------------------------------------------------------------------
+PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::([^{}]*))?\}\}")
+BUILTIN_PARAMS = ("prompt", "negative", "seed", "width", "height")
+NUMBER_NAMES = re.compile(r"^(steps?|cfg|seed|width|height|denoise|strength|guidance|scale|.*_(steps|cfg|strength|scale|denoise))$", re.I)
+BOOL_LITERALS = {"true": True, "false": False}
+
+
+def _infer_type(name, default):
+    if default is not None:
+        text = default.strip()
+        if text.lower() in BOOL_LITERALS:
+            return "boolean"
+        try:
+            float(text)
+            return "number"
+        except ValueError:
+            return "string"
+    return "number" if NUMBER_NAMES.match(name) else "string"
+
+
+def _coerce(value, kind, name):
+    if kind == "boolean":
+        if isinstance(value, bool):
+            return value
+        return str(value).strip().lower() in ("1", "true", "yes", "on")
+    if kind == "number":
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise ComfyError("工作流參數 %s 要是數字：%r" % (name, value))
+        return int(number) if number == int(number) else number
+    return str(value)
+
+
+def scan_placeholders(wf):
+    """掃描 workflow 裡所有 {{name}}／{{name:default}}，回傳 [{name, default, type, required, used_in}]。"""
+    found = {}
+    for nid, node in (wf or {}).items():
+        for key, value in ((node or {}).get("inputs") or {}).items():
+            if not isinstance(value, str):
+                continue
+            for match in PLACEHOLDER_RE.finditer(value):
+                name, default = match.group(1), match.group(2)
+                entry = found.setdefault(name, {"name": name, "default": None, "type": None, "used_in": []})
+                if default is not None and entry["default"] is None:
+                    entry["default"] = default.strip()
+                entry["used_in"].append("%s.%s" % (nid, key))
+    out = []
+    for entry in found.values():
+        entry["type"] = _infer_type(entry["name"], entry["default"])
+        entry["required"] = entry["default"] is None and entry["name"] not in BUILTIN_PARAMS
+        out.append(entry)
+    return out
+
+
+def has_placeholders(wf):
+    return bool(scan_placeholders(wf))
+
+
+def fill_placeholders(wf, values):
+    """回傳填好的 workflow 複本。優先序：values（呼叫端／專案參數）＞ 佔位符預設值。
+    整個字串就是一個佔位符時，依型別填成數字／布林；夾在文字中間時代換成文字。缺值丟 ComfyError。"""
+    wf = copy.deepcopy(wf)
+    specs = {e["name"]: e for e in scan_placeholders(wf)}
+    missing = [n for n, e in specs.items() if n not in (values or {}) and e["default"] is None]
+    if missing:
+        raise ComfyError("workflow 的佔位符沒有值也沒有預設值：%s（寫成 {{名稱:預設值}} 或在 params 提供）" % "、".join(sorted(missing)))
+
+    def resolve(name):
+        spec = specs[name]
+        raw = values[name] if name in (values or {}) and values[name] is not None else spec["default"]
+        if raw is None:
+            raise ComfyError("工作流參數 %s 沒有值" % name)
+        return _coerce(raw, spec["type"], name)
+
+    for node in wf.values():
+        inputs = (node or {}).get("inputs") or {}
+        for key, value in list(inputs.items()):
+            if not isinstance(value, str) or "{{" not in value:
+                continue
+            whole = PLACEHOLDER_RE.fullmatch(value.strip())
+            if whole:
+                inputs[key] = resolve(whole.group(1))
+            else:
+                inputs[key] = PLACEHOLDER_RE.sub(lambda m: str(resolve(m.group(1))), value)
+    return wf
+
+
 def _sampler(wf):
     found = [nid for nid, node in wf.items() if node.get("class_type") == "KSampler"]
     if len(found) != 1:
@@ -527,13 +621,37 @@ def _sampler(wf):
     return found[0]
 
 
+def _prepare_placeholders(wf, positive, negative, seed, width, height, prefix, preset, params):
+    values = {"prompt": positive, "negative": negative, "seed": int(seed), "width": int(width), "height": int(height)}
+    for key, name in (("steps", "steps"), ("cfg", "cfg"), ("sampler", "sampler_name"), ("scheduler", "scheduler")):
+        if preset and preset.get(key) is not None:
+            values[name] = preset[key]
+            values.setdefault(key, preset[key])
+    values.update({k: v for k, v in (params or {}).items() if v is not None})
+    specs = {e["name"] for e in scan_placeholders(wf)}
+    if "prompt" not in specs:
+        raise ComfyError("workflow 用了佔位符，但沒有 {{prompt}}（正向提示詞放哪裡？）")
+    wf = fill_placeholders(wf, values)
+    outputs = [nid for nid, node in wf.items() if node.get("class_type") in ("SaveImage", "PreviewImage")]
+    if not outputs:
+        raise ComfyError("workflow 裡沒有 SaveImage／PreviewImage")
+    if wf[outputs[0]]["class_type"] == "PreviewImage":
+        wf[outputs[0]]["inputs"].pop("filename_prefix", None)
+    else:
+        wf[outputs[0]]["inputs"]["filename_prefix"] = prefix
+    return wf, outputs[0]
+
+
 def prepare(wf, positive, negative, seed, width, height, models=None, prefix="text2comics/panel", preset=None,
-            loras=None, profile_name=None):
+            loras=None, profile_name=None, params=None):
     """回傳 (修改後的 workflow, 輸出節點 id)。不改動傳入的 wf。preset／loras 見 apply_preset。
+    workflow 含 {{佔位符}} 時改走 fill_placeholders（params 為額外參數），不再追 KSampler。
 
     profile_name 只用來把錯誤訊息寫清楚（哪一組 profile 少了模型檔名）。
     """
     wf = copy.deepcopy(wf)
+    if has_placeholders(wf):
+        return _prepare_placeholders(wf, positive, negative, seed, width, height, prefix, preset, params)
     apply_preset(wf, preset, loras)
     sid = _sampler(wf)
     ins = wf[sid]["inputs"]
