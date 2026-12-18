@@ -110,7 +110,7 @@ class Adapter:
         else:
             reply = self._chat(prov, messages, **kw)
             if reply.finish == "length":
-                raise llm.LLMError("輸出被截斷（超過 max_tokens）。請調高 max_output 或把工作切小。")
+                raise llm.LLMError("輸出被截斷（超過 max_tokens）。請調高 max_output、關閉或調低「思考強度」（思考內容也算在輸出額度內），或把工作切小。")
             data = reply.text
         self.usage["calls"] += 1
         for key in ("prompt_tokens", "completion_tokens"):

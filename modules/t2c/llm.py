@@ -161,13 +161,14 @@ def _check_key(prov):
 # 請求內容
 # ---------------------------------------------------------------------------
 def apply_reasoning(body, prov, stage):
-    """`prov["reasoning"]` = {"adapter": "deepseek"|"openai_effort"|"qwen_template"|"none", "<stage>": "off|low|medium|high|max"}。
-    沒有設定、或沒指定 stage 就不動請求。"""
+    """`prov["reasoning"]` = {"adapter": "deepseek"|"openai_effort"|"qwen_template"|"none", "default": "...", "<stage>": "off|low|medium|high|max"}。
+    階段沒單獨設定就用 "default"，都沒設定就當 off。沒有設定 adapter、或沒指定 stage 就不動請求
+    （DeepSeek 伺服器端預設是開著思考，思考內容會吃掉 max_output，所以用 DeepSeek 請設 adapter）。"""
     cfg = prov.get("reasoning") or {}
     adapter = cfg.get("adapter") or "none"
     if adapter == "none" or not stage:
         return
-    effort = cfg.get(stage) or "off"
+    effort = cfg.get(stage) or cfg.get("default") or "off"
     if adapter == "deepseek":
         if effort == "off":
             body["thinking"] = {"type": "disabled"}
@@ -485,7 +486,7 @@ def _gemini_build_body(prov, messages, json_mode=False, max_tokens=None, stage=N
 
     rcfg = prov.get("reasoning") or {}
     if (rcfg.get("adapter") or "none") == "gemini_thinking" and stage:
-        effort = rcfg.get(stage) or "off"
+        effort = rcfg.get(stage) or rcfg.get("default") or "off"
         budget = _GEMINI_THINK_BUDGET.get(effort, 0)
         tcfg = {"thinkingBudget": budget}
         if budget > 0:
@@ -728,7 +729,7 @@ def chat_json(prov, messages, fix_rounds=1, **kw):
     for round_ in range(fix_rounds + 1):
         reply = chat(prov, msgs, json_mode=True, **kw)
         if reply.finish == "length":
-            raise LLMError("輸出被截斷（超過 max_tokens）。請調高 max_output 或把工作切小。")
+            raise LLMError("輸出被截斷（超過 max_tokens）。請調高 max_output、關閉或調低「思考強度」（思考內容也算在輸出額度內），或把工作切小。")
         try:
             return parse_json(reply.text), reply
         except JSONParseError as err:

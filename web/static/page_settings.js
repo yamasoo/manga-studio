@@ -168,6 +168,47 @@
         ),
       );
 
+
+      /* 思考強度：adapter 決定怎麼送給該供應商；各階段沒單獨指定就用「預設」。
+         DeepSeek 伺服器預設是開著思考，思考內容會佔用最大輸出額度，所以建議關閉或調低。 */
+      const REASON_ADAPTERS = [
+        ["none", "不處理（用供應商預設）"],
+        ["deepseek", "DeepSeek（thinking 開關＋reasoning_effort）"],
+        ["openai_effort", "OpenAI 相容（reasoning_effort）"],
+        ["gemini_thinking", "Gemini（thinkingBudget）"],
+        ["qwen_template", "Qwen／llama.cpp（enable_thinking）"],
+      ];
+      const REASON_LEVELS = [["off", "關閉"], ["low", "低"], ["medium", "中"], ["high", "高"], ["max", "最高"]];
+      const REASON_STAGES = [
+        ["annotate", "切對話"], ["adapt", "改編規劃"], ["script", "漫畫劇本"],
+        ["storyboard", "分鏡生成"], ["bible", "視覺聖經"], ["qa", "看圖校對"],
+      ];
+      function reasoningBlock(p) {
+        const r = () => (p.reasoning = p.reasoning || { adapter: "none" });
+        const lvlSel = (key, blankLabel) => h(
+          "select",
+          { onchange: (e) => { if (e.target.value) r()[key] = e.target.value; else delete r()[key]; } },
+          blankLabel ? h("option", { value: "", selected: !(p.reasoning || {})[key] }, blankLabel) : null,
+          ...REASON_LEVELS.map(([v, l]) => h("option", { value: v, selected: ((p.reasoning || {})[key] || (blankLabel ? "" : "off")) === v }, l)),
+        );
+        return h(
+          "details",
+          Object.assign({ style: "margin-top:8px" }, (p.reasoning && p.reasoning.adapter && p.reasoning.adapter !== "none") ? { open: true } : {}),
+          h("summary", { style: "cursor:pointer;font-size:0.9rem" }, "思考強度（進階）"),
+          h(
+            "div",
+            { class: "cs-g2", style: "margin-top:8px" },
+            CS.field("思考方式（adapter）", h(
+              "select",
+              { onchange: (e) => { r().adapter = e.target.value; } },
+              ...REASON_ADAPTERS.map(([v, l]) => h("option", { value: v, selected: ((p.reasoning || {}).adapter || "none") === v }, l)),
+            )),
+            CS.field("預設強度", lvlSel("default")),
+            ...REASON_STAGES.map(([k, l]) => CS.field(l, lvlSel(k, "（跟隨預設）"))),
+          ),
+        );
+      }
+
       const provRows = providers.map((p, idx) => {
         const isOpen = expandedProvs.has(p.id);
         const isLocal = p.id === "llamacpp" || p.id === "local_ocr_llamacpp" || (p.base_url || "").includes("127.0.0.1:8080");
@@ -312,6 +353,7 @@
               h("input", { type: "checkbox", checked: p.json_mode !== false, onchange: (e) => { p.json_mode = !!e.target.checked; } }),
               h("span", {}, "支援 JSON 模式（response_format）"),
             ),
+            isLocal ? null : reasoningBlock(p),
           );
         }
 
