@@ -373,11 +373,12 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
     prompt = _moss_prompt(auto_prompt, edit)
     if edit.get("add") and not edit.get("replace"):
         doc = json.loads(prompt)
+    issues = validate_moss_doc(edit["replace"] if edit.get("replace") else doc, width, height)
     neg_edit = "|".join(edit.get(k, "") for k in ("negative_add", "negative_replace"))
     return {
         "id": pid, "page": page["page"], "slot": panel["slot"],
         "rect_px": list(rect), "width": width, "height": height,
-        "layout": doc, "prompt": prompt, "auto_prompt": auto_prompt, "prompt_edit": edit,
+        "layout": doc, "validation": issues, "prompt": prompt, "auto_prompt": auto_prompt, "prompt_edit": edit,
         # P3：moss_prompt 永遠是 MOSS 的 JSON（換格式時從這裡與 subjects 重算）；format 是 prompt／auto_prompt 目前的格式
         "moss_prompt": auto_prompt, "subjects": subjects, "caption": doc_caption, "format": "moss", "base_tags": base_tags,
         "base_names": list(settings.get("base_names") or []),
@@ -403,6 +404,85 @@ def compile_panel(project, page, panel, template_box, settings, default_break_fr
             "format": "",
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# MOSS Layout JSON 預檢：送進 ComfyUI 前先攔下線格式錯誤（error＝擋下出圖，warn＝可出圖但有風險）
+# ---------------------------------------------------------------------------
+MOSS_TOP_KEYS = {"summary", "items", "bbox_coord_space", "bbox_format"}
+MOSS_FORBIDDEN_KEYS = {"children", "parent", "id", "elements", "boxes", "layout"}
+MOSS_LABELS = {"object", "character", "text"}
+MOSS_MIN_BOX_PX = 40
+_HEX_COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
+def _issue(level, path, message):
+    return {"level": level, "path": path, "message": message}
+
+
+def validate_moss_doc(doc, width=None, height=None):
+    """檢查 MOSS Layout JSON（dict 或 JSON 字串），回傳 [{level: "error"|"warn", path, message}]。空清單＝通過。"""
+    out = []
+    if isinstance(doc, str):
+        try:
+            doc = json.loads(doc)
+        except ValueError as error:
+            return [_issue("error", "", "不是合法的 JSON：%s" % error)]
+    if not isinstance(doc, dict):
+        return [_issue("error", "", "最外層要是物件")]
+    for key in doc:
+        if key in MOSS_FORBIDDEN_KEYS:
+            out.append(_issue("error", key, "「%s」是 MOSS 會解析失敗的欄位，請移除" % key))
+        elif key not in MOSS_TOP_KEYS:
+            out.append(_issue("error", key, "最外層只能有 %s（多了「%s」）" % ("、".join(sorted(MOSS_TOP_KEYS)), key)))
+    if doc.get("bbox_coord_space") != layout.MOSS_COORD_SPACE:
+        out.append(_issue("error", "bbox_coord_space", "必須是 %s" % layout.MOSS_COORD_SPACE))
+    if doc.get("bbox_format") != layout.MOSS_BBOX_FORMAT:
+        out.append(_issue("error", "bbox_format", "必須是 %s" % layout.MOSS_BBOX_FORMAT))
+    summary = doc.get("summary")
+    if not isinstance(summary, dict) or not str(summary.get("caption") or "").strip():
+        out.append(_issue("error", "summary.caption", "缺少整格描述 summary.caption"))
+    for name, value in (("width", width), ("height", height)):
+        if value is not None and int(value) % 16:
+            out.append(_issue("error", name, "畫布%s %s 不是 16 的倍數" % ("寬" if name == "width" else "高", value)))
+    items = doc.get("items")
+    if not isinstance(items, list):
+        out.append(_issue("error", "items", "items 要是陣列"))
+        return out
+    for i, item in enumerate(items):
+        at = "items[%d]" % i
+        if not isinstance(item, dict):
+            out.append(_issue("error", at, "要是物件"))
+            continue
+        for key in item:
+            if key in MOSS_FORBIDDEN_KEYS:
+                out.append(_issue("error", "%s.%s" % (at, key), "「%s」是 MOSS 會解析失敗的欄位，請移除" % key))
+        label = item.get("label")
+        if label not in MOSS_LABELS:
+            out.append(_issue("error", at + ".label", "label 只能是 %s（目前 %r）" % ("、".join(sorted(MOSS_LABELS)), label)))
+        if label == "text":
+            if not str(item.get("text") or "").strip():
+                out.append(_issue("error", at + ".text", "label 為 text 的框一定要有 text"))
+            palette = item.get("palette")
+            if palette is not None and not (isinstance(palette, list) and all(isinstance(c, str) and _HEX_COLOR.match(c) for c in palette)):
+                out.append(_issue("error", at + ".palette", "palette 要是 #RRGGBB 的陣列"))
+        elif not str(item.get("caption") or "").strip():
+            out.append(_issue("warn", at + ".caption", "沒有 caption，模型不知道要畫什麼"))
+        box = item.get("bbox")
+        if not (isinstance(box, list) and len(box) == 4 and all(isinstance(v, int) and not isinstance(v, bool) for v in box)):
+            out.append(_issue("error", at + ".bbox", "bbox 要是四個整數 [y_min, x_min, y_max, x_max]"))
+            continue
+        y0, x0, y1, x1 = box
+        if not (y0 < y1 and x0 < x1):
+            out.append(_issue("error", at + ".bbox", "bbox 座標反了或寬高為 0（要 y_min<y_max 且 x_min<x_max）：%s" % box))
+        elif label != "text" and width and height and (
+                (y1 - y0) < MOSS_MIN_BOX_PX or (x1 - x0) < MOSS_MIN_BOX_PX):
+            out.append(_issue("warn", at + ".bbox", "框小於 %dpx，模型可能畫不出內容" % MOSS_MIN_BOX_PX))
+    return out
+
+
+def moss_errors(issues):
+    return [i for i in issues if i["level"] == "error"]
 
 
 def _moss_prompt(auto_prompt, edit):
