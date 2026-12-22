@@ -27,12 +27,21 @@
   // 章節頁的「嵌字」分頁：同一個編輯器畫進分頁底下；換頁留在章節頁。還沒有分鏡或選圖時給一句話，不整頁報錯。
   T2C.tabs = T2C.tabs || {};
   T2C.tabs.letter = async (ctx, body, { n }) => {
-    const page = parseInt(ctx.query.page || "1", 10) || 1;
+    const sharedKey = `chapter.page.${n}`;
+    const qPage = ctx.query.page ? parseInt(ctx.query.page, 10) : 0;
+    const stored = FE.store.get(sharedKey, null);
+    const page = qPage > 0
+      ? qPage
+      : (stored !== null && stored !== "all" && Number(stored) > 0 ? Number(stored) : 1);
+    if (qPage > 0) FE.store.set(sharedKey, qPage);
     try {
       await editor(ctx, {
         project: T2C.project(), chapter: n, page, embedded: true,
         mount: (node) => body.replaceChildren(node),
-        go: (next) => FE.go(FE.hash("chapter", next.chapter, { tab: "letter", page: next.page })),
+        go: (next) => {
+          FE.store.set(`chapter.page.${next.chapter}`, Number(next.page));
+          FE.go(FE.hash("chapter", next.chapter, { tab: "letter", page: next.page }));
+        },
       });
     } catch (error) {
       if (error.name === "AbortError") throw error;
@@ -120,7 +129,7 @@
       h("div", { class: "row" },
         opts.embedded ? null : h("h1", { class: "lt-title" }, "嵌字"),
         opts.embedded ? null : h("label", { class: "row lt-inline" }, "章", chapterInput),
-        h("label", { class: "row lt-inline" }, "頁", pageSelect),
+        T2C.pageNav({ pages: st.pages, current: st.page, onChange: (p) => goto({ page: p }) }) || h("label", { class: "row lt-inline" }, "頁", pageSelect),
         h("label", { class: "check" },
           h("input", {
             type: "checkbox", checked: st.guides,

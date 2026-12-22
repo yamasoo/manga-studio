@@ -54,6 +54,7 @@
       sel: null,              // {pi, ki}
       item: null,             // 框編輯器裡選中的 {type: "char"|"obj"|"sfx"|"bubble", index}
       picks: {},              // 格 id → 選圖檔名（框編輯器的底圖）
+      pickMeta: {},           // 格 id → { image, focus: [fx, fy], zoom }
       prompt: null,
       promptTimer: null,
     };
@@ -61,7 +62,15 @@
       const pn = await T2C.get("/api/chapter/panels", { chapter: n }, ctx);
       for (const p of pn.panels) {
         const name = (p.pick && p.pick.image) || (p.candidates[0] && p.candidates[0].file);
-        if (name) st.picks[p.id] = `${pn.renders}/${name}`;
+        if (name) {
+          st.picks[p.id] = `${pn.renders}/${name}`;
+          st.pickMeta[p.id] = {
+            image: name,
+            focus: (p.pick && Array.isArray(p.pick.focus) && p.pick.focus.length === 2) ? [Number(p.pick.focus[0]), Number(p.pick.focus[1])] : [0.5, 0.5],
+            zoom: (p.pick && Number(p.pick.zoom)) ? Number(p.pick.zoom) : 1.0,
+            fit_bg: (p.pick && p.pick.fit_bg) ? String(p.pick.fit_bg) : "white",
+          };
+        }
       }
     } catch (error) { if (error.name === "AbortError") throw error; }
 
@@ -98,10 +107,102 @@
     const issuesEl = h("div");
     const tablesEl = h("div", { class: "stack" });
     const editorEl = h("div", { class: "stack sb-editor" });
+    const availLangs = (() => {
+      const s = new Set();
+      if (st.board.lang) s.add(st.board.lang);
+      for (const pg of st.board.pages || []) {
+        for (const panel of pg.panels || []) {
+          for (const key of ["bubbles", "sfx"]) {
+            for (const item of panel[key] || []) {
+              if (item && item.i18n && typeof item.i18n === "object") {
+                for (const k of Object.keys(item.i18n)) if (k) s.add(k);
+              }
+            }
+          }
+        }
+      }
+      return Array.from(s).sort();
+    })();
+    const currentLang = (() => {
+      if (st.board.lang && availLangs.includes(st.board.lang)) return st.board.lang;
+      const votes = {};
+      for (const pg of st.board.pages || []) {
+        for (const panel of pg.panels || []) {
+          for (const key of ["bubbles", "sfx"]) {
+            for (const item of panel[key] || []) {
+              if (!item || !item.text || !item.i18n || typeof item.i18n !== "object") continue;
+              for (const [k, v] of Object.entries(item.i18n)) {
+                if (v === item.text) votes[k] = (votes[k] || 0) + 1;
+              }
+            }
+          }
+        }
+      }
+      const best = Object.entries(votes).sort((a, b) => b[1] - a[1])[0];
+      return best ? best[0] : (availLangs[0] || "");
+    })();
+    const langLabel = (code) => ({ "zh-TW": "繁體中文", ja: "日文", en: "English" }[code] || code);
+    const langSwitchEl = availLangs.length > 1
+      ? h("select", {
+          "aria-label": "分鏡台詞語言",
+          title: "在已保留的原文與譯文間即時切換整章台詞（不呼叫 LLM）",
+          onchange: async (e) => {
+            const target = e.target.value;
+            try {
+              const res = await T2C.post("/api/chapter/storyboard/switch-lang", { chapter: n, lang: target }, ctx);
+              FE.toast(`已切換整章台詞為 ${langLabel(res.lang)}（共 ${res.switched} 句）`, "ok");
+              FE.route();
+            } catch (err) { FE.fail(err); }
+          },
+        }, availLangs.map((code) => h("option", { value: code, selected: code === currentLang }, langLabel(code))))
+      : null;
+    if (langSwitchEl && currentLang) langSwitchEl.value = currentLang;
+    const translateBtn = h("button", {
+      class: "btn",
+      type: "button",
+      title: "批次翻譯分鏡台詞並保留原文於 i18n 欄位，可隨時切換語言",
+      onclick: () => {
+        const targetSel = h("select", {},
+          h("option", { value: "zh-TW", selected: true }, "繁體中文（zh-TW）"),
+          h("option", { value: "ja" }, "日文（ja）"),
+          h("option", { value: "en" }, "英文（en）"),
+        );
+        const sfxChk = h("input", { type: "checkbox" });
+        const forceChk = h("input", { type: "checkbox" });
+        FE.modal({
+          title: "翻譯分鏡台詞（保留原文可切換）",
+          body: h("div", { class: "stack t2c-tight" },
+            h("p", { class: "muted t2c-small" }, "會先把現有台詞備份到每個對話框的 i18n 欄位，翻譯後可直接用工具列下拉選單在原文與譯文間切換。"),
+            h("label", { class: "row t2c-tight" }, h("span", {}, "目標語言"), targetSel),
+            h("label", { class: "row t2c-tight t2c-small" }, sfxChk, "同時翻譯狀聲詞（sfx）"),
+            h("label", { class: "row t2c-tight t2c-small" }, forceChk, "強制覆蓋已翻譯的句子"),
+          ),
+          foot: (done) => [
+            h("button", { class: "btn", type: "button", onclick: () => done() }, "取消"),
+            h("button", {
+              class: "btn btn-primary",
+              type: "button",
+              onclick: async () => {
+                done();
+                T2C.run("/api/chapter/storyboard/translate", {
+                  chapter: n,
+                  target_lang: targetSel.value,
+                  include_sfx: sfxChk.checked,
+                  force: forceChk.checked,
+                });
+              },
+            }, "開始翻譯"),
+          ],
+        });
+      },
+    }, "翻譯台詞");
+
     body.replaceChildren(h("div", { class: "stack" },
       h("div", { class: "row" },
         h("span", { class: "muted grow" }, data.path),
         statusEl,
+        langSwitchEl,
+        translateBtn,
         h("button", { class: "btn", type: "button", onclick: () => discard() }, "放棄修改"),
         h("button", { class: "btn btn-primary", type: "button", onclick: () => save() }, "存檔"),
         h("a", { class: "btn btn-primary", href: FE.hash("chapter", n, { tab: "panels" }) }, "下一步：出圖 →")),
@@ -113,8 +214,22 @@
       issuesEl,
       h("div", { class: "sb-wrap" }, tablesEl, editorEl),
       h("details", { class: "card card-flat" }, h("summary", {}, "重新產生"), genRow)));
+    const sharedPageKey = `chapter.page.${n}`;
     const sbPageKey = `sb.page.${n}`;
-    let sbPage = FE.store.get(sbPageKey, 0);
+    let sbPage = (() => {
+      const shared = FE.store.get(sharedPageKey, null);
+      if (shared === "all") return "all";
+      if (shared !== null && Number.isFinite(Number(shared))) {
+        const idx = st.board.pages.findIndex((pg) => pg.page === Number(shared));
+        if (idx >= 0) return idx;
+      }
+      return FE.store.get(sbPageKey, 0);
+    })();
+    const saveSbPage = (val) => {
+      FE.store.set(sbPageKey, val);
+      if (val === "all") FE.store.set(sharedPageKey, "all");
+      else if (st.board.pages[val]) FE.store.set(sharedPageKey, st.board.pages[val].page);
+    };
     drawIssues();
     drawTables();
     drawEditor();
@@ -141,16 +256,16 @@
       const nav = total > 1 ? h("div", { class: "stack t2c-tight sb-pagenav" },
         h("div", { class: "row" },
           h("button", { class: "btn btn-sm", type: "button", disabled: showAll || sbPage <= 0, onclick: () => {
-            sbPage -= 1; FE.store.set(sbPageKey, sbPage);
+            sbPage -= 1; saveSbPage(sbPage);
             if (st.board.pages[sbPage] && st.board.pages[sbPage].panels.length) select(sbPage, 0); else drawTables();
           } }, "← 上一頁"),
           h("button", { class: "btn btn-sm", type: "button", disabled: showAll || sbPage >= total - 1, onclick: () => {
-            sbPage += 1; FE.store.set(sbPageKey, sbPage);
+            sbPage += 1; saveSbPage(sbPage);
             if (st.board.pages[sbPage] && st.board.pages[sbPage].panels.length) select(sbPage, 0); else drawTables();
           } }, "下一頁 →")),
         h("select", { "aria-label": "分鏡頁碼", onchange: (e) => {
           sbPage = e.target.value === "all" ? "all" : Number(e.target.value);
-          FE.store.set(sbPageKey, sbPage);
+          saveSbPage(sbPage);
           if (sbPage !== "all" && st.board.pages[sbPage] && st.board.pages[sbPage].panels.length) select(sbPage, 0);
           else drawTables();
         } },
@@ -432,6 +547,87 @@
           h("div", { class: "sb-span" }, field("畫面（英文，不寫角色外觀）", text(panel.scene, (v) => { panel.scene = v; }, { multi: true, rows: 3 }))),
           h("div", { class: "sb-span" }, field("中文備註（只給人看，不進提示詞）", text(panel.note || "", (v) => { if (v.trim()) panel.note = v; else delete panel.note; })))),
         canvasEl,
+        (() => {
+          const cid = currentId();
+          const meta = st.pickMeta[cid];
+          if (!meta || !meta.image) return null;
+          let fx = clamp(Number(meta.focus[0] || 0.5), 0, 1);
+          let fy = clamp(Number(meta.focus[1] || 0.5), 0, 1);
+          let zoom = clamp(Number(meta.zoom || 1.0), 0.5, 4.0);
+          let fitBg = meta.fit_bg || "white";
+          const cropUrl = () => `/api/chapter/crop.jpg?${new URLSearchParams({
+            project: T2C.project(), chapter: n, panel: cid, image: meta.image,
+            fx: fx.toFixed(3), fy: fy.toFixed(3), zoom: zoom.toFixed(2), fit_bg: fitBg, w: 420,
+          })}`;
+          const prevImg = h("img", {
+            src: cropUrl(),
+            alt: "裁切預覽",
+            title: "點擊畫面設定對焦中心",
+            style: "max-width:100%;max-height:220px;border:1px solid var(--line,#d5cfc3);border-radius:6px;cursor:crosshair;display:block",
+          });
+          const readout = h("span", { class: "muted t2c-small" });
+          const fxIn = h("input", { type: "range", min: "0", max: "1", step: "0.01", value: String(fx) });
+          const fyIn = h("input", { type: "range", min: "0", max: "1", step: "0.01", value: String(fy) });
+          const zIn = h("input", { type: "range", min: "0.5", max: "4", step: "0.05", value: String(zoom) });
+          const fitBgSel = select(fitBg, [["white", "純白"], ["blur", "模糊延伸"], ["black", "純黑"]], (v) => {
+            fitBg = v;
+            refreshCrop();
+          });
+          let cropTimer = null;
+          const refreshCrop = () => {
+            readout.textContent = `X ${fx.toFixed(2)} / Y ${fy.toFixed(2)} / Zoom ${zoom.toFixed(2)}×`;
+            clearTimeout(cropTimer);
+            cropTimer = setTimeout(() => { prevImg.src = cropUrl(); }, 120);
+          };
+          fxIn.addEventListener("input", () => { fx = Number(fxIn.value); refreshCrop(); });
+          fyIn.addEventListener("input", () => { fy = Number(fyIn.value); refreshCrop(); });
+          zIn.addEventListener("input", () => { zoom = Number(zIn.value); refreshCrop(); });
+          prevImg.addEventListener("click", (e) => {
+            const r = prevImg.getBoundingClientRect();
+            if (!r.width || !r.height) return;
+            fx = clamp((e.clientX - r.left) / r.width, 0, 1);
+            fy = clamp((e.clientY - r.top) / r.height, 0, 1);
+            fxIn.value = fx.toFixed(2);
+            fyIn.value = fy.toFixed(2);
+            refreshCrop();
+          });
+          refreshCrop();
+          return FE.section("人物對焦與縮放（Pan / Zoom）", { color: "neutral", id: "ms-sb-panzoom", collapsed: false },
+            h("div", { class: "stack t2c-tight" },
+              prevImg,
+              h("div", { class: "sb-grid" },
+                field("水平焦點 X", fxIn),
+                field("垂直焦點 Y", fyIn),
+                field("縮放 Zoom", zIn),
+                field("留白背景", fitBgSel),
+                readout),
+              h("div", { class: "row t2c-tight" },
+                h("button", {
+                  class: "btn btn-sm",
+                  type: "button",
+                  onclick: () => {
+                    fx = 0.5; fy = 0.5; zoom = 1.0; fitBg = "white";
+                    fxIn.value = "0.5"; fyIn.value = "0.5"; zIn.value = "1"; fitBgSel.value = "white";
+                    refreshCrop();
+                  },
+                }, "重設"),
+                h("button", {
+                  class: "btn btn-sm btn-primary",
+                  type: "button",
+                  onclick: async () => {
+                    try {
+                      await T2C.post("/api/chapter/pick", {
+                        chapter: n, panel: cid, image: meta.image,
+                        focus: [r3(fx), r3(fy)], zoom: Math.round(zoom * 100) / 100, fit_bg: fitBg,
+                      }, ctx);
+                      meta.focus = [r3(fx), r3(fy)];
+                      meta.zoom = Math.round(zoom * 100) / 100;
+                      meta.fit_bg = fitBg;
+                      FE.toast("已儲存這一格的對焦與縮放", "ok");
+                    } catch (err) { FE.fail(err); }
+                  },
+                }, "套用對焦與縮放"))));
+        })(),
         lists,
         FE.section("送給 MOSS 的提示詞（依目前的編輯即時編譯）", { color: "neutral", id: "ms-sb-prompt", collapsed: true }, promptEl));
       drawCanvas();

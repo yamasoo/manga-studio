@@ -15,7 +15,7 @@ from . import layout
 
 PICKS_VERSION = 1
 CANDIDATE_RE = re.compile(r"^(?P<id>.+)_s\d+(?:_[A-Za-z0-9-]+)?(?:__[A-Za-z0-9-]+)?\.png$")
-ZOOM_MIN, ZOOM_MAX = 1.0, 4.0
+ZOOM_MIN, ZOOM_MAX = 0.5, 4.0
 PLACEHOLDER = 200      # 沒有圖的格子的灰底
 
 
@@ -86,6 +86,11 @@ def check_pick(panel_id, entry):
     if not (ZOOM_MIN <= zoom <= ZOOM_MAX):
         raise ComposeError("%s：zoom 要在 %g–%g 之間，目前是 %g" % (where, ZOOM_MIN, ZOOM_MAX, zoom))
     out = {"image": image, "focus": [fx, fy], "zoom": zoom}
+    fit_bg = entry.get("fit_bg")
+    if fit_bg not in (None, "", "white"):
+        if fit_bg not in ("white", "blur", "black"):
+            raise ComposeError("%s：fit_bg 要是 white、blur 或 black，目前是 %r" % (where, fit_bg))
+        out["fit_bg"] = fit_bg
     explore = entry.get("explore")
     if explore not in (None, []):
         if not isinstance(explore, list) or not all(isinstance(x, str) and x for x in explore):
@@ -162,10 +167,52 @@ def crop_window(src_size, size, focus=(0.5, 0.5), zoom=1.0):
     return [left / src_size[0], top / src_size[1], right / src_size[0], bottom / src_size[1]]
 
 
-def crop_cover(img, size, focus=(0.5, 0.5), zoom=1.0):
-    """把 img 裁成 size=(w, h)（cover 裁切，見 crop_box）。"""
-    box = crop_box(img.size, size, focus, zoom)
-    return img.resize((int(size[0]), int(size[1])), Image.LANCZOS, box=box)
+def crop_cover(img, size, focus=(0.5, 0.5), zoom=1.0, fit_bg="white"):
+    """把 img 裁成 size=(w, h)（zoom>=1 用 cover 裁切；zoom<1 依 fit_bg 留白／模糊背景／黑底）。"""
+    w, h = int(size[0]), int(size[1])
+    z = float(zoom)
+    if z >= 1.0:
+        box = crop_box(img.size, (w, h), focus, z)
+        return img.resize((w, h), Image.LANCZOS, box=box)
+    src_w, src_h = img.size
+    scale = max(w / src_w, h / src_h) * max(ZOOM_MIN, z)
+    nw = max(1, int(round(src_w * scale)))
+    nh = max(1, int(round(src_h * scale)))
+    resized = img.resize((nw, nh), Image.LANCZOS)
+    if fit_bg == "blur":
+        from PIL import ImageFilter, ImageEnhance
+
+        cover_box = crop_box(img.size, (w, h), focus, 1.0)
+        canvas = img.resize((w, h), Image.LANCZOS, box=cover_box)
+        radius = max(8, int(round(min(w, h) * 0.04)))
+        canvas = canvas.filter(ImageFilter.GaussianBlur(radius=radius))
+        canvas = ImageEnhance.Brightness(canvas).enhance(0.92 if img.mode in ("L", "1") else 0.85)
+    elif fit_bg == "black":
+        bg = 0 if img.mode in ("L", "1") else (0, 0, 0, 255) if img.mode == "RGBA" else (0, 0, 0)
+        canvas = Image.new(img.mode, (w, h), bg)
+    else:
+        bg = 255 if img.mode in ("L", "1") else (255, 255, 255, 255) if img.mode == "RGBA" else (255, 255, 255)
+        canvas = Image.new(img.mode, (w, h), bg)
+    # 依 focus 決定縮小後的畫面在格子內的對齊偏移，避免超出時被裁掉
+    if nw >= w:
+        src_x = int(round(min(max(focus[0] * nw - w / 2.0, 0.0), nw - w)))
+        dst_x = 0
+        crop_w = w
+    else:
+        src_x = 0
+        dst_x = (w - nw) // 2
+        crop_w = nw
+    if nh >= h:
+        src_y = int(round(min(max(focus[1] * nh - h / 2.0, 0.0), nh - h)))
+        dst_y = 0
+        crop_h = h
+    else:
+        src_y = 0
+        dst_y = (h - nh) // 2
+        crop_h = nh
+    patch = resized.crop((src_x, src_y, src_x + crop_w, src_y + crop_h))
+    canvas.paste(patch, (dst_x, dst_y))
+    return canvas
 
 
 # ---- 組版 --------------------------------------------------------------------------
@@ -255,6 +302,7 @@ def page_panels(project, chapter, page, pages_data, picks):
             raise ComposeError("%s：選的圖不存在：%s" % (where, source))
         focus = pick["focus"] if pick else [0.5, 0.5]
         zoom = pick["zoom"] if pick else 1.0
+        fit_bg = pick.get("fit_bg", "white") if pick else "white"
         window = [0.0, 0.0, 1.0, 1.0]
         if source is None:
             warnings.append("%s：沒有任何候選圖（renders/%s/ 裡找不到 %s_s*.png），先放灰底" % (where, chapter_name(chapter), pid))
@@ -265,7 +313,7 @@ def page_panels(project, chapter, page, pages_data, picks):
             except OSError as error:
                 raise ComposeError("%s：讀不了圖 %s（%s）" % (where, source.name, error))
         result.append({"slot": slot, "id": pid, "where": where, "panel": panel, "rect": rect, "source": source,
-                       "focus": focus, "zoom": zoom, "window": window,
+                       "focus": focus, "zoom": zoom, "fit_bg": fit_bg, "window": window,
                        "bleed": sorted(edges), "z": z_layer,
                        "poly": None if poly is None else [[round(x, 2), round(y, 2)] for x, y in poly]})
     return result, warnings
@@ -362,7 +410,7 @@ def compose_page(project, chapter, page, pages_data, picks, gray=None, numbers=F
             try:
                 with Image.open(source) as img:
                     img.load()
-                    tile = crop_cover(img.convert("L" if gray else "RGB"), size, info["focus"], info["zoom"])
+                    tile = crop_cover(img.convert("L" if gray else "RGB"), size, info["focus"], info["zoom"], fit_bg=info.get("fit_bg", "white"))
                     if use_finish:
                         masks = _region_masks(project, source, need_masks, size, info, where, region_missing, region_errors)
                         tile = finish_mod.apply_finish(tile, fin, **masks)

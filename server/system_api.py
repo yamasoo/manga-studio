@@ -474,6 +474,95 @@ def delete_model(model_id: str):
     return {"ok": True, "removed": removed}
 
 
+_PIP_GROUPS = {
+    "video": {
+        "title": "安裝動畫轉漫畫選配套件（requirements-video.txt）",
+        "args": ["-r", "requirements-video.txt"],
+    },
+    "pdf": {
+        "title": "安裝 PDF 匯入支援（pypdfium2）",
+        "args": ["pypdfium2>=4.30"],
+    },
+}
+
+
+def _pip_install_job(job, group: str):
+    import subprocess
+    import sys
+
+    spec = _PIP_GROUPS[group]
+    cmd = [sys.executable, "-m", "pip", "install", *spec["args"]]
+    job.set(phase="installing", progress=(10, 100), note=spec["title"] + "…")
+    proc = subprocess.run(
+        cmd,
+        cwd=str(common.ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip()[-400:]
+        raise RuntimeError("pip 安裝失敗（code %d）：%s" % (proc.returncode, tail))
+    job.set(progress=(100, 100), note="安裝完成")
+    return {"group": group, "ok": True}
+
+
+@router.post("/packages/install")
+def install_optional_packages(body: Optional[dict] = Body(default=None)):
+    group = str((body or {}).get("group") or "").strip().lower()
+    spec = _PIP_GROUPS.get(group)
+    if not spec:
+        raise ApiError(400, "不支援的套件分組：%s" % group, "bad_group")
+    job = common.runner.start(
+        _pip_install_job, group, kind="pip_install", title=spec["title"]
+    )
+    return {"job": job.summary()}
+
+
+@router.get("/update/info")
+def update_info():
+    from studio import updater
+    c = common.cfg()
+    ch = updater.normalize_channel((c.get("update") or {}).get("channel"))
+    return {
+        "current": updater.current_info(common.ROOT),
+        "channel": ch,
+        "status": updater.read_status(common.ROOT),
+    }
+
+
+@router.get("/update/check")
+def update_check(channel: str = ""):
+    from studio import updater
+    c = common.cfg()
+    ch = channel or (c.get("update") or {}).get("channel") or "stable"
+    return updater.check_update(common.ROOT, ch)
+
+
+@router.post("/update/apply")
+def update_apply(request: Request, body: Optional[dict] = Body(default=None)):
+    import os
+    import threading
+    from studio import updater
+
+    data = body or {}
+    c = common.cfg()
+    ch = str(data.get("channel") or (c.get("update") or {}).get("channel") or "stable")
+    port = int(data.get("port") or (request.url.port or 8010))
+    with common.guard("update_error", 400):
+        res = updater.start_update(common.ROOT, ch, port=port)
+
+    if data.get("restart", True):
+        def _exit_soon():
+            import time
+            time.sleep(0.8)
+            os._exit(0)
+        threading.Thread(target=_exit_soon, daemon=True).start()
+    return res
+
+
 @router.get("/jobs/history")
 def jobs_history(limit: int = 50):
     from studio import jobs as studio_jobs

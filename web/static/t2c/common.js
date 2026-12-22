@@ -165,4 +165,45 @@
       return T2C.run("/api/task/batch", { chapter, stages: chosen, force: force.checked, preset: preset.value || null, pages: pages.value ? Number(pages.value) : null });
     });
   };
+
+  /** 統一翻頁列：← 上一頁 [第 N 頁 ▾] 下一頁 → [頁碼] [跳頁] */
+  T2C.pageNav = function (opts) {
+    const pages = opts.pages || [];
+    const total = pages.length;
+    if (total <= 1) return null;
+    const cur = opts.current;
+    const idx = pages.indexOf(cur);
+    const go = (val) => { if (opts.onChange) opts.onChange(val); };
+    const sel = h("select", {
+      "aria-label": "頁碼",
+      onchange: (e) => go(Number(e.target.value)),
+    }, pages.map((n) => h("option", { value: String(n), selected: n === cur }, `第 ${n} 頁`)));
+    const jumpIn = h("input", {
+      type: "number",
+      min: "1",
+      max: String(pages[total - 1] || total),
+      placeholder: "頁碼",
+      style: "width:68px",
+      onkeydown: (e) => {
+        if (e.key === "Enter") {
+          const target = parseInt(jumpIn.value, 10);
+          if (pages.includes(target)) go(target);
+        }
+      },
+    });
+    const jumpBtn = h("button", {
+      class: "btn btn-sm",
+      type: "button",
+      onclick: () => {
+        const target = parseInt(jumpIn.value, 10);
+        if (pages.includes(target)) go(target);
+      },
+    }, "跳頁");
+    return h("div", { class: "row t2c-tight t2c-pagenav" },
+      h("button", { class: "btn btn-sm", type: "button", disabled: idx <= 0, onclick: () => go(pages[idx - 1]) }, "← 上一頁"),
+      sel,
+      h("button", { class: "btn btn-sm", type: "button", disabled: idx < 0 || idx >= total - 1, onclick: () => go(pages[idx + 1]) }, "下一頁 →"),
+      jumpIn,
+      jumpBtn);
+  };
 })();

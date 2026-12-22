@@ -98,7 +98,35 @@
         );
       });
 
-      ctx.view(h("div", { class: "cs-page" }, head, ...sections));
+      const extra = data.extra_resources || [];
+      const extraSection = extra.length
+        ? FE.section("獨立環境與進階選配資源（需手動／獨立 venv）", {
+            color: "warn", id: "ms-models-extra", sub: `${extra.filter((x) => x.installed).length}/${extra.length}`,
+          },
+            h("div", { class: "cs-grid" },
+              ...extra.map((x) =>
+                h("div", { class: "cs-card" },
+                  h("div", { class: "cs-card-title" },
+                    h("span", {}, x.name),
+                    CS.badge(
+                      x.installed ? ("權重已就緒 " + x.size_mb + " MB") : "未偵測到權重",
+                      x.installed ? "ok" : "warn",
+                    ),
+                    CS.badge(x.runtime_ok ? "獨立 Python 就緒" : "未設定 Python", x.runtime_ok ? "ok" : "warn"),
+                  ),
+                  h("p", { class: "cs-sub" }, x.notes || ""),
+                  x.license ? h("div", { class: "cs-sub" }, "授權：" + x.license) : null,
+                  h("div", { class: "cs-sub cs-mono" }, x.path || ""),
+                  h("div", { class: "cs-row" },
+                    h("a", { class: "btn btn-sm", href: "#/settings" }, "前往設定頁管理 →"),
+                  ),
+                ),
+              ),
+            ),
+          )
+        : null;
+
+      ctx.view(h("div", { class: "cs-page" }, head, ...sections, extraSection));
     }
 
     await render();

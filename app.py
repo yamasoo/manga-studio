@@ -48,7 +48,7 @@ app.include_router(fs_api.router)
 app.include_router(projects_api.router)
 
 # 可選模組 Router（隨階段掛載）
-for _mod_name in ("frames_api", "translate_api", "create_api"):
+for _mod_name in ("frames_api", "translate_api", "create_api", "video_api"):
     try:
         _mod = __import__("server." + _mod_name, fromlist=["router"])
         app.include_router(_mod.router)

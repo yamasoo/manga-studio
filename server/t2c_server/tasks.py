@@ -444,8 +444,58 @@ def start_edit(body: dict = Body(...)):
     proj, n = body_project(body), chapter(body.get("chapter"))
     image = str(body.get("image") or "")
     seed = int(body["seed"]) if body.get("seed") not in (None, "") else None
-    return runner.start(edit_task, str(proj.root), n, image, body.get("request"), body.get("marks"), seed,
+    req_text = str(body.get("prompt_override") or body.get("request") or "").strip()
+    denoise = body.get("denoise")
+    if denoise not in (None, ""):
+        try:
+            d_val = max(0.15, min(0.95, float(denoise)))
+            req_text = (req_text + f"\n[denoise={d_val:.2f}]").strip()
+        except (TypeError, ValueError):
+            pass
+    marks = body.get("marks") or []
+    return runner.start(edit_task, str(proj.root), n, image, req_text, marks, seed,
                         kind="edit", title="第 %d 章局部修圖：%s" % (n, image)).summary()
+
+
+@router.post("/api/edit/describe")
+def edit_describe(body: dict = Body(...)):
+    """用 Vision LLM 看圖反推基礎 prompt，並可選擇性整合使用者輸入的調整需求。"""
+    import base64
+    from io import BytesIO
+    from PIL import Image as PILImage
+    from modules.t2c import llm as t2c_llm
+
+    proj, n = body_project(body), chapter(body.get("chapter"))
+    image = str(body.get("image") or "").strip()
+    adjust = str(body.get("request") or "").strip()
+    if not image or Path(image).name != image:
+        raise ApiError(400, "不合法的圖檔名稱", "bad_image")
+    src = proj.root / "renders" / compose.chapter_name(n) / image
+    if not src.is_file():
+        raise ApiError(404, "找不到圖檔：%s" % image, "not_found")
+    cfg = config_or_fail()
+    v_cfg = cfg.get("vision") or cfg.get("llm") or {}
+    if not (v_cfg.get("base_url") or v_cfg.get("model")):
+        raise ApiError(400, "尚未設定 Vision LLM（請至設定頁填寫）", "no_vision_llm")
+    try:
+        with PILImage.open(src) as im:
+            im = im.convert("RGB")
+            im.thumbnail((768, 768))
+            buf = BytesIO()
+            im.save(buf, format="JPEG", quality=85)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        prompt_ask = (
+            "Describe this anime/manga frame concisely in English as an image-generation prompt "
+            "(subject, pose, expression, clothing, framing, background, lighting)."
+        )
+        if adjust:
+            prompt_ask += f"\nThen merge in the following requested modification: {adjust}\nReturn ONLY the final prompt text."
+        else:
+            prompt_ask += "\nReturn ONLY the prompt text."
+        text = t2c_llm.ask_vision(v_cfg, prompt_ask, b64, mime="image/jpeg")
+        return {"ok": True, "prompt": str(text or "").strip()}
+    except Exception as error:
+        raise ApiError(400, "Vision LLM 分析失敗：%s" % error, "vision_failed")
 
 
 @router.get("/api/edit/info")

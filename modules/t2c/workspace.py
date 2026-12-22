@@ -761,6 +761,8 @@ def normalize_storyboard(doc, n):
         pages.append(entry)
     _no_duplicates(pages)
     out = {"version": 1, "chapter": int(n), "title": str(doc.get("title") or "")}
+    if doc.get("lang"):
+        out["lang"] = str(doc["lang"]).strip()
     out["pages"] = pages
     return out
 
@@ -1086,8 +1088,8 @@ def refresh_pick_explore(project, n, jobs, written):
     return changed
 
 
-def set_pick(project, n, panel_id, image=None, focus=None, zoom=None, clear=False):
-    """改一格的選圖、焦點、放大（立刻寫 picks/）。換圖時焦點、放大回到預設。回傳這一格的新紀錄（clear 時是 None）。
+def set_pick(project, n, panel_id, image=None, focus=None, zoom=None, fit_bg=None, clear=False):
+    """改一格的選圖、焦點、放大、留白背景（立刻寫 picks/）。換圖時焦點、放大回到預設。回傳這一格的新紀錄（clear 時是 None）。
     探索用的格也可以選（P4，D30 取代 D2 的「不進 picks」）：換圖時記下這時候沒有卡片的角色（explore）；
     只改焦點、放大時保留原本的紀錄。"""
     n = _chapter(n)
@@ -1113,6 +1115,11 @@ def set_pick(project, n, panel_id, image=None, focus=None, zoom=None, clear=Fals
         entry["focus"] = focus
     if zoom is not None:
         entry["zoom"] = zoom
+    if fit_bg is not None:
+        if fit_bg in ("", "white"):
+            entry.pop("fit_bg", None)
+        else:
+            entry["fit_bg"] = fit_bg
     try:
         entry = compose.check_pick(panel_id, entry)
     except compose.ComposeError as error:

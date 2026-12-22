@@ -140,13 +140,82 @@ def check_comfy(cfg):
     return out
 
 
+def check_ffmpeg():
+    import shutil
+    ff = shutil.which("ffmpeg")
+    fp = shutil.which("ffprobe")
+    if ff and fp:
+        return [_item("ffmpeg", "ok", "ffmpeg / ffprobe 就緒", ff)]
+    missing = [name for name, path in (("ffmpeg", ff), ("ffprobe", fp)) if not path]
+    return [_item("ffmpeg", "warn", "缺少 %s" % " / ".join(missing),
+                  "動畫轉漫畫切鏡、字幕抽取與影片探測需要",
+                  "Windows 可執行 winget install Gyan.FFmpeg，或將 ffmpeg/bin 加入系統 PATH")]
+
+
+def check_optional_packages():
+    import importlib.util
+
+    def _has(mod: str) -> bool:
+        return importlib.util.find_spec(mod) is not None
+
+    out = []
+    has_pdf = _has("pypdfium2") or _has("fitz")
+    pdf_detail = "pypdfium2" if _has("pypdfium2") else ("pymupdf" if _has("fitz") else "")
+    out.append(_item(
+        "opt_pdf",
+        "ok" if has_pdf else "warn",
+        "PDF 匯入支援就緒" if has_pdf else "未安裝 PDF 匯入套件",
+        pdf_detail if has_pdf else "直接匯入 PDF 漫畫需要 pypdfium2 或 pymupdf",
+        "" if has_pdf else "pip install pypdfium2（或於設定頁一鍵安裝）",
+    ))
+
+    video_pkgs = [("scenedetect", "PySceneDetect"), ("yt_dlp", "yt-dlp"), ("faster_whisper", "faster-whisper")]
+    found = [label for mod, label in video_pkgs if _has(mod)]
+    miss = [label for mod, label in video_pkgs if not _has(mod)]
+    if not miss:
+        out.append(_item("opt_video", "ok", "動畫轉漫畫選配套件齊全", "、".join(found)))
+    else:
+        out.append(_item(
+            "opt_video",
+            "warn",
+            "動畫轉漫畫缺少 %d 個選配套件" % len(miss),
+            "缺少：%s%s" % ("、".join(miss), ("；已安裝：" + "、".join(found)) if found else ""),
+            "pip install -r requirements-video.txt（或於設定頁一鍵安裝）",
+        ))
+    return out
+
+
+def check_magi(cfg, root):
+    from studio import models_mgr
+    rows = models_mgr.extra_resources(cfg, root)
+    magi = next((r for r in rows if r.get("id") == "magiv2"), None)
+    if not magi:
+        return []
+    if magi["installed"] and magi["runtime_ok"]:
+        return [_item("magi", "ok", "Magi v2 權重與獨立環境就緒", "%s（%.0f MB）" % (magi["path"], magi["size_mb"]))]
+    parts = []
+    if magi["installed"]:
+        parts.append("已找到權重（%.0f MB）" % magi["size_mb"])
+    else:
+        parts.append("未找到 Magi v2 權重")
+    if magi["runtime_ok"]:
+        parts.append("獨立 Python 就緒")
+    else:
+        parts.append("未設定獨立 magi.python")
+    return [_item("magi", "warn", "Magi v2 尚未完全就緒（選配）", "；".join(parts),
+                  "於獨立 venv 安裝 requirements-magi.txt，並在設定頁「翻譯與 OCR」指定 magi.python")]
+
+
 def run(cfg, root) -> dict:
     root = Path(root)
     items = []
     items += _safe(check_python, "python", "Python")
     items += _safe(check_onnx, "onnx", "ONNX Runtime")
     items += _safe(check_font, "font", "嵌字字型")
+    items += _safe(check_ffmpeg, "ffmpeg", "ffmpeg / ffprobe")
+    items += _safe(check_optional_packages, "optional_pkgs", "選配 Python 套件")
     items += _safe(lambda: check_models(cfg, root), "models", "模型檔")
+    items += _safe(lambda: check_magi(cfg, root), "magi", "Magi v2")
     items += _safe(lambda: check_llama(cfg, root), "llama", "llama.cpp")
     items += _safe(lambda: check_comfy(cfg), "comfy", "ComfyUI")
     worst = max((LEVELS[i["level"]] for i in items), default=0)

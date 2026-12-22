@@ -1,0 +1,9 @@
+# Magi v2 角色偵測獨立虛擬環境（models/magi/venv）專用相依套件
+# 請安裝在獨立 venv，勿混入主環境 requirements.txt。
+# 授權提醒：ragavsachdeva/magiv2 僅限個人、研究、非商業用途。
+numpy
+pillow
+huggingface_hub>=0.23,<1.0
+safetensors
+torch
+transformers

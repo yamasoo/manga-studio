@@ -188,6 +188,42 @@ def find_installed(model_id: str, cfg: dict, root: Path = studio_config.ROOT) ->
     return None
 
 
+def extra_resources(cfg: dict, root: Path = studio_config.ROOT) -> list[dict]:
+    """回報非單檔 HTTP 下載的選配資源狀態（例如 Magi v2 獨立環境與權重）。"""
+    mdir = studio_config.models_dir(cfg, root)
+    magi_cfg = cfg.get("magi") if isinstance(cfg.get("magi"), dict) else {}
+    magi_py = str(magi_cfg.get("python") or "").strip()
+    venv_py = mdir / "magi" / "venv" / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+    active_py = Path(magi_py) if magi_py else venv_py
+    py_ok = active_py.is_file()
+
+    weights_dirs = [mdir / "magiv2", mdir / "magi" / "hf"]
+    weight_found = None
+    weight_bytes = 0
+    for wd in weights_dirs:
+        if wd.is_dir():
+            files = [p for p in wd.rglob("*") if p.is_file() and p.suffix.lower() in (".bin", ".safetensors")]
+            if files:
+                weight_found = wd
+                weight_bytes = sum(p.stat().st_size for p in files)
+                break
+
+    return [
+        {
+            "id": "magiv2",
+            "module": "translate",
+            "name": "Magi v2 角色偵測（獨立虛擬環境）",
+            "installed": bool(weight_found is not None),
+            "runtime_ok": py_ok,
+            "path": str(weight_found or (mdir / "magiv2")),
+            "python": str(active_py) if py_ok else "",
+            "size_mb": round(weight_bytes / (1024 * 1024), 1) if weight_bytes else 0,
+            "license": "僅限個人、研究、非商業用途",
+            "notes": "需搭配獨立 venv 安裝（requirements-magi.txt），並於「設定 → 翻譯與 OCR」指定 magi.python。",
+        }
+    ]
+
+
 def catalog_status(cfg: dict, root: Path = studio_config.ROOT) -> dict:
     mdir = studio_config.models_dir(cfg, root)
     items = []
@@ -215,6 +251,7 @@ def catalog_status(cfg: dict, root: Path = studio_config.ROOT) -> dict:
         "models_dir": str(mdir),
         "extra_dirs": [str(p) for p in studio_config.extra_model_dirs(cfg, root)],
         "models": items,
+        "extra_resources": extra_resources(cfg, root),
     }
 
 

@@ -18,3 +18,7 @@ pytest>=8
 # 選配：支援直接匯入 PDF（二擇一即可）
 # pypdfium2>=4.30
 # pymupdf>=1.24
+#
+# 其他功能分組：
+# - 動畫轉漫畫管線（PySceneDetect / yt-dlp / faster-whisper）：pip install -r requirements-video.txt
+# - Magi v2 角色偵測（建議獨立虛擬環境 models/magi/venv）：pip install -r requirements-magi.txt

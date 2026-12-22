@@ -8,6 +8,7 @@ Unifies **Comic Translation & Lettering (`c2t`)**, **Panel Detection & Layout Ex
 
 1. **Comic Translation & Lettering (`c2t`)**
    - Supports importing images, folders, `.zip`, `.cbz`, and `.pdf`.
+   - Translation length control: estimates a limit per line from the original length and tells the model; lines still much too long are sent back once to be shortened (never cut off). Can be turned off in Settings; not applied to SakuraLLM.
    - Fully offline pipeline: CTD text detection → `manga-ocr` recognition → `llama.cpp` (Sakura) or cloud API translation → LaMa inpainting → vertical/horizontal lettering.
    - Interactive SVG proofreading & export: drag-and-resize bubbles, font switching, TSV glossary & batch replace, OpenCC conversion, Magi v2 speaker tagging, and single-page/full-book layered PSD, PDF, CBZ, and script/novel export.
 2. **Panel Detection & Layout Extraction (`comicframe`)**
@@ -18,6 +19,15 @@ Unifies **Comic Translation & Lettering (`c2t`)**, **Panel Detection & Layout Ex
    - Structured Visual Bible editing with validation highlights, seven-stage adaptation pipeline (Source → Dialogue Split → Plan → Script → Storyboard → ComfyUI Render → Lettering & Composition).
    - 44 built-in storyboard layouts (including 13 commercial manga bleed, full-bleed, diagonal, and inset templates).
    - Wordless check ("Wordless check" on the Pages tab): shows the page without dialogue to the vision model, asks what it sees, then compares that with the storyboard and lists panels whose action, emotion or order did not come across, with visual fixes. Uses the model assigned to "Vision QA" in Settings, two calls per page; it only reports, never edits the storyboard or blocks export.
+   - Reverse script from storyboard (no LLM): generate a valid `script/chNNN.md` directly from an existing storyboard on the Chapter tab (also enabled by default on anime video export).
+   - Multi-language storyboard translation & instant switching: translates a chapter's dialogue in the background with batch progress in the task panel, preserving original and translated lines under each item's `i18n` field so you can switch languages via the storyboard dropdown without re-calling an LLM (`lang` is persisted).
+   - Japanese kana auto-fallback font: lettering automatically falls back to a Japanese font (e.g., Noto Sans CJK JP, Meiryo, Yu Gothic) when kana is detected, preventing missing-glyph boxes for Japanese kanji.
+   - Local inpaint / smart redraw: the edit modal supports Vision LLM prompt description and adjustable `denoise` strength (`0.15–0.95`).
+   - Crop margin fill & synced page navigation: zoom range expanded to `0.50×–4.00×`; both the Render crop modal and Storyboard Pan/Zoom controls support margin fill (`white` / `blur` / `black`) applied to composed pages. Storyboard, Render, and Lettering tabs share the same per-chapter page state (`chapter.page.<n>`), and Lettering uses the unified `T2C.pageNav` pager.
+4. **Anime-to-Manga (Video Import)**
+   - Imports local videos and YouTube URLs (`requirements-video.txt`) with keyframe detection, 4-side percentage safe crop, and subtitle cleanup; URL mode supports picking a local subtitle file (paired with `tools/youtube_sub_dl.user.js` to avoid subtitle rate limits).
+   - Supports up to **6 panels per page** with smart layout rotation (`5a`/`5b`/`5c`, `6a`/`6ab`/`6b`), and automatically exports composed page PNGs and scripts.
+   - Includes built-in environment diagnostics/package installation (Settings / Models) and dual-channel UI self-updates.
 
 ## Quick Start (Windows)
 
