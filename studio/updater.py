@@ -218,6 +218,13 @@ try:
     new_commit = ""
 
     if mode == "git":
+        cur_proc = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace")
+        cur_branch = (cur_proc.stdout or "").strip()
+        if cur_branch and cur_branch != branch:
+            set_status("updating", f"切換分支：{cur_branch} → {branch}…")
+            co = subprocess.run(["git", "checkout", branch], cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if co.returncode != 0:
+                raise RuntimeError((co.stderr or co.stdout or f"git checkout {branch} failed").strip()[-400:])
         set_status("updating", f"執行 git pull origin {branch}…")
         proc = subprocess.run(["git", "pull", "--ff-only", "origin", branch], cwd=str(root), capture_output=True, text=True, encoding="utf-8", errors="replace")
         if proc.returncode != 0:
@@ -259,13 +266,14 @@ try:
             raise RuntimeError("pip install failed: " + (pip.stderr or pip.stdout or "")[-300:])
 
     set_status("restarting", "更新完成，正在重新啟動 Comic Studio…", commit=new_commit)
+    set_status("done", "已完成更新並啟動服務", commit=new_commit)
+except Exception as err:
+    set_status("error", str(err))
+finally:
     flags = 0
     if os.name == "nt":
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     subprocess.Popen([py, str(root / "run.py"), "--port", str(port), "--no-open"], cwd=str(root), creationflags=flags, close_fds=True)
-    set_status("done", "已完成更新並啟動服務", commit=new_commit)
-except Exception as err:
-    set_status("error", str(err))
 '''
 
 
