@@ -84,7 +84,7 @@ def current_info(root: Path) -> dict[str, Any]:
         rc, out, _ = _run_git(root, ["rev-parse", "--short", "HEAD"])
         if rc == 0:
             commit = out
-        rc, out, _ = _run_git(root, ["status", "--porcelain"])
+        rc, out, _ = _run_git(root, ["status", "--porcelain", "-uno"])
         if rc == 0:
             dirty = bool(out.strip())
         if not version:
