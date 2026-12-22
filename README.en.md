@@ -8,6 +8,7 @@ Unifies **Comic Translation & Lettering (`c2t`)**, **Panel Detection & Layout Ex
 
 1. **Comic Translation & Lettering (`c2t`)**
    - Supports importing images, folders, `.zip`, `.cbz`, and `.pdf`.
+   - Translation length control: estimates a limit per line from the original length and tells the model; lines still much too long are sent back once to be shortened (never cut off). Can be turned off in Settings; not applied to SakuraLLM.
    - Fully offline pipeline: CTD text detection → `manga-ocr` recognition → `llama.cpp` (Sakura) or cloud API translation → LaMa inpainting → vertical/horizontal lettering.
    - Interactive SVG proofreading & export: drag-and-resize bubbles, font switching, TSV glossary & batch replace, OpenCC conversion, Magi v2 speaker tagging, and single-page/full-book layered PSD, PDF, CBZ, and script/novel export.
 2. **Panel Detection & Layout Extraction (`comicframe`)**

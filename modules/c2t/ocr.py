@@ -2,6 +2,7 @@
 import re
 from pathlib import Path
 
+from . import fit_length
 from . import glossary as glossary_mod
 from . import vision_local, vlm
 
@@ -378,7 +379,7 @@ def _is_sakura_hint(prov, llama_model_path=""):
 
 def _ocr_page_local(prov, image_path, page_no, *, source_lang="日文", target_lang="繁體中文（台灣用語）",
                     reading="rtl", context="", root=None, models_dir=None, llama_model_path="", should_stop=None,
-                    glossary=None):
+                    glossary=None, fit=True):
     mdir = Path(models_dir) if models_dir else (Path(root) / "models" if root else Path("models"))
     try:
         det = vision_local.detect_comic_text(image_path, mdir, reading=reading)
@@ -407,8 +408,10 @@ def _ocr_page_local(prov, image_path, page_no, *, source_lang="日文", target_l
     if hits:
         lines.append("術語表（以下原文務必使用指定譯法）：")
         lines.append(glossary_mod.prompt_lines(hits))
+    if fit:
+        lines.append(fit_length.RULE)
     lines.append("OCR 區塊清單（JSON）：")
-    lines.append(vlm.json.dumps(blocks, ensure_ascii=False))
+    lines.append(vlm.json.dumps(fit_length.with_limits(blocks, target_lang) if fit else blocks, ensure_ascii=False))
     lines.append("請將上述每一條日文翻譯為自然流暢的目標語言，並依規定 JSON 格式輸出（務必保留原始 bbox 座標）。")
 
     try:
@@ -428,13 +431,14 @@ def _ocr_page_local(prov, image_path, page_no, *, source_lang="日文", target_l
 
 def ocr_page(prov, image_path, page_no, *, source_lang="日文", target_lang="繁體中文（台灣用語）",
              reading="rtl", context="", root=None, models_dir=None, llama_model_path="",
-             chinese_mode="", max_edge=1600, jpeg_quality=88, should_stop=None, glossary=None):
+             chinese_mode="", max_edge=1600, jpeg_quality=88, should_stop=None, glossary=None, fit=True):
+    """辨識並翻譯一頁。fit：控制譯文長度（見 fit_length.py）；Sakura 這類逐行翻譯模型聽不懂長度要求，不套用。"""
     if vlm.is_local_ocr(prov):
         res = _ocr_page_local(
             prov, image_path, page_no,
             source_lang=source_lang, target_lang=target_lang, reading=reading,
             context=context, root=root, models_dir=models_dir, llama_model_path=llama_model_path,
-            should_stop=should_stop, glossary=glossary,
+            should_stop=should_stop, glossary=glossary, fit=fit,
         )
     else:
         user_prompt = build_user_prompt(
@@ -445,10 +449,12 @@ def ocr_page(prov, image_path, page_no, *, source_lang="日文", target_lang="�
             top = sorted(glossary, key=lambda e: -len(e.get("src") or ""))[:80]
             user_prompt += "\n術語表（畫面上出現這些原文時務必使用指定譯法）：\n" + glossary_mod.prompt_lines(top)
         raw = vlm.vision_json(
-            prov, image_path, SYSTEM_PROMPT, user_prompt,
+            prov, image_path, SYSTEM_PROMPT + ("\n" + fit_length.VISION_RULE if fit else ""), user_prompt,
             root=root, max_edge=max_edge, jpeg_quality=jpeg_quality, should_stop=should_stop,
         )
         res = normalize_page_result(raw, page_no)
+    if fit and not _is_sakura_hint(prov, llama_model_path):
+        fit_length.shorten(prov, res, target_lang=target_lang, root=root, should_stop=should_stop, glossary=glossary)
     mode = str(chinese_mode or "").strip().lower()
     if not mode:
         mode = "tw" if _wants_traditional(target_lang) else "none"
@@ -458,7 +464,7 @@ def ocr_page(prov, image_path, page_no, *, source_lang="日文", target_lang="�
 
 
 def retranslate_page(prov, ocr_data, page_no, *, target_lang="繁體中文（台灣用語）", reading="rtl",
-                     root=None, should_stop=None, glossary=None, llama_model_path="", chinese_mode=""):
+                     root=None, should_stop=None, glossary=None, llama_model_path="", chinese_mode="", fit=True):
     """用既有 OCR 的原文重新翻譯一次（不重跑 OCR）：套用目前的術語表，回傳更新後的頁面資料。
 
     只更新 items[].translation（以及 review 旗標）；kind、speaker、bbox、layout 等通通保留。
@@ -491,8 +497,10 @@ def retranslate_page(prov, ocr_data, page_no, *, target_lang="繁體中文（台
         if hits:
             lines.append("術語表（以下原文務必使用指定譯法，沒有列出的詞照一般譯法）：")
             lines.append(glossary_mod.prompt_lines(hits))
+        if fit:
+            lines.append(fit_length.RULE)
         lines.append("OCR 區塊清單（JSON，text 是原文）：")
-        lines.append(vlm.json.dumps(blocks, ensure_ascii=False))
+        lines.append(vlm.json.dumps(fit_length.with_limits(blocks, target_lang) if fit else blocks, ensure_ascii=False))
         lines.append("請將上述每一條原文翻譯為自然流暢的目標語言，並依規定 JSON 格式輸出（務必保留原始 bbox 座標）。")
         try:
             raw = vlm.chat_json(prov, LOCAL_TRANSLATE_SYSTEM, "\n".join(lines), root=root, should_stop=should_stop)
@@ -513,6 +521,8 @@ def retranslate_page(prov, ocr_data, page_no, *, target_lang="繁體中文（台
             item["review"] = True
         else:
             item.pop("review", None)
+    if fit and not _is_sakura_hint(prov, llama_model_path):
+        fit_length.shorten(prov, doc, target_lang=target_lang, root=root, should_stop=should_stop, glossary=glossary)
     mode = str(chinese_mode or "").strip().lower()
     if mode and mode != "none":
         doc = convert_page_chinese(doc, mode)

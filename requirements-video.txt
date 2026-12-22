@@ -1,0 +1,6 @@
+# 動畫轉漫畫管線（tools/video_ingest.py）選配相依套件
+# 安裝指令：pip install -r requirements-video.txt
+# 另需系統 PATH 可呼叫 ffmpeg 與 ffprobe（Windows 可用 winget install Gyan.FFmpeg）。
+scenedetect>=0.6
+yt-dlp>=2024.1.0
+faster-whisper>=1.0

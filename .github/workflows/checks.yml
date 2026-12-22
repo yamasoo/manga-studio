@@ -1,0 +1,42 @@
+name: checks
+
+# 每次 push／PR 自動跑：測試、翻譯檔檢查、前端語法。不呼叫任何模型，也不需要 ComfyUI 或金鑰。
+# 本機先跑同樣的指令：
+#   python tools/check_i18n.py --strict
+#   python -m pytest tests -q
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true          # 連續 push 時只跑最新的
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 安裝中文字型（沒有的話嵌字測試會自動略過）
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+      - name: 翻譯檔（覆蓋率、排序、重複、衝突標記）
+        run: python tools/check_i18n.py --strict
+      - name: 前端語法
+        run: git ls-files 'web/static/*.js' | xargs -n1 node --check
+      - name: 測試
+        run: python -m pytest tests -q

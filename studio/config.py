@@ -36,6 +36,7 @@ WRITABLE = (
     "import",
     "lettering",
     "qa",
+    "update",
 )
 
 

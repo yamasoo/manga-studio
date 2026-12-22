@@ -268,6 +268,7 @@ def _run_page_pipeline(folder: Path, page: int, cfg: dict, meta: dict, *, job=No
             models_dir=mdir,
             llama_model_path=llama_model_path,
             chinese_mode=_chinese_mode(cfg),
+            fit=ocr_opts.get("fit_length") is not False,
             max_edge=int(ocr_opts.get("max_edge") or 1600),
             jpeg_quality=int(ocr_opts.get("jpeg_quality") or 88),
             should_stop=(lambda: bool(job.stopping)) if job is not None else None,
@@ -404,6 +405,7 @@ def _retranslate_job(job, pid: str, opts: dict):
             prov, ocr_data, page, target_lang=target_lang, reading=reading,
             root=common.ROOT, should_stop=lambda: bool(job.stopping),
             glossary=glossary_items, llama_model_path=llama_model_path, chinese_mode=chinese_mode,
+            fit=ocr_opts.get("fit_length") is not False,
         )
         studio_project.backup(folder, _ocr_path(folder, page))
         studio_project.write_json_atomic(_ocr_path(folder, page), new_data)

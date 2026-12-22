@@ -239,11 +239,53 @@
         finalMode ? null : h("label", { class: "check" }, toggle, "即時預覽（關掉就看已輸出的 PNG）"),
         finalMode ? null : silentButton("整章無字檢查", {}),
         finalMode ? null : h("button", { class: "btn btn-primary", type: "button", onclick: () => T2C.run("/api/task/pages", { chapter: n }) }, "輸出整章頁面")),
-      pageCount > 1 ? h("div", { class: "row t2c-tight" },
-        h("button", { class: "btn btn-sm", type: "button", disabled: pageNum <= 1, onclick: () => goPage(pageNum - 1) }, "← 上一頁"),
-        h("span", { class: "muted t2c-small" }, `第 ${shownPages[0].page}–${shownPages[shownPages.length - 1].page} 頁（共 ${data.pages.length} 頁；第 ${pageNum}/${pageCount} 批）`),
-        h("button", { class: "btn btn-sm", type: "button", disabled: pageNum >= pageCount, onclick: () => goPage(pageNum + 1) }, "下一頁 →")) : null,
-      spreadView ? renderSpreads(visibleGroups) : h("div", { class: "pg-grid" }, visiblePages.map(pageCard))));
+      (() => {
+        const makePagerBar = () => {
+          if (pageCount <= 1) return null;
+          const jumpIn = h("input", {
+            type: "number",
+            min: "1",
+            max: String(data.pages.length),
+            placeholder: "頁碼",
+            style: "width:72px",
+            onkeydown: (e) => {
+              if (e.key === "Enter") {
+                const target = parseInt(jumpIn.value, 10);
+                if (target >= 1 && target <= data.pages.length) {
+                  const idx = spreadView
+                    ? Math.max(0, spreadGroups.findIndex((g) => (g.right && g.right.page === target) || (g.left && g.left.page === target)))
+                    : target - 1;
+                  const perBatch = spreadView ? SPREAD_GROUPS_PER_PAGE : PAGE_SIZE;
+                  goPage(Math.floor(idx / perBatch) + 1);
+                }
+              }
+            },
+          });
+          const jumpBtn = h("button", {
+            class: "btn btn-sm",
+            type: "button",
+            onclick: () => {
+              const target = parseInt(jumpIn.value, 10);
+              if (!(target >= 1 && target <= data.pages.length)) return;
+              const idx = spreadView
+                ? Math.max(0, spreadGroups.findIndex((g) => (g.right && g.right.page === target) || (g.left && g.left.page === target)))
+                : target - 1;
+              const perBatch = spreadView ? SPREAD_GROUPS_PER_PAGE : PAGE_SIZE;
+              goPage(Math.floor(idx / perBatch) + 1);
+            },
+          }, "跳頁");
+          return h("div", { class: "row t2c-tight" },
+            h("button", { class: "btn btn-sm", type: "button", disabled: pageNum <= 1, onclick: () => goPage(pageNum - 1) }, "← 上一頁"),
+            h("span", { class: "muted t2c-small" }, `第 ${shownPages[0].page}–${shownPages[shownPages.length - 1].page} 頁（共 ${data.pages.length} 頁；第 ${pageNum}/${pageCount} 批）`),
+            h("button", { class: "btn btn-sm", type: "button", disabled: pageNum >= pageCount, onclick: () => goPage(pageNum + 1) }, "下一頁 →"),
+            h("span", { class: "row t2c-tight", style: "margin-left:auto" }, jumpIn, jumpBtn));
+        };
+        // 上下皆顯示分頁列，避免大量 QA 項目把分頁按鈕推到底部看不到
+        return h("div", { class: "stack" },
+          makePagerBar(),
+          spreadView ? renderSpreads(visibleGroups) : h("div", { class: "pg-grid" }, visiblePages.map(pageCard)),
+          makePagerBar());
+      })()));
     T2C.onJobEnd(ctx, (job, res) => {
       if (job.kind === "export_psd" && res && res.download_url) {
         FE.toast("分層 PSD 匯出完成，開始下載：" + (res.file || ""), "ok");

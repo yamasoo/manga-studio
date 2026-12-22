@@ -459,23 +459,25 @@ def main(argv=None) -> int:
         all_strings |= s
 
     any_missing = False
-    en_missing: list[str] = []
+    missing_by_lang: dict[str, list[str]] = {}
     for code in LANGS:
         tbl = locales[code]
         pats = compile_patterns(tbl)
         missing = sorted(s for s in all_strings if not is_covered(s, tbl, pats))
-        if code == "en":
-            en_missing = missing
+        missing_by_lang[code] = missing
         if missing:
             any_missing = True
         covered = len(all_strings) - len(missing)
         pct = (covered * 100.0 / len(all_strings)) if all_strings else 100.0
         print("\n[%s] covered %d / %d (%.1f%%), missing %d" % (code, covered, len(all_strings), pct, len(missing)))
 
-    if args.missing and en_missing:
-        print("\nMissing strings (%d):" % len(en_missing))
-        for s in en_missing:
-            print(" ", s)
+    if args.missing:
+        for code in LANGS:
+            ms = missing_by_lang.get(code) or []
+            if ms:
+                print("\nMissing strings [%s] (%d):" % (code, len(ms)))
+                for s in ms:
+                    print(" ", s)
 
     en_pats = compile_patterns(locales["en"])
     gaps = []

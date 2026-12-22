@@ -26,10 +26,12 @@
     let activeTab = FE.store.get("settings.tab", "ai");
     if (!TABS.some(([id]) => id === activeTab)) activeTab = "ai";
 
-    const [cfgState, ggufRes, modelsRes] = await Promise.all([
+    const [cfgState, ggufRes, modelsRes, doctorRes, updInfoRes] = await Promise.all([
       FE.api("/api/system/config"),
       FE.api("/api/system/llama/models").catch(() => ({ models: [] })),
       FE.api("/api/system/models").catch(() => ({ models: [] })),
+      FE.api("/api/system/doctor").catch(() => null),
+      FE.api("/api/system/update/info").catch(() => null),
     ]);
     if (ctx.active && !ctx.active()) return;
 
@@ -37,6 +39,9 @@
     let cfg = JSON.parse(JSON.stringify(state.config || {}));
     let ggufList = ggufRes.models || [];
     let catalogState = modelsRes;
+    let doctorState = doctorRes;
+    let updateInfo = updInfoRes;
+    let updateCheckRes = null;
     const expandedProvs = new Set();
     const fetchedModels = {};
     const testNotes = {};
@@ -112,13 +117,113 @@
         h("option", { value: "ltr", selected: cfg.reading === "ltr" }, "左翻（歐美／條漫）"),
       );
 
-      return CS.section(
-        "一般與作品庫",
-        { color: "accent", id: "set-general" },
-        CS.field("作品庫目錄（library）", h("div", { class: "cs-row" }, libIn, pickLibBtn), "目前生效：" + ((state.paths && state.paths.library) || "")),
-        CS.field("共用模型目錄（models.dir）", h("div", { class: "cs-row" }, modIn, pickModBtn), "目前生效：" + ((state.paths && state.paths.models) || "")),
-        CS.field("額外唯讀模型目錄（models.extra_dirs）", extraIn),
-        CS.field("預設閱讀方向", readSel),
+      cfg.update = cfg.update || {};
+      const curUpd = (updateInfo && updateInfo.current) || {};
+      const curChannel = cfg.update.channel || (updateInfo && updateInfo.channel) || "stable";
+      const chSel = h(
+        "select",
+        {
+          onchange: (e) => {
+            cfg.update = cfg.update || {};
+            cfg.update.channel = e.target.value;
+            updateCheckRes = null;
+          },
+        },
+        h("option", { value: "stable", selected: curChannel === "stable" }, "穩定版（main）"),
+        h("option", { value: "dev", selected: curChannel === "dev" }, "測試版（dev）"),
+      );
+
+      const checkBtn = h("button", {
+        class: "btn btn-sm",
+        type: "button",
+        onclick: async () => {
+          try {
+            const ch = (cfg.update && cfg.update.channel) || "stable";
+            updateCheckRes = await FE.api("/api/system/update/check?channel=" + encodeURIComponent(ch));
+            if (!updateCheckRes.ok) {
+              CS.toast(updateCheckRes.error || "檢查更新失敗", "error");
+            } else if (updateCheckRes.has_update) {
+              CS.toast("發現新版本！");
+            } else {
+              CS.toast("目前已是最新版本");
+            }
+          } catch (err) {
+            CS.toast("檢查更新失敗：" + (err.message || err), "error");
+          }
+          render();
+        },
+      }, "檢查更新");
+
+      const applyBtn = (updateCheckRes && updateCheckRes.has_update)
+        ? h("button", {
+            class: "btn btn-sm btn-primary",
+            type: "button",
+            onclick: async () => {
+              const ch = (cfg.update && cfg.update.channel) || "stable";
+              if (!(await FE.confirm("確定立即更新並重新啟動 Comic Studio？", { ok: "更新並重啟" }))) return;
+              try {
+                await saveAll(true);
+                await FE.api("/api/system/update/apply", {
+                  method: "POST",
+                  body: { channel: ch, port: Number(location.port || 8010), restart: true },
+                });
+                CS.toast("更新程序已啟動，數秒後將自動重新整理頁面");
+                setTimeout(() => {
+                  const timer = setInterval(async () => {
+                    try {
+                      const r = await fetch("/api/system/update/info", { cache: "no-store" });
+                      if (r.ok) {
+                        clearInterval(timer);
+                        location.reload();
+                      }
+                    } catch (_) {}
+                  }, 1500);
+                }, 3000);
+              } catch (err) {
+                CS.toast("啟動更新失敗：" + (err.message || err), "error");
+              }
+            },
+          }, "一鍵更新並重啟")
+        : null;
+
+      const updCard = CS.section(
+        "版本與更新",
+        { color: "info", id: "set-update" },
+        CS.field(
+          "目前版本",
+          h("div", { class: "cs-row", style: "flex-wrap:wrap;gap:6px" },
+            CS.badge(curUpd.version || "dev"),
+            curUpd.branch ? CS.badge(curUpd.branch) : null,
+            curUpd.dirty ? CS.badge("有未提交修改", "warn") : null,
+          ),
+        ),
+        CS.field("更新通道", h("div", { class: "cs-row" }, chSel, checkBtn, applyBtn)),
+        updateCheckRes
+          ? h("div", { class: "cs-sub", style: "margin-top:6px" },
+              !updateCheckRes.ok
+                ? h("div", { style: "color:var(--err, #a02a2a)" }, updateCheckRes.error || "檢查更新失敗")
+                : (updateCheckRes.has_update
+                    ? h("div", {},
+                        h("strong", {}, "有可用更新（" + (updateCheckRes.latest_commit || "") + "）"),
+                        ...(updateCheckRes.notes || []).map((line) => h("div", { class: "cs-mono" }, line)),
+                      )
+                    : h("div", {}, "目前已是最新版本")),
+            )
+          : null,
+      );
+
+      return h(
+        "div",
+        { style: "display:flex;flex-direction:column;gap:14px" },
+        CS.section(
+          "一般與作品庫",
+          { color: "accent", id: "set-general" },
+          CS.field("作品庫目錄（library）", h("div", { class: "cs-row" }, libIn, pickLibBtn), "目前生效：" + ((state.paths && state.paths.library) || "")),
+          CS.field("共用模型目錄（models.dir）", h("div", { class: "cs-row" }, modIn, pickModBtn), "目前生效：" + ((state.paths && state.paths.models) || "")),
+          CS.field("額外唯讀模型目錄（models.extra_dirs）", extraIn),
+          CS.field("預設閱讀方向", readSel),
+        ),
+        updCard,
       );
     }
 
@@ -589,7 +694,68 @@
         ),
       );
 
-      return h("div", { style: "display:flex;flex-direction:column;gap:14px" }, engineCard, ggufCard, hubCard);
+      // 卡片 4：環境診斷與選配資源（ffmpeg / PDF / 動畫管線 / Magi v2）
+      const refreshDoctorBtn = h("button", {
+        class: "btn btn-sm",
+        type: "button",
+        onclick: async () => {
+          try {
+            doctorState = await FE.api("/api/system/doctor");
+            CS.toast("診斷已完成");
+          } catch (err) {
+            CS.toast("診斷失敗：" + (err.message || err), "error");
+          }
+          render();
+        },
+      }, "重新診斷");
+
+      function installPkgBtn(group, label) {
+        return h("button", {
+          class: "btn btn-sm btn-primary",
+          type: "button",
+          onclick: async () => {
+            try {
+              const res = await FE.api("/api/system/packages/install", {
+                method: "POST",
+                body: { group },
+              });
+              CS.toast("已開始安裝：" + label);
+              CS.trackJob(res.job, async () => {
+                doctorState = await FE.api("/api/system/doctor").catch(() => doctorState);
+                render();
+              });
+            } catch (err) {
+              CS.toast("安裝啟動失敗：" + (err.message || err), "error");
+            }
+          },
+        }, "一鍵安裝 " + label);
+      }
+
+      const docItems = (doctorState && doctorState.items) || [];
+      const docCounts = (doctorState && doctorState.counts) || { ok: 0, warn: 0, err: 0 };
+      const doctorCard = FE.section(
+        "環境診斷與選配資源（" + docCounts.ok + " 正常 / " + docCounts.warn + " 提醒 / " + docCounts.err + " 錯誤）",
+        { color: docCounts.err > 0 ? "err" : (docCounts.warn > 0 ? "warn" : "ok"), id: "ms-set-rt-doctor", badge: refreshDoctorBtn },
+        h("div", { class: "cs-row", style: "flex-wrap:wrap;gap:8px;margin-bottom:8px" },
+          installPkgBtn("video", "動畫轉漫畫套件組（requirements-video.txt）"),
+          installPkgBtn("pdf", "PDF 匯入支援（pypdfium2）"),
+        ),
+        docItems.length
+          ? h("div", {}, ...docItems.map((it) =>
+              h("div", { class: "cs-model-row" },
+                h("div", {},
+                  h("strong", {}, it.title || it.id),
+                  " ",
+                  CS.badge(it.level === "ok" ? "正常" : (it.level === "err" ? "錯誤" : "選配 / 提醒"), it.level === "ok" ? "ok" : (it.level === "err" ? "err" : "warn")),
+                  it.detail ? h("div", { class: "cs-sub" }, it.detail) : null,
+                  it.fix && it.level !== "ok" ? h("div", { class: "cs-sub cs-mono" }, "修復：" + it.fix) : null,
+                ),
+              ),
+            ))
+          : h("p", { class: "cs-sub" }, "尚未取得診斷報告，請點右上角「重新診斷」。"),
+      );
+
+      return h("div", { style: "display:flex;flex-direction:column;gap:14px" }, engineCard, ggufCard, hubCard, doctorCard);
     }
 
     /* ── 分頁 4：翻譯與 OCR（c2t） ── */
@@ -619,6 +785,9 @@
         { style: "display:flex;flex-direction:column;gap:14px" },
         CS.section("辨識、繁簡轉換與圖片縮放（c2t）", { color: "ok", id: "set-ocr" },
           CS.field("譯文繁簡自動轉換（OpenCC）", openccSel),
+          h("label", { class: "cs-row", title: "依原文字數推算每句上限並告訴模型；翻完仍明顯超長的句子，再呼叫一次請模型改短。SakuraLLM 聽不懂長度要求，不套用。" },
+            h("input", { type: "checkbox", checked: cfg.ocr.fit_length !== false, onchange: (e) => { cfg.ocr.fit_length = e.target.checked; } }),
+            "控制譯文長度，盡量放進原本的對話框"),
           h("div", { class: "cs-g2" },
             CS.field("長邊上限（px）", h("input", { type: "number", step: 100, min: 600, max: 4096, value: cfg.ocr.max_edge ?? 1600, oninput: (e) => { cfg.ocr.max_edge = Number(e.target.value || 1600); } })),
             CS.field("JPEG 品質", h("input", { type: "number", min: 50, max: 100, value: cfg.ocr.jpeg_quality ?? 88, oninput: (e) => { cfg.ocr.jpeg_quality = Number(e.target.value || 88); } })),

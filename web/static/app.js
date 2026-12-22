@@ -35,6 +35,7 @@
       { label: "作品櫃", href: "#/", page: "home" },
       { label: "匯入漫畫（譯嵌／分鏡）", href: "#/import-comic", page: "import-comic" },
       { label: "匯入小說（轉漫畫）", href: "#/import-novel", page: "import-novel" },
+      { label: "匯入動畫（轉漫畫）", href: "#/import-video", page: "import-video" },
       { label: "組版測試／單圖處理", href: "#/finish-lab", page: "finish-lab" },
     ];
     if (pid) {

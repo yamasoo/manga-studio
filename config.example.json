@@ -167,6 +167,7 @@
     "max_edge": 1600,
     "jpeg_quality": 88,
     "opencc": "s2twp",
+    "fit_length": true,
     "default_source_lang": "日文",
     "default_target_lang": "繁體中文（台灣用語）",
     "default_reading": "rtl"

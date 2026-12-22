@@ -54,6 +54,7 @@
       sel: null,              // {pi, ki}
       item: null,             // 框編輯器裡選中的 {type: "char"|"obj"|"sfx"|"bubble", index}
       picks: {},              // 格 id → 選圖檔名（框編輯器的底圖）
+      pickMeta: {},           // 格 id → { image, focus: [fx, fy], zoom }
       prompt: null,
       promptTimer: null,
     };
@@ -61,7 +62,14 @@
       const pn = await T2C.get("/api/chapter/panels", { chapter: n }, ctx);
       for (const p of pn.panels) {
         const name = (p.pick && p.pick.image) || (p.candidates[0] && p.candidates[0].file);
-        if (name) st.picks[p.id] = `${pn.renders}/${name}`;
+        if (name) {
+          st.picks[p.id] = `${pn.renders}/${name}`;
+          st.pickMeta[p.id] = {
+            image: name,
+            focus: (p.pick && Array.isArray(p.pick.focus) && p.pick.focus.length === 2) ? [Number(p.pick.focus[0]), Number(p.pick.focus[1])] : [0.5, 0.5],
+            zoom: (p.pick && Number(p.pick.zoom)) ? Number(p.pick.zoom) : 1.0,
+          };
+        }
       }
     } catch (error) { if (error.name === "AbortError") throw error; }
 
@@ -432,6 +440,80 @@
           h("div", { class: "sb-span" }, field("畫面（英文，不寫角色外觀）", text(panel.scene, (v) => { panel.scene = v; }, { multi: true, rows: 3 }))),
           h("div", { class: "sb-span" }, field("中文備註（只給人看，不進提示詞）", text(panel.note || "", (v) => { if (v.trim()) panel.note = v; else delete panel.note; })))),
         canvasEl,
+        (() => {
+          const cid = currentId();
+          const meta = st.pickMeta[cid];
+          if (!meta || !meta.image) return null;
+          let fx = clamp(Number(meta.focus[0] || 0.5), 0, 1);
+          let fy = clamp(Number(meta.focus[1] || 0.5), 0, 1);
+          let zoom = clamp(Number(meta.zoom || 1.0), 1.0, 2.5);
+          const cropUrl = () => `/api/chapter/crop.jpg?${new URLSearchParams({
+            project: T2C.project(), chapter: n, panel: cid, image: meta.image,
+            fx: fx.toFixed(3), fy: fy.toFixed(3), zoom: zoom.toFixed(2), w: 420,
+          })}`;
+          const prevImg = h("img", {
+            src: cropUrl(),
+            alt: "裁切預覽",
+            title: "點擊畫面設定對焦中心",
+            style: "max-width:100%;max-height:220px;border:1px solid var(--line,#d5cfc3);border-radius:6px;cursor:crosshair;display:block",
+          });
+          const readout = h("span", { class: "muted t2c-small" });
+          const fxIn = h("input", { type: "range", min: "0", max: "1", step: "0.01", value: String(fx) });
+          const fyIn = h("input", { type: "range", min: "0", max: "1", step: "0.01", value: String(fy) });
+          const zIn = h("input", { type: "range", min: "1", max: "2.5", step: "0.05", value: String(zoom) });
+          let cropTimer = null;
+          const refreshCrop = () => {
+            readout.textContent = `X ${fx.toFixed(2)} / Y ${fy.toFixed(2)} / Zoom ${zoom.toFixed(2)}×`;
+            clearTimeout(cropTimer);
+            cropTimer = setTimeout(() => { prevImg.src = cropUrl(); }, 120);
+          };
+          fxIn.addEventListener("input", () => { fx = Number(fxIn.value); refreshCrop(); });
+          fyIn.addEventListener("input", () => { fy = Number(fyIn.value); refreshCrop(); });
+          zIn.addEventListener("input", () => { zoom = Number(zIn.value); refreshCrop(); });
+          prevImg.addEventListener("click", (e) => {
+            const r = prevImg.getBoundingClientRect();
+            if (!r.width || !r.height) return;
+            fx = clamp((e.clientX - r.left) / r.width, 0, 1);
+            fy = clamp((e.clientY - r.top) / r.height, 0, 1);
+            fxIn.value = fx.toFixed(2);
+            fyIn.value = fy.toFixed(2);
+            refreshCrop();
+          });
+          refreshCrop();
+          return FE.section("人物對焦與縮放（Pan / Zoom）", { color: "neutral", id: "ms-sb-panzoom", collapsed: false },
+            h("div", { class: "stack t2c-tight" },
+              prevImg,
+              h("div", { class: "sb-grid" },
+                field("水平焦點 X", fxIn),
+                field("垂直焦點 Y", fyIn),
+                field("縮放 Zoom", zIn),
+                readout),
+              h("div", { class: "row t2c-tight" },
+                h("button", {
+                  class: "btn btn-sm",
+                  type: "button",
+                  onclick: () => {
+                    fx = 0.5; fy = 0.5; zoom = 1.0;
+                    fxIn.value = "0.5"; fyIn.value = "0.5"; zIn.value = "1";
+                    refreshCrop();
+                  },
+                }, "重設"),
+                h("button", {
+                  class: "btn btn-sm btn-primary",
+                  type: "button",
+                  onclick: async () => {
+                    try {
+                      await T2C.post("/api/chapter/pick", {
+                        chapter: n, panel: cid, image: meta.image,
+                        focus: [r3(fx), r3(fy)], zoom: Math.round(zoom * 100) / 100,
+                      }, ctx);
+                      meta.focus = [r3(fx), r3(fy)];
+                      meta.zoom = Math.round(zoom * 100) / 100;
+                      FE.toast("已儲存這一格的對焦與縮放", "ok");
+                    } catch (err) { FE.fail(err); }
+                  },
+                }, "套用對焦與縮放"))));
+        })(),
         lists,
         FE.section("送給 MOSS 的提示詞（依目前的編輯即時編譯）", { color: "neutral", id: "ms-sb-prompt", collapsed: true }, promptEl));
       drawCanvas();
