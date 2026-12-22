@@ -191,8 +191,9 @@
                   : true
     );
     const pages = data.pages.slice();
-    const pageKey = `render.page.${n}`;
+    const pageKey = `chapter.page.${n}`;
     let activePage = FE.store.get(pageKey, null);
+    if (activePage === null) activePage = FE.store.get(`render.page.${n}`, null);
     if (activePage !== "all" && !pages.includes(Number(activePage))) {
       const firstOpen = pages.find((pg) => data.panels.some((p) => p.page === pg && !p.pick));
       activePage = pages.length > 1 ? (firstOpen !== undefined ? firstOpen : pages[0]) : "all";

@@ -761,6 +761,8 @@ def normalize_storyboard(doc, n):
         pages.append(entry)
     _no_duplicates(pages)
     out = {"version": 1, "chapter": int(n), "title": str(doc.get("title") or "")}
+    if doc.get("lang"):
+        out["lang"] = str(doc["lang"]).strip()
     out["pages"] = pages
     return out
 
