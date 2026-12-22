@@ -448,6 +448,15 @@
           CS.field("上傳字幕檔（選填）", uploadSubIn),
         ),
       ),
+      h("details", { style: "margin:4px 0" },
+        h("summary", { class: "cs-sub", style: "cursor:pointer;display:inline-flex;align-items:center;gap:4px" }, "[?] 如何使用 Chrome 油猴腳本下載 X 影片？"),
+        h("ol", { class: "cs-sub", style: "margin:4px 0 0;padding:8px 10px 8px 26px;border:1px solid var(--line,#d5cfc3);border-radius:6px;line-height:1.6" },
+          h("li", {}, "在 Chrome 安裝 Tampermonkey 擴充功能，並匯入專案中的 ", h("code", { "data-i18n-skip": "" }, "tools/x_video_dl.user.js"), "。"),
+          h("li", {}, "打開含有影片的 X（Twitter）推文頁面並播放或重新整理一次。"),
+          h("li", {}, "點擊右下角出現的「X 影片」按鈕，按「下載 MP4」（若只有 HLS 串流可改按「複製 yt-dlp」下載）。"),
+          h("li", {}, "回到本頁上方「選擇影片…」選取剛下載的 .mp4 即可開始切鏡。"),
+        ),
+      ),
     );
 
     const urlCookiesSel = h(
@@ -525,10 +534,11 @@
     }, "清除");
     const urlSubHelpToggle = h("details", { style: "margin:2px 0 4px" },
       h("summary", { class: "cs-sub", style: "cursor:pointer;display:inline-flex;align-items:center;gap:4px" }, "[?] 如何使用 Chrome 油猴腳本抓字幕？"),
-      h("div", { class: "cs-sub", style: "margin-top:4px;padding:8px 10px;border:1px solid var(--line,#d5cfc3);border-radius:6px;line-height:1.6" },
-        "若 YouTube 出現 HTTP 429 限流抓不到字幕，可改在 Chrome 安裝 ",
-        h("code", { "data-i18n-skip": "" }, "tools/youtube_sub_dl.user.js"),
-        "（Tampermonkey 油猴腳本），開啟影片播放頁匯出 UTF-8 .srt 後，直接在上方「選字幕檔…」選取。填入後會跳過 yt-dlp 線上抓字幕，避免再次觸發 429；系統也會自動清理音效標籤與滾動重疊時間軸。",
+      h("ol", { class: "cs-sub", style: "margin:4px 0 0;padding:8px 10px 8px 26px;border:1px solid var(--line,#d5cfc3);border-radius:6px;line-height:1.6" },
+        h("li", {}, "在 Chrome 安裝 Tampermonkey 擴充功能，並匯入專案中的 ", h("code", { "data-i18n-skip": "" }, "tools/youtube_sub_dl.user.js"), "。"),
+        h("li", {}, "打開 YouTube 影片播放頁並開啟 CC 字幕（若頁面沒抓到可重整一次並播放數秒）。"),
+        h("li", {}, "點擊右下角的字幕下載按鈕匯出 UTF-8 .srt 檔案。"),
+        h("li", {}, "回到本頁上方按「選字幕檔…」選取該 .srt；系統會自動略過 yt-dlp 線上抓字幕（避開 429 限流）並清理重疊時間軸。"),
       ),
     );
     const urlSourcePane = h(
