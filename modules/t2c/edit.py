@@ -170,15 +170,28 @@ def check_workflow(wf):
 
 
 def run(cfg, root, renders_dir, image_name, request, raw_marks, seed=None, should_stop=lambda: False, log=None,
-        transport=None):
-    """修一張候選圖，結果存成新候選。回傳 {name, base, requested_base, note, warnings, seed}。
+        transport=None, denoise=None, source_img=None, workflow_path=None):
+    """修一張候選圖或整張重繪／改畫風，結果存成新候選。回傳 {name, base, requested_base, note, warnings, seed}。
 
+    raw_marks 為空清單時視為整張重繪／改畫風；denoise 可覆寫 workflow 的 {{denoise:...}}；
+    source_img 若有提供（例如已裁切畫面）則優先使用，不再從 renders_dir 讀原圖；
+    workflow_path 若有提供則覆寫 config.json 的 comfy.edit_workflow（例如切換至 img2img）。
     transport：測試用，{"upload": fn, "run": fn}（同 restyle.run）。"""
     say = log or (lambda *_a, **_k: None)
     renders_dir = Path(renders_dir)
     if Path(image_name).name != image_name or not image_name.lower().endswith(".png"):
         raise EditError("image 要是候選圖的檔名（PNG）")
-    wf_path, params, base_url = edit_settings(cfg)
+    if workflow_path:
+        block = (cfg or {}).get("comfy") or {}
+        params = block.get("edit_params") or {}
+        if not isinstance(params, dict):
+            raise EditError("config.json 的 comfy.edit_params 要是物件")
+        wf_path = Path(workflow_path)
+        if not wf_path.is_absolute() and cfg and cfg.get("_path"):
+            wf_path = Path(cfg["_path"]).resolve().parent / wf_path
+        base_url = str(block.get("url") or "http://127.0.0.1:8188")
+    else:
+        wf_path, params, base_url = edit_settings(cfg)
     try:
         wf = comfy.load_workflow(wf_path)
     except (comfy.ComfyError, OSError, ValueError) as error:
@@ -188,17 +201,38 @@ def run(cfg, root, renders_dir, image_name, request, raw_marks, seed=None, shoul
         raise EditError("修圖 workflow 缺少必要的佔位符：%s" % "、".join("{{%s}}" % n for n in missing))
     base_name, was_edit = root_of(root, image_name)
     source = renders_dir / base_name
-    if not source.is_file():
+    if source_img is None and not source.is_file():
         raise EditError("找不到原始出圖版 %s" % base_name)
     note = ""
-    if was_edit:
+    if was_edit and source_img is None:
         note = "%s 本身是修圖版；為了避免連續修圖越修越糊，這次改從原始出圖版 %s 重新修（要保留上一次的修改，請把兩次的要求寫在一起）" % (image_name, base_name)
-    with Image.open(source) as img:
-        img = img.convert("RGB")
+    if source_img is not None:
+        img = source_img.convert("RGB")
         orig = img.size
-        marks = normalize_marks(raw_marks, orig)
-        overlay = composite(img, marks)
-    prompt = build_prompt(request, marks)
+        if raw_marks:
+            marks = normalize_marks(raw_marks, orig)
+            overlay = composite(img, marks)
+        else:
+            marks = []
+            overlay = img
+    else:
+        with Image.open(source) as im:
+            img = im.convert("RGB")
+            orig = img.size
+            if raw_marks:
+                marks = normalize_marks(raw_marks, orig)
+                overlay = composite(img, marks)
+            else:
+                marks = []
+                overlay = img
+    if marks:
+        prompt = build_prompt(request, marks)
+    else:
+        prompt = " ".join(str(request or "").split())
+        if not prompt:
+            raise EditError("請寫要改什麼，或先按「看圖反推 Prompt」")
+        if len(prompt) > 2000:
+            raise EditError("提示詞太長（上限 2000 字）")
     send = overlay
     scale = min(1.0, MAX_SIDE / float(max(orig)))
     if scale < 1.0:
@@ -209,10 +243,16 @@ def run(cfg, root, renders_dir, image_name, request, raw_marks, seed=None, shoul
     if seed is None:
         seed = int(hashlib.sha1(("%s|%s|%s" % (base_name, prompt, json.dumps(marks, sort_keys=True))).encode("utf-8")).hexdigest()[:8], 16)
     transport = transport or {}
-    say("修圖：%s（%d 個標記，seed %d）" % (base_name, len(marks), seed))
+    mode_label = "局部修圖（%d 個標記）" % len(marks) if marks else "整張重繪／改畫風"
+    say("%s：%s（seed %d）" % (mode_label, base_name, seed))
     try:
         uploaded = restyle.upload(base_url, data, "edit_%s.png" % hashlib.sha1(data).hexdigest()[:12], req=transport.get("upload"))
         values = dict(params, prompt=prompt, image=uploaded, negative="", seed=int(seed), width=send.size[0], height=send.size[1])
+        if denoise not in (None, ""):
+            try:
+                values["denoise"] = max(0.15, min(0.95, float(denoise)))
+            except (TypeError, ValueError):
+                pass
         filled, out_id = comfy.prepare(wf, prompt, "", seed, send.size[0], send.size[1], prefix="text2comics/edit", params=values)
         result = (transport.get("run") or comfy.run)(base_url, filled, out_id, should_stop)
     except comfy.ComfyError as error:
@@ -230,6 +270,7 @@ def run(cfg, root, renders_dir, image_name, request, raw_marks, seed=None, shoul
     overlay_name = Path(name).stem + ".overlay.png"
     overlay.save(mp.parent / overlay_name, format="PNG")
     mp.write_text(json.dumps({"kind": "edit", "base": base_name, "requested_base": image_name, "edit_prompt": prompt,
-                              "request": request, "marks": marks, "overlay": overlay_name, "seed": int(seed)},
+                              "request": request, "marks": marks, "overlay": overlay_name, "seed": int(seed),
+                              "denoise": values.get("denoise")},
                              ensure_ascii=False, indent=2), encoding="utf-8")
     return {"name": name, "base": base_name, "requested_base": image_name, "note": note, "warnings": warnings, "seed": int(seed)}

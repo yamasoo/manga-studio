@@ -60,6 +60,56 @@ class ComfyError(Exception):
 
 
 # ---------------------------------------------------------------------------
+# 多 LoRA 工具（對齊 Novel Studio studio/illust.py）
+# ---------------------------------------------------------------------------
+LORA_TRIGGER_WORDS = 3
+
+
+def lora_hint(path):
+    """讀 LoRA 旁邊同名 .json（Forge／A1111 metadata）：取 activation text 前 3 詞與 preferred weight。"""
+    import os
+    stem = os.path.splitext(os.path.basename(str(path or "").replace("\\", "/")))[0]
+    out = {"trigger": stem, "strength": 1.0, "json": False}
+    j = os.path.splitext(str(path or ""))[0] + ".json"
+    if path and os.path.isfile(j):
+        try:
+            with open(j, encoding="utf-8-sig") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return out
+        out["json"] = True
+        words = [w.strip() for w in re.split(r"[,，\n]", str(d.get("activation text") or "")) if w.strip()]
+        if words:
+            out["trigger"] = ", ".join(words[:LORA_TRIGGER_WORDS])
+        try:
+            w = float(d.get("preferred weight") or 0)
+        except (TypeError, ValueError):
+            w = 0
+        if w > 0:
+            out["strength"] = round(w, 2)
+    return out
+
+
+def clean_loras(items, limit=8):
+    """正規化 profile 的 loras 清單：name / strength (-4..4) / on / trigger。"""
+    out = []
+    for x in (items or [])[:limit]:
+        if not isinstance(x, dict):
+            continue
+        try:
+            st = max(-4.0, min(4.0, round(float(x.get("strength", 1)), 2)))
+        except (TypeError, ValueError):
+            st = 1.0
+        out.append({
+            "name": str(x.get("name") or "").strip(),
+            "strength": st,
+            "on": bool(x.get("on", True)),
+            "trigger": str(x.get("trigger") or "").strip()[:200],
+        })
+    return out
+
+
+# ---------------------------------------------------------------------------
 # 出圖 profile（kind、workflow、模型、預設、負向、LoRA）
 # ---------------------------------------------------------------------------
 def _comfy(cfg):

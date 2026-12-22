@@ -397,7 +397,7 @@
             c.file === chosen ? T2C.chip("已選", "ok") : null),
           h("a", { class: "btn btn-sm btn-ghost", href: T2C.img(`${data.renders}/${c.file}`), target: "_blank", rel: "noopener", title: "看原圖" }, "原圖"),
           h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "在圖上畫標記，請編輯模型只改標記處（存成新候選）",
-            onclick: () => T2C.editImage({ chapter: n, file: c.file, url: T2C.img(`${data.renders}/${c.file}`) }) }, "修圖"),
+            onclick: () => T2C.editImage({ chapter: n, file: c.file, panel: p.id, url: T2C.img(`${data.renders}/${c.file}`) }) }, "修圖"),
           c.edit ? null : h("button", { class: "btn btn-sm btn-ghost", type: "button", title: "用同一個 seed 重畫（覆蓋這張）",
             onclick: async () => { if (await FE.confirm(`用 seed ${c.seed} 重畫並覆蓋 ${c.file}？`, { ok: "重畫" })) render({ panel: p.id, seed: c.seed, preset: c.preset || null, profile: c.profile || null }); } }, "重畫"),
           h("button", { class: "btn btn-sm btn-ghost", type: "button", disabled: c.file === chosen,
@@ -466,6 +466,10 @@
       const fitBgSel = h("select", { value: st.fit_bg, onchange: () => { st.fit_bg = fitBgSel.value; draw(); } },
         h("option", { value: "white" }, "純白"),
         h("option", { value: "blur" }, "模糊延伸"),
+        h("option", { value: "blur_dark" }, "模糊延伸（暗角）"),
+        h("option", { value: "edge_grad" }, "邊緣漸層"),
+        h("option", { value: "tone" }, "網點半色調"),
+        h("option", { value: "focus_lines" }, "集中線"),
         h("option", { value: "black" }, "純黑"));
       fitBgSel.value = st.fit_bg;
       let timer = null;

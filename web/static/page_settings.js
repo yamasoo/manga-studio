@@ -26,25 +26,31 @@
     let activeTab = FE.store.get("settings.tab", "ai");
     if (!TABS.some(([id]) => id === activeTab)) activeTab = "ai";
 
-    const [cfgState, ggufRes, modelsRes, doctorRes, updInfoRes] = await Promise.all([
-      FE.api("/api/system/config"),
-      FE.api("/api/system/llama/models").catch(() => ({ models: [] })),
-      FE.api("/api/system/models").catch(() => ({ models: [] })),
-      FE.api("/api/system/doctor").catch(() => null),
-      FE.api("/api/system/update/info").catch(() => null),
-    ]);
+    // 只先等核心設定就立刻渲染畫面，其餘較慢的掃描／環境檢查／Git 資訊改在背景非同步載入
+    const cfgState = await FE.api("/api/system/config");
     if (ctx.active && !ctx.active()) return;
 
     let state = cfgState;
     let cfg = JSON.parse(JSON.stringify(state.config || {}));
-    let ggufList = ggufRes.models || [];
-    let catalogState = modelsRes;
-    let doctorState = doctorRes;
-    let updateInfo = updInfoRes;
+    let ggufList = [];
+    let catalogState = { models: [] };
+    let doctorState = null;
+    let updateInfo = null;
     let updateCheckRes = null;
     const expandedProvs = new Set();
     const fetchedModels = {};
     const testNotes = {};
+
+    const safeRerender = () => {
+      if (ctx.active && !ctx.active()) return;
+      const tag = (document.activeElement && document.activeElement.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (typeof render === "function") render();
+    };
+    FE.api("/api/system/llama/models").then((r) => { ggufList = (r && r.models) || []; safeRerender(); }).catch(() => {});
+    FE.api("/api/system/models").then((r) => { if (r) catalogState = r; safeRerender(); }).catch(() => {});
+    FE.api("/api/system/doctor").then((r) => { doctorState = r || null; safeRerender(); }).catch(() => {});
+    FE.api("/api/system/update/info").then((r) => { updateInfo = r || null; safeRerender(); }).catch(() => {});
 
     function switchTab(id) {
       activeTab = id;
@@ -53,6 +59,15 @@
     }
 
     async function saveAll(silent) {
+      if (cfg.comfy && cfg.comfy.profiles && typeof cfg.comfy.profiles === "object") {
+        Object.keys(cfg.comfy.profiles).forEach((k) => {
+          if (k.startsWith("_")) return;
+          const pr = cfg.comfy.profiles[k];
+          if (pr && Array.isArray(pr.loras)) {
+            pr.loras = pr.loras.filter((x) => x && String(x.name || "").trim());
+          }
+        });
+      }
       const res = await FE.api("/api/system/config", { method: "PUT", body: cfg });
       state = Object.assign(state, res);
       cfg = JSON.parse(JSON.stringify(res.config || cfg));
@@ -825,6 +840,7 @@
         const p = cfg.comfy.profiles[pname] || {};
         p.models = p.models || {};
         p.presets = p.presets || {};
+        p.loras = Array.isArray(p.loras) ? p.loras : [];
         const presetNames = Object.keys(p.presets).filter((k) => !k.startsWith("_"));
 
         const autoPickBtn = h("button", {
@@ -841,6 +857,22 @@
             render();
           },
         }, "依 kind 自動挑模型");
+
+        const delProfileBtn = h("button", {
+          class: "btn btn-sm",
+          type: "button",
+          disabled: profiles.length <= 1,
+          onclick: () => {
+            if (profiles.length <= 1) return;
+            if (!confirm("確定刪除 Profile「" + pname + "」？")) return;
+            delete cfg.comfy.profiles[pname];
+            if (cfg.comfy.default_profile === pname) {
+              cfg.comfy.default_profile = Object.keys(cfg.comfy.profiles).filter((k) => !k.startsWith("_"))[0] || "";
+            }
+            CS.toast("已刪除 Profile：" + pname);
+            render();
+          },
+        }, "刪除此 Profile");
 
         const scanBtn = h("button", { class: "btn btn-sm", type: "button", onclick: async () => {
           if (!(p.workflow || "").trim()) { CS.toast("請先填自訂 Workflow 路徑", "warn"); return; }
@@ -864,6 +896,53 @@
               oninput: (e) => { const v = e.target.value; if (v === "") delete p.params[q.name]; else p.params[q.name] = q.type === "number" ? Number(v) : v; } }));
           })))] : [];
 
+        const loraBlock = h("div", { class: "cs-prov-row", style: "margin-top:8px" },
+          h("div", { class: "cs-row", style: "justify-content:space-between;margin-bottom:6px" },
+            h("span", { style: "font-weight:600" }, "常駐 LoRA 串聯（接在 Preset LoRA 後，可疊加多顆）"),
+            h("button", {
+              class: "btn btn-sm",
+              type: "button",
+              onclick: () => {
+                if (p.loras.length >= 8) { CS.toast("單一 Profile 最多 8 顆 LoRA", "warn"); return; }
+                p.loras.push({ name: "", strength: 1.0, on: true });
+                render();
+              },
+            }, "＋ 新增 LoRA"),
+          ),
+          ...(p.loras.length
+            ? p.loras.map((lr, idx) => h("div", { class: "cs-row", style: "margin-bottom:6px;gap:6px;align-items:center" },
+                h("input", {
+                  type: "checkbox",
+                  checked: lr.on !== false,
+                  onchange: (e) => { lr.on = !!e.target.checked; },
+                }),
+                h("input", {
+                  type: "text",
+                  class: "grow",
+                  list: "cs-comfy-lora",
+                  placeholder: "LoRA 檔名（含子資料夾）",
+                  value: lr.name || "",
+                  oninput: (e) => { lr.name = e.target.value; },
+                }),
+                h("input", {
+                  type: "number",
+                  step: 0.05,
+                  min: -4,
+                  max: 4,
+                  style: "width:78px",
+                  value: lr.strength ?? 1.0,
+                  oninput: (e) => { lr.strength = Number(e.target.value || 1.0); },
+                }),
+                h("button", {
+                  class: "btn btn-sm",
+                  type: "button",
+                  title: "移除此 LoRA",
+                  onclick: () => { p.loras.splice(idx, 1); render(); },
+                }, "×"),
+              ))
+            : [h("div", { class: "cs-sub" }, "尚未設定常駐 LoRA；需要同時掛 Turbo 與 Edit 或畫風 LoRA 時可按右上方新增。")]),
+        );
+
         const presetRows = presetNames.map((prName) => {
           const pr = p.presets[prName] || {};
           return h("div", { class: "cs-prov-row", style: "margin-top:8px" },
@@ -885,7 +964,7 @@
             CS.badge(p.models.unet || "未設 unet"),
           ),
           h("div", { class: "cs-prov-body" },
-            h("div", { class: "cs-row", style: "margin-bottom:10px" }, autoPickBtn),
+            h("div", { class: "cs-row", style: "margin-bottom:10px" }, autoPickBtn, delProfileBtn),
             h("div", { class: "cs-g2" },
               CS.field("模型家族（kind）", h("select", { onchange: (e) => { p.kind = e.target.value; } },
                 h("option", { value: "moss", selected: (p.kind || "moss") === "moss" }, "moss（MOSS-Image）"),
@@ -901,10 +980,37 @@
             ),
             ...paramRows,
             CS.field("負面提示詞（negative）", h("textarea", { rows: 2, oninput: (e) => { p.negative = e.target.value; } }, p.negative || "")),
+            loraBlock,
             ...presetRows,
           ),
         );
       });
+
+      const addProfileBtn = h("button", {
+        class: "btn btn-sm",
+        type: "button",
+        onclick: () => {
+          const rawId = prompt("輸入新 Profile 代號（例如 moss-edit、anima-style）：");
+          const id = String(rawId || "").trim().replace(/\s+/g, "-");
+          if (!id) return;
+          if (cfg.comfy.profiles[id]) { CS.toast("已存在同名 Profile：" + id, "warn"); return; }
+          const kind = id.toLowerCase().includes("anima") ? "anima" : "moss";
+          const g = (comfyGuess && comfyGuess[kind]) || {};
+          cfg.comfy.profiles[id] = {
+            kind,
+            workflow: "",
+            models: { unet: g.unet || "", clip: g.clip || "", vae: g.vae || "" },
+            negative: "",
+            default_preset: "final",
+            loras: [],
+            presets: kind === "anima"
+              ? { final: { steps: 28, cfg: 4.5, sampler: "er_sde", scheduler: "simple" }, draft: { steps: 12, cfg: 3.5, sampler: "euler", scheduler: "simple" } }
+              : { final: { steps: 25, cfg: 2.5, sampler: "er_sde", scheduler: "simple" }, draft: { steps: 4, cfg: 1, sampler: "euler", scheduler: "simple" } },
+          };
+          CS.toast("已新增 Profile：" + id);
+          render();
+        },
+      }, "＋ 新增 Profile");
 
       return h(
         "div",
@@ -918,6 +1024,7 @@
               { onchange: (e) => { cfg.comfy.default_profile = e.target.value; } },
               ...profiles.map((k) => h("option", { value: k, selected: cfg.comfy.default_profile === k }, k)),
             )),
+            CS.field("修圖 Workflow（edit_workflow）", h("input", { type: "text", value: cfg.comfy.edit_workflow || "", placeholder: "例如 modules/t2c/data/moss_edit.api.json", oninput: (e) => { cfg.comfy.edit_workflow = e.target.value; } })),
           ),
           h("div", { class: "cs-row" },
             h("button", {
@@ -946,6 +1053,7 @@
                 }
               },
             }, "從 ComfyUI 抓模型清單"),
+            addProfileBtn,
             pingOut,
           ),
           ...profileCards,

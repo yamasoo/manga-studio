@@ -5,6 +5,7 @@
 VRAM 排程（第 4 節）：呼叫本機 LLM 前請 ComfyUI 卸下模型；出圖前若本機 LLM 還在執行就暫停詢問。
 """
 import shutil
+from pathlib import Path
 
 from fastapi import APIRouter, Body
 
@@ -420,14 +421,59 @@ def start_render(body: dict = Body(...)):
                         str(body.get("profile") or "") or None, stale_only, candidates, kind="render", title=title).summary()
 
 
-def edit_task(job, root, n, image, request, marks, seed=None):
-    """局部修圖：在候選圖上畫標記，請編輯模型只改標記處；結果存成新候選（renders/chNNN/<原檔名>__editNN.png）。"""
+def _resolve_edit_source(proj, n, panel_id, src_path, source_mode):
+    """若 source_mode == 'cropped' 且該格有裁切設定，回傳裁切後的 RGB Image；否則回傳 None。"""
+    if source_mode != "cropped" or not panel_id:
+        return None
+    from PIL import Image as PILImage
+    try:
+        picks = compose.load_picks(proj.root, n) or {}
+        entry = picks.get(panel_id) or {}
+        if not entry:
+            return None
+        focus = entry.get("focus") or [0.5, 0.5]
+        zoom = float(entry.get("zoom", 1.0))
+        fit_bg = entry.get("fit_bg", "white")
+        # 取得該格目標尺寸；找不到時沿用原圖比例
+        size = None
+        try:
+            board = workspace.load_storyboard(proj.root, n)
+            pages = compose.layout_pages(board)
+            for pg in pages:
+                for pinfo in pg.get("panels") or []:
+                    if pinfo.get("id") == panel_id and pinfo.get("size"):
+                        size = pinfo["size"]
+                        break
+        except Exception:
+            size = None
+        with PILImage.open(src_path) as im:
+            rgb = im.convert("RGB")
+            if not size:
+                size = rgb.size
+            return compose.crop_cover(rgb, size, focus=focus, zoom=zoom, fit_bg=fit_bg)
+    except Exception:
+        return None
+
+
+EDIT_WORKFLOW_MODES = {
+    "moss_img2img": "modules/t2c/data/moss_img2img.api.json",
+    "anima_img2img": "modules/t2c/data/anima_img2img.api.json",
+}
+
+
+def edit_task(job, root, n, image, request, marks, seed=None, denoise=None, panel="", source_mode="original",
+              workflow_mode="edit"):
+    """背景執行局部修圖或整張重繪／改畫風。"""
     proj = open_project(root)
     cfg = config_or_fail()
     folder = proj.out_dir("renders", compose.chapter_name(n))
+    base_name, _was_edit = edit.root_of(proj.root, image)
+    source_img = _resolve_edit_source(proj, n, panel, folder / base_name, source_mode)
+    wf_override = EDIT_WORKFLOW_MODES.get(str(workflow_mode or "").strip())
     try:
         result = edit.run(cfg, proj.root, folder, image, request, marks, seed=seed,
-                          should_stop=lambda: job.stopping, log=job.say)
+                          should_stop=lambda: job.stopping, log=job.say,
+                          denoise=denoise, source_img=source_img, workflow_path=wf_override)
     except edit.EditError as error:
         _stopped_or(job, error)
     for warning in result["warnings"]:
@@ -443,30 +489,38 @@ def edit_task(job, root, n, image, request, marks, seed=None):
 def start_edit(body: dict = Body(...)):
     proj, n = body_project(body), chapter(body.get("chapter"))
     image = str(body.get("image") or "")
+    panel = str(body.get("panel") or "").strip()
+    source_mode = str(body.get("source_mode") or "original").strip()
+    workflow_mode = str(body.get("workflow_mode") or "edit").strip()
     seed = int(body["seed"]) if body.get("seed") not in (None, "") else None
     req_text = str(body.get("prompt_override") or body.get("request") or "").strip()
     denoise = body.get("denoise")
+    d_val = None
     if denoise not in (None, ""):
         try:
             d_val = max(0.15, min(0.95, float(denoise)))
-            req_text = (req_text + f"\n[denoise={d_val:.2f}]").strip()
         except (TypeError, ValueError):
-            pass
+            d_val = None
     marks = body.get("marks") or []
-    return runner.start(edit_task, str(proj.root), n, image, req_text, marks, seed,
-                        kind="edit", title="第 %d 章局部修圖：%s" % (n, image)).summary()
+    return runner.start(edit_task, str(proj.root), n, image, req_text, marks, seed, d_val, panel, source_mode, workflow_mode,
+                        kind="edit", title="第 %d 章修圖／重繪：%s" % (n, image)).summary()
 
 
 @router.post("/api/edit/describe")
 def edit_describe(body: dict = Body(...)):
-    """用 Vision LLM 看圖反推基礎 prompt，並可選擇性整合使用者輸入的調整需求。"""
+    """反推圖片提示詞：支援本機 WD14 ONNX（0 VRAM，共用 extra_dirs）、WD14 + 文字 LLM 潤飾、或 Vision LLM。"""
     import base64
     from io import BytesIO
     from PIL import Image as PILImage
     from modules.t2c import llm as t2c_llm
+    from modules.t2c import tagger as t2c_tagger
+    from modules.t2c import vision as t2c_vision
 
     proj, n = body_project(body), chapter(body.get("chapter"))
     image = str(body.get("image") or "").strip()
+    panel = str(body.get("panel") or "").strip()
+    source_mode = str(body.get("source_mode") or "original").strip()
+    engine = str(body.get("engine") or "wd14").strip().lower()
     adjust = str(body.get("request") or "").strip()
     if not image or Path(image).name != image:
         raise ApiError(400, "不合法的圖檔名稱", "bad_image")
@@ -474,26 +528,109 @@ def edit_describe(body: dict = Body(...)):
     if not src.is_file():
         raise ApiError(404, "找不到圖檔：%s" % image, "not_found")
     cfg = config_or_fail()
-    v_cfg = cfg.get("vision") or cfg.get("llm") or {}
-    if not (v_cfg.get("base_url") or v_cfg.get("model")):
-        raise ApiError(400, "尚未設定 Vision LLM（請至設定頁填寫）", "no_vision_llm")
+
     try:
-        with PILImage.open(src) as im:
-            im = im.convert("RGB")
-            im.thumbnail((768, 768))
-            buf = BytesIO()
-            im.save(buf, format="JPEG", quality=85)
+        cropped = _resolve_edit_source(proj, n, panel, src, source_mode)
+        if cropped is not None:
+            im = cropped
+        else:
+            with PILImage.open(src) as opened:
+                im = opened.convert("RGB")
+    except Exception as error:
+        raise ApiError(400, "讀取圖片失敗：%s" % error, "image_failed")
+
+    if engine in ("wd14", "wd14_llm"):
+        strip_noise = bool(body.get("strip_noise", True))
+        try:
+            wd = t2c_tagger.run_wd14(im, cfg, strip_noise=strip_noise)
+        except t2c_tagger.TaggerError as error:
+            raise ApiError(400, str(error), "wd14_failed")
+        raw_tags = str(wd.get("prompt") or "").strip()
+        if engine == "wd14":
+            merged = raw_tags
+            if adjust and adjust not in raw_tags:
+                merged = ("%s, %s" % (raw_tags, adjust)).strip(", ")
+            return {
+                "ok": True,
+                "engine": "wd14",
+                "model": wd.get("model"),
+                "rating": wd.get("rating"),
+                "dropped_noise": wd.get("dropped_noise") or [],
+                "prompt": merged,
+            }
+        # wd14_llm：只用純文字 LLM 整合 WD14 tags 與修改需求（免 VLM / mmproj）
+        try:
+            prov = t2c_llm.find_provider(cfg, stage="storyboard")
+        except t2c_llm.LLMError:
+            try:
+                prov = t2c_llm.find_provider(cfg)
+            except t2c_llm.LLMError as error:
+                raise ApiError(400, str(error), "no_llm")
+        try:
+            ask = (
+                "Refine these anime/manga Danbooru tags into a clean, concise English image-generation prompt. "
+                "Keep accurate visual details and drop noise/watermarks. Tags: %s" % raw_tags
+            )
+            if adjust:
+                ask += "\nMerge in this requested edit or style change: %s" % adjust
+            ask += '\nRespond with JSON only: {"prompt": "..."}.'
+            messages = [
+                {"role": "system", "content": 'You refine image tags into a prompt. Respond with JSON only: {"prompt": "..."}.'},
+                {"role": "user", "content": ask},
+            ]
+            data, raw_reply = t2c_llm.chat_json(prov, messages)
+            prompt_out = ""
+            if isinstance(data, dict):
+                prompt_out = str(data.get("prompt") or data.get("text") or "").strip()
+            if not prompt_out and raw_reply:
+                prompt_out = str(raw_reply).strip()
+            if not prompt_out:
+                prompt_out = raw_tags
+            return {
+                "ok": True,
+                "engine": "wd14_llm",
+                "model": wd.get("model"),
+                "rating": wd.get("rating"),
+                "prompt": prompt_out,
+            }
+        except Exception as error:
+            raise ApiError(400, "文字 LLM 潤飾失敗：%s（原始 tags：%s）" % (error, raw_tags[:120]), "llm_failed")
+
+    prov, reason = t2c_vision.provider(cfg)
+    if prov is None:
+        raise ApiError(400, reason or "尚未設定看圖模型（stage_providers.qa，請至設定頁填寫）", "no_vision_llm")
+    try:
+        im.thumbnail((768, 768))
+        buf = BytesIO()
+        im.save(buf, format="JPEG", quality=85)
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
         prompt_ask = (
-            "Describe this anime/manga frame concisely in English as an image-generation prompt "
-            "(subject, pose, expression, clothing, framing, background, lighting)."
+            "Describe this image concisely in English as an image-generation prompt "
+            "(subject, pose, expression, clothing, framing, background, lighting). "
+            'Respond with JSON only: {"prompt": "..."}.'
         )
         if adjust:
-            prompt_ask += f"\nThen merge in the following requested modification: {adjust}\nReturn ONLY the final prompt text."
-        else:
-            prompt_ask += "\nReturn ONLY the prompt text."
-        text = t2c_llm.ask_vision(v_cfg, prompt_ask, b64, mime="image/jpeg")
-        return {"ok": True, "prompt": str(text or "").strip()}
+            prompt_ask += "\nThen merge in the following requested modification or style change: %s" % adjust
+        messages = [
+            {
+                "role": "system",
+                "content": 'You are a prompt engineer for anime/manga image editing. Respond with JSON only: {"prompt": "..."}.',
+            },
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt_ask},
+                    {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,%s" % b64}},
+                ],
+            },
+        ]
+        data, raw_reply = t2c_llm.chat_json(prov, messages)
+        prompt_out = ""
+        if isinstance(data, dict):
+            prompt_out = str(data.get("prompt") or data.get("text") or "").strip()
+        if not prompt_out and raw_reply:
+            prompt_out = str(raw_reply).strip()
+        return {"ok": True, "engine": "vision", "prompt": prompt_out}
     except Exception as error:
         raise ApiError(400, "Vision LLM 分析失敗：%s" % error, "vision_failed")
 
