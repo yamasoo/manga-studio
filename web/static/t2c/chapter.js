@@ -401,12 +401,21 @@
       if (data.exists && !page && !(await FE.confirm("重新產生整章劇本會覆蓋 script/ch%03d.md（你改過的也會蓋掉）。".replace("%03d", String(n).padStart(3, "0")), { ok: "覆蓋並重新產生", danger: true }))) return;
       T2C.run("/api/task/adapt", { chapter: n, stage: "script", page, force: data.exists && !page });
     };
+    const reverseFromBoard = async () => {
+      if (data.exists && !(await FE.confirm("從分鏡反推劇本會覆蓋目前的 script/ch%03d.md，確定要繼續嗎？".replace("%03d", String(n).padStart(3, "0")), { ok: "覆蓋並反推", danger: true }))) return;
+      try {
+        const res = await T2C.post("/api/chapter/script/from-storyboard", { chapter: n }, ctx);
+        FE.toast(`已從分鏡反推劇本（${res.pages || 0} 頁，免 LLM）`, "ok");
+        FE.go(FE.hash("chapter", n, { tab: "script" }));
+      } catch (error) { FE.fail(error); }
+    };
     const genRow = h("div", { class: "row" }, data.exists ? pageSel : null,
-      h("button", { class: data.exists ? "btn" : "btn btn-primary", type: "button", onclick: generate }, data.exists ? "重新產生" : "產生劇本"));
+      h("button", { class: data.exists ? "btn" : "btn btn-primary", type: "button", onclick: generate }, data.exists ? "重新產生" : "產生劇本"),
+      h("button", { class: "btn", type: "button", title: "不呼叫 LLM，直接依目前分鏡的畫面描述與對話框產生劇本底稿", onclick: reverseFromBoard }, "從分鏡反推劇本（免 LLM）"));
     if (!data.exists) {
       body.replaceChildren(h("div", { class: "stack" },
         status && status.plan_pages !== null ? h("p", {}, "LLM 依改編規劃逐頁寫漫畫劇本（台詞、旁白、鏡頭）。寫好之後可以直接在這裡改。")
-          : h("div", { class: "alert alert-warn" }, "還沒有改編規劃：先到「規劃」分頁產生。"),
+          : h("div", { class: "alert alert-warn" }, "還沒有改編規劃：先到「規劃」分頁產生，或直接按下方按鈕從現有分鏡反推劇本底稿。"),
         genRow));
       return;
     }

@@ -43,6 +43,8 @@ DEFAULT_TEMPLATES = {
     2: "2h",
     3: "3a",
     4: "4a",
+    5: "5a",
+    6: "6a",
 }
 
 WIDE_TEMPLATES = {
@@ -50,6 +52,8 @@ WIDE_TEMPLATES = {
     2: "2h",
     3: "3h",
     4: "4w",
+    5: "5a",
+    6: "6a",
 }
 
 DEFAULT_ANCHORS = [
@@ -1389,7 +1393,7 @@ def arrange_pages_with_llm(
     # 補齊任何被 LLM 遺漏的鏡頭，確保不掉格
     missing = [scenes[i] for i in range(len(scenes)) if i not in used]
     if missing:
-        for chunk in _partition_scenes_smart(missing, max(1, min(4, panels_per_page))):
+        for chunk in _partition_scenes_smart(missing, max(1, min(6, panels_per_page))):
             validated_pages.append({
                 "template": _pick_page_template(chunk, "smart"),
                 "items": chunk,
@@ -1521,7 +1525,11 @@ def _pick_page_template(chunk: list[dict[str, Any]], layout_mode: str, page_idx:
             if wide_count >= 2:
                 return "4w"
             return ("4e", "4a", "4c", "4ab")[page_idx % 4]
-        return "4w"
+        if n == 5:
+            return ("5a", "5b", "5c")[page_idx % 3]
+        if n == 6:
+            return ("6a", "6ab", "6b")[page_idx % 3]
+        return "6a"
     return DEFAULT_TEMPLATES.get(n, "4a")
 
 
@@ -1570,7 +1578,7 @@ def build_storyboard_and_picks(
     llm_cfg: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """將 manifest 轉成相容於 Manga Studio 的 storyboard/chNNN.json 與 picks/chNNN.json。"""
-    per_page = max(1, min(4, panels_per_page))
+    per_page = max(1, min(6, panels_per_page))
     raw_scenes = manifest.get("scenes") or []
     scenes = apply_scene_selection(
         raw_scenes,

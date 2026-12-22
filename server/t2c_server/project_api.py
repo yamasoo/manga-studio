@@ -14,7 +14,7 @@ from fekit import ApiError
 from modules.t2c import base_styles, comfy, compile as t2c_compile, compose, export, finish, gpu, importer, layout, llm, render, stale, styles, vision, workspace
 from modules.c2t import final_pages as c2t_final
 
-from .common import SAMPLE, body_project, chapter, config, guard, project_profile
+from .common import SAMPLE, body_project, chapter, config, guard, project_profile, runner
 from .common import project as open_project
 
 router = APIRouter()
@@ -434,6 +434,80 @@ def script_save(body: dict = Body(...)):
     return {"path": str(path), "issues": issues}
 
 
+def storyboard_to_script_md(chapter_no: int, board: dict) -> str:
+    """純程式從 storyboard JSON 反推符合 script.py 規範的漫畫劇本 Markdown（免 LLM）。"""
+    shot_zh = {
+        "extreme_wide": "大遠景",
+        "wide": "遠景",
+        "full": "全身",
+        "medium": "中景",
+        "close": "近景",
+        "extreme_close": "特寫",
+    }
+    angle_zh = {
+        "eye": "平視",
+        "high": "俯視",
+        "low": "仰視",
+        "bird": "鳥瞰",
+        "dutch": "斜角",
+        "over_shoulder": "過肩",
+    }
+    lines: list[str] = []
+    pages = (board or {}).get("pages") or []
+    for pg in pages:
+        pno = pg.get("page") or 1
+        tpl = str(pg.get("template") or "").strip()
+        head = f"## 第 {pno} 頁" + (f"（模板 {tpl}）" if tpl else "")
+        if lines:
+            lines.append("")
+        lines.append(head)
+        for panel in (pg.get("panels") or []):
+            slot = panel.get("slot") or 1
+            shot_raw = str(panel.get("shot") or "medium").strip()
+            angle_raw = str(panel.get("angle") or "eye").strip()
+            words = [shot_zh.get(shot_raw, "中景")]
+            if angle_raw in angle_zh:
+                words.append(angle_zh[angle_raw])
+            desc = str(panel.get("note") or panel.get("scene") or "畫面").replace("\n", " ").strip()
+            lines.append("")
+            lines.append(f"**{slot} 格**｜{'、'.join(words)}｜{desc}")
+            for b in (panel.get("bubbles") or []):
+                kind = str(b.get("kind") or "speech").strip()
+                speaker = str(b.get("speaker") or "").strip() or "角色"
+                txt = str(b.get("text") or "").replace("\n", " ").strip()
+                if not txt:
+                    continue
+                if kind == "narration":
+                    lines.append(f"- 旁白：{txt}")
+                elif kind == "thought":
+                    lines.append(f"- {speaker}（心聲）：{txt}")
+                elif kind == "shout":
+                    lines.append(f"- {speaker}（喊）：{txt}")
+                elif kind == "whisper":
+                    lines.append(f"- {speaker}（小聲）：{txt}")
+                else:
+                    lines.append(f"- {speaker}：{txt}")
+            for s in (panel.get("sfx") or []):
+                stxt = str(s.get("text") or "").strip()
+                if stxt:
+                    lines.append(f"- 狀聲詞：{stxt}")
+    return "\n".join(lines).strip() + "\n"
+
+
+@router.post("/api/chapter/script/from-storyboard")
+def script_from_storyboard(body: dict = Body(...)):
+    """從現有分鏡 JSON 純程式反推劇本底稿（不呼叫 LLM）。"""
+    proj, n = body_project(body), chapter(body.get("chapter"))
+    with guard("script_reverse_failed"):
+        sb_data = workspace.read_storyboard(proj, n)
+        board = sb_data.get("storyboard") if isinstance(sb_data, dict) else None
+        if not board or not (board.get("pages") or []):
+            raise ApiError(400, "這一章還沒有分鏡，無法反推劇本", "no_storyboard")
+        md_text = storyboard_to_script_md(n, board)
+        path, issues = workspace.save_script(proj, n, md_text)
+    return {"ok": True, "path": str(path), "pages": len(board.get("pages") or []), "issues": issues}
+
+
 # ---- 分鏡版型庫（1.19.0）--------------------------------------------------------
 
 @router.get("/api/layouts")
@@ -525,6 +599,189 @@ def storyboard_save(body: dict = Body(...)):
     with guard("save_failed"):
         path, board, issues = workspace.save_storyboard(proj, n, body.get("storyboard"))
     return {"path": str(path), "storyboard": board, "issues": issues}
+
+
+def _detect_text_lang(text: str) -> str:
+    import re as _re
+
+    s = str(text or "")
+    if _re.search(r"[\u3040-\u309f\u30a0-\u30ff]", s):
+        return "ja"
+    if _re.search(r"[\u4e00-\u9fff]", s):
+        return "zh-TW"
+    return "en"
+
+
+def _collect_board_langs(board: dict) -> list[str]:
+    found: set[str] = set()
+    cur = str((board or {}).get("lang") or "").strip()
+    if cur:
+        found.add(cur)
+    for pg in (board or {}).get("pages") or []:
+        for panel in (pg.get("panels") or []):
+            for b in (panel.get("bubbles") or []):
+                i18n = b.get("i18n")
+                if isinstance(i18n, dict):
+                    found.update(str(k) for k in i18n.keys() if k)
+            for s in (panel.get("sfx") or []):
+                i18n = s.get("i18n")
+                if isinstance(i18n, dict):
+                    found.update(str(k) for k in i18n.keys() if k)
+    return sorted(found)
+
+
+@router.post("/api/chapter/storyboard/switch-lang")
+def storyboard_switch_lang(body: dict = Body(...)):
+    """在已保留的 i18n 語言之間即時切換分鏡台詞（不呼叫 LLM）。"""
+    proj, n = body_project(body), chapter(body.get("chapter"))
+    target = str(body.get("lang") or "").strip()
+    if not target:
+        raise ApiError(400, "請指定目標語言", "bad_lang")
+    with guard("switch_lang_failed"):
+        sb_data = workspace.read_storyboard(proj, n)
+        board = sb_data.get("storyboard") if isinstance(sb_data, dict) else None
+        if not board:
+            raise ApiError(400, "這一章還沒有分鏡", "no_storyboard")
+        switched = 0
+        for pg in (board.get("pages") or []):
+            for panel in (pg.get("panels") or []):
+                for key in ("bubbles", "sfx"):
+                    for item in (panel.get(key) or []):
+                        i18n = item.get("i18n")
+                        if isinstance(i18n, dict) and target in i18n and str(i18n[target]).strip():
+                            item["text"] = str(i18n[target])
+                            switched += 1
+        board["lang"] = target
+        workspace.save_storyboard(proj, n, board)
+    return {"ok": True, "lang": target, "switched": switched, "langs": _collect_board_langs(board)}
+
+
+_TRANSLATE_LANG_NAMES = {
+    "zh-TW": "繁體中文（台灣慣用漫畫對白語氣）",
+    "ja": "自然日文漫畫對白",
+    "en": "natural English comic dialogue",
+}
+
+
+def _storyboard_translate_task(job, root, n, target, include_sfx, force):
+    """背景批次翻譯分鏡台詞，回報每批進度並保留原文於 i18n 欄位。"""
+    from fekit import JobError, JobStopped
+    from modules.t2c import llm as t2c_llm
+
+    proj = _open(root)
+    sb_data = workspace.read_storyboard(proj, n)
+    board = sb_data.get("storyboard") if isinstance(sb_data, dict) else None
+    if not board:
+        raise JobError("這一章還沒有分鏡")
+
+    cfg = config()
+    prov = t2c_llm.find_provider(cfg, stage="storyboard")
+
+    targets: list[tuple[dict, str]] = []
+    total_items = 0
+    keys = ("bubbles", "sfx") if include_sfx else ("bubbles",)
+    for pg in (board.get("pages") or []):
+        for panel in (pg.get("panels") or []):
+            for key in keys:
+                for item in (panel.get(key) or []):
+                    txt = str(item.get("text") or "").strip()
+                    if not txt:
+                        continue
+                    total_items += 1
+                    i18n = item.get("i18n")
+                    if not isinstance(i18n, dict):
+                        i18n = {}
+                        item["i18n"] = i18n
+                    # 先備份原文，確保切換回原語言不會遺失
+                    if not i18n:
+                        orig_lang = str(board.get("lang") or "").strip() or _detect_text_lang(txt)
+                        i18n[orig_lang] = txt
+                    if force or target not in i18n or not str(i18n.get(target) or "").strip():
+                        src_text = next((str(v) for k, v in i18n.items() if k != target and str(v).strip()), txt)
+                        targets.append((item, src_text))
+
+    translated = 0
+    batch_size = 25
+    total_batches = (len(targets) + batch_size - 1) // batch_size if targets else 0
+    job.say(f"準備翻譯 {len(targets)} / {total_items} 句 → {target}（使用分鏡階段 LLM：{prov.get('name') or prov.get('id') or '預設'}）")
+    job.set(phase="running", progress=(0, max(1, total_batches)))
+
+    for b_idx in range(total_batches):
+        job.checkpoint()
+        if job.stopping:
+            raise JobStopped()
+        start = b_idx * batch_size
+        batch = targets[start : start + batch_size]
+        job.set(phase="running", progress=(b_idx, total_batches), note=f"翻譯批次 {b_idx + 1}/{total_batches}（{len(batch)} 句）")
+        payload = [{"i": idx, "text": src} for idx, (_it, src) in enumerate(batch)]
+        sys_msg = (
+            "你是專業漫畫翻譯。請將輸入 JSON 陣列中的每一句翻譯成"
+            f"{_TRANSLATE_LANG_NAMES[target]}，保持口語自然、簡潔適合氣泡排版，保留標點與換行語氣。"
+            "只回傳 JSON 物件：{\"items\": [{\"i\": 0, \"text\": \"翻譯結果\"}, ...]}。"
+        )
+        data, _reply = t2c_llm.chat_json(
+            prov,
+            [
+                {"role": "system", "content": sys_msg},
+                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+            ],
+            should_stop=lambda: job.stopping,
+        )
+        batch_ok = 0
+        out_items = data.get("items") if isinstance(data, dict) else None
+        if isinstance(out_items, list):
+            by_idx = {int(x["i"]): str(x["text"]).strip() for x in out_items if isinstance(x, dict) and "i" in x and "text" in x}
+            for idx, (item, _src) in enumerate(batch):
+                if idx in by_idx and by_idx[idx]:
+                    item["i18n"][target] = by_idx[idx]
+                    item["text"] = by_idx[idx]
+                    translated += 1
+                    batch_ok += 1
+        job.say(f"✓ 批次 {b_idx + 1}/{total_batches} 完成（{batch_ok}/{len(batch)} 句）")
+        job.set(progress=(b_idx + 1, total_batches))
+
+    # 將已存在的翻譯一併套用到當前 text
+    for pg in (board.get("pages") or []):
+        for panel in (pg.get("panels") or []):
+            for key in keys:
+                for item in (panel.get(key) or []):
+                    i18n = item.get("i18n")
+                    if isinstance(i18n, dict) and target in i18n and str(i18n[target]).strip():
+                        item["text"] = str(i18n[target])
+
+    board["lang"] = target
+    workspace.save_storyboard(proj, n, board)
+    return {
+        "text": f"翻譯完成：{translated} / {total_items} 句（目前語言：{target}）",
+        "refresh": ["storyboard"],
+        "project": str(proj.root),
+        "chapter": n,
+        "lang": target,
+        "langs": _collect_board_langs(board),
+        "translated": translated,
+        "total": total_items,
+    }
+
+
+@router.post("/api/chapter/storyboard/translate")
+def storyboard_translate(body: dict = Body(...)):
+    """啟動背景任務批次翻譯分鏡台詞，右側任務面板可即時檢視進度。"""
+    proj, n = body_project(body), chapter(body.get("chapter"))
+    target = str(body.get("target_lang") or "zh-TW").strip()
+    include_sfx = bool(body.get("include_sfx", False))
+    force = bool(body.get("force", False))
+    if target not in _TRANSLATE_LANG_NAMES:
+        raise ApiError(400, "不支援的目標語言：%s" % target, "bad_lang")
+    return runner.start(
+        _storyboard_translate_task,
+        str(proj.root),
+        n,
+        target,
+        include_sfx,
+        force,
+        kind="storyboard_translate",
+        title=f"第 {n} 章分鏡翻譯（{target}）",
+    ).summary()
 
 
 @router.post("/api/chapter/character/remap")
@@ -700,7 +957,7 @@ def pick(body: dict = Body(...)):
     proj, n = body_project(body), chapter(body.get("chapter"))
     with guard("pick_failed"):
         entry = workspace.set_pick(proj, n, str(body.get("panel") or ""), image=body.get("image"), focus=body.get("focus"),
-                                   zoom=body.get("zoom"), clear=bool(body.get("clear")))
+                                   zoom=body.get("zoom"), fit_bg=body.get("fit_bg"), clear=bool(body.get("clear")))
     return {"pick": entry}
 
 
@@ -714,19 +971,19 @@ def delete_renders(body: dict = Body(...)):
 
 @router.get("/api/chapter/crop.jpg")
 def crop_preview(project: str = "", chapter_no: int = Query(1, alias="chapter"), panel: str = "", image: str = "", fx: float = 0.5, fy: float = 0.5,
-                 zoom: float = 1.0, w: int = 480):
-    """一格裁切後的樣子（調焦點、放大時預覽；不寫檔）。"""
+                 zoom: float = 1.0, fit_bg: str = "white", w: int = 480):
+    """一格裁切後的樣子（調焦點、放大、留白背景時預覽；不寫檔）。"""
     proj, n = _open(project), chapter(chapter_no)
     with guard("crop_failed"):
         job = workspace.compile_one(proj, n, panel)
-        entry = compose.check_pick(panel, {"image": image, "focus": [fx, fy], "zoom": zoom})
+        entry = compose.check_pick(panel, {"image": image, "focus": [fx, fy], "zoom": zoom, "fit_bg": fit_bg})
     src = _image_path(proj, "renders/%s/%s" % (compose.chapter_name(n), entry["image"]))
     rect = job["rect_px"]
     cell = (rect[2] - rect[0], rect[3] - rect[1])
     w = max(64, min(int(w), 1200))
     size = (w, max(1, round(w * cell[1] / cell[0])))
     with Image.open(src) as img:
-        tile = compose.crop_cover(img.convert("L"), size, entry["focus"], entry["zoom"])
+        tile = compose.crop_cover(img.convert("L"), size, entry["focus"], entry["zoom"], fit_bg=entry.get("fit_bg", "white"))
     buffer = BytesIO()
     tile.save(buffer, format="JPEG", quality=85)
     return Response(buffer.getvalue(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})

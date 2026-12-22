@@ -454,14 +454,19 @@
 
     /* ── 裁切 ── */
     function cropDialog(p) {
-      const st = { focus: p.pick.focus.slice(), zoom: p.pick.zoom, src: null };
+      const st = { focus: p.pick.focus.slice(), zoom: p.pick.zoom, fit_bg: p.pick.fit_bg || "white", src: null };
       const imgUrl = T2C.img(`${data.renders}/${p.pick.image}`, 900);
       const img = h("img", { src: imgUrl, class: "pn-crop-img", alt: p.pick.image, draggable: "false" });
       const overlay = svg("svg", { class: "pn-crop-overlay", viewBox: "0 0 1000 1000", preserveAspectRatio: "none" });
       const stage = h("div", { class: "pn-crop-stage" }, img, overlay);
       const preview = h("img", { class: "pn-crop-preview", alt: "裁切後" });
-      const zoom = h("input", { type: "range", min: 1, max: 4, step: 0.05, value: st.zoom, oninput: () => { st.zoom = Number(zoom.value); zoomLabel.textContent = `${st.zoom.toFixed(2)}×`; draw(); } });
+      const zoom = h("input", { type: "range", min: 0.5, max: 4, step: 0.05, value: st.zoom, oninput: () => { st.zoom = Number(zoom.value); zoomLabel.textContent = `${st.zoom.toFixed(2)}×`; draw(); } });
       const zoomLabel = h("span", {}, `${st.zoom.toFixed(2)}×`);
+      const fitBgSel = h("select", { value: st.fit_bg, onchange: () => { st.fit_bg = fitBgSel.value; draw(); } },
+        h("option", { value: "white" }, "純白"),
+        h("option", { value: "blur" }, "模糊延伸"),
+        h("option", { value: "black" }, "純黑"));
+      fitBgSel.value = st.fit_bg;
       let timer = null;
       function draw() {
         if (!st.src) return;
@@ -472,7 +477,7 @@
           svg("circle", { class: "pn-crop-focus", cx: st.focus[0] * 1000, cy: st.focus[1] * 1000, r: 8 }));
         clearTimeout(timer);
         timer = setTimeout(() => {
-          preview.src = `/api/chapter/crop.jpg?${new URLSearchParams({ project: T2C.project(), chapter: n, panel: p.id, image: p.pick.image, fx: st.focus[0], fy: st.focus[1], zoom: st.zoom, w: 420 })}`;
+          preview.src = `/api/chapter/crop.jpg?${new URLSearchParams({ project: T2C.project(), chapter: n, panel: p.id, image: p.pick.image, fx: st.focus[0], fy: st.focus[1], zoom: st.zoom, fit_bg: st.fit_bg, w: 420 })}`;
         }, 150);
       }
       img.addEventListener("load", () => { st.src = [img.naturalWidth, img.naturalHeight]; draw(); });
@@ -495,13 +500,14 @@
         body: h("div", { class: "pn-crop" },
           h("div", { class: "stack" }, stage, h("p", { class: "muted t2c-small" }, "點或拖曳選焦點（框會盡量以它為中心）；框外的部分不會出現在頁面上。")),
           h("div", { class: "stack" }, h("b", {}, "格子裡的樣子"), preview,
-            h("label", { class: "row t2c-inline" }, "放大", zoom, zoomLabel))),
+            h("label", { class: "row t2c-inline" }, "放大", zoom, zoomLabel),
+            h("label", { class: "row t2c-inline" }, "留白背景", fitBgSel))),
         foot: (done) => [
-          h("button", { class: "btn", type: "button", onclick: () => { st.focus = [0.5, 0.5]; st.zoom = 1; zoom.value = 1; zoomLabel.textContent = "1.00×"; draw(); } }, "回到預設"),
+          h("button", { class: "btn", type: "button", onclick: () => { st.focus = [0.5, 0.5]; st.zoom = 1; st.fit_bg = "white"; zoom.value = 1; zoomLabel.textContent = "1.00×"; fitBgSel.value = "white"; draw(); } }, "回到預設"),
           h("button", { class: "btn", type: "button", onclick: () => done(null) }, "取消"),
           h("button", { class: "btn btn-primary", type: "button", onclick: async () => {
             try {
-              await T2C.post("/api/chapter/pick", { chapter: n, panel: p.id, focus: st.focus, zoom: st.zoom }, ctx);
+              await T2C.post("/api/chapter/pick", { chapter: n, panel: p.id, focus: st.focus, zoom: st.zoom, fit_bg: st.fit_bg }, ctx);
               done(true);
               FE.route();
             } catch (error) { FE.fail(error); }

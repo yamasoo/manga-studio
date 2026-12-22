@@ -81,28 +81,57 @@
       COLORS.forEach(([key], i) => colorBtns[i].classList.toggle("btn-primary", key === color));
     };
     sync();
-    const request = h("textarea", { rows: 3, class: "grow", placeholder: "要改什麼？例如：把多出來的第六根手指拿掉" });
+    const request = h("textarea", { rows: 3, class: "grow", placeholder: "要改什麼？例如：把多出來的第六根手指拿掉，或改寫為黑白網點漫畫風格" });
+    const denoiseLabel = h("span", { class: "muted t2c-small" }, "0.55");
+    const denoiseIn = h("input", {
+      type: "range", min: "0.15", max: "0.95", step: "0.05", value: "0.55",
+      oninput: () => { denoiseLabel.textContent = Number(denoiseIn.value).toFixed(2); },
+    });
+    const describeBtn = h("button", {
+      class: "btn btn-sm",
+      type: "button",
+      title: "使用 Vision LLM 依目前畫面反推提示詞，並整合你想調整的內容",
+      onclick: async () => {
+        describeBtn.disabled = true;
+        try {
+          const res = await T2C.post("/api/edit/describe", {
+            chapter: opts.chapter, image: opts.file, request: request.value.trim(),
+          });
+          if (res && res.prompt) {
+            request.value = res.prompt;
+            FE.toast("已由 Vision LLM 產生／整合提示詞", "ok");
+          }
+        } catch (err) { FE.fail(err); } finally { describeBtn.disabled = false; }
+      },
+    }, "看圖反推 Prompt（Vision LLM）");
     const notes = [];
     if (info.is_edit) notes.push(h("p", { class: "t2c-small" }, `這張本身是修圖版；為避免越修越糊，會改從原始出圖版 ${info.base} 重新修（兩次的要求請寫在一起）。`));
     for (const w of info.warnings || []) notes.push(h("p", { class: "muted t2c-small" }, w));
 
     FE.modal({
-      title: `局部修圖：${opts.file}`,
+      title: `局部修圖 / 智慧重繪：${opts.file}`,
       body: h("div", { class: "stack" },
         h("div", { class: "row t2c-tight" }, ...shapeBtns, h("span", { class: "grow" }), ...colorBtns),
         stage,
         h("div", { class: "row t2c-tight" },
           h("button", { class: "btn btn-sm", type: "button", onclick: () => { marks.pop(); redraw(); } }, "撤回"),
-          h("button", { class: "btn btn-sm", type: "button", onclick: () => { marks.length = 0; redraw(); } }, "清除"), count),
+          h("button", { class: "btn btn-sm", type: "button", onclick: () => { marks.length = 0; redraw(); } }, "清除"),
+          count,
+          h("span", { class: "grow" }),
+          describeBtn),
+        h("label", { class: "row t2c-tight" }, h("span", { class: "t2c-small" }, "重畫幅度（denoise）"), denoiseIn, denoiseLabel),
         request, ...notes),
       foot: (done) => [
         h("button", { class: "btn", type: "button", onclick: () => done() }, "取消"),
         h("button", { class: "btn btn-primary", type: "button", onclick: () => {
-          if (!marks.length) { FE.toast("請先在圖上畫標記", "err"); return; }
-          if (!request.value.trim()) { FE.toast("請寫要改什麼", "err"); return; }
+          if (!request.value.trim()) { FE.toast("請寫要改什麼，或先按「看圖反推 Prompt」", "err"); return; }
           done();
-          T2C.run("/api/task/edit", { chapter: opts.chapter, image: opts.file, request: request.value.trim(), marks });
-        } }, "送出修圖"),
+          T2C.run("/api/task/edit", {
+            chapter: opts.chapter, image: opts.file,
+            request: request.value.trim(), marks,
+            denoise: Number(denoiseIn.value),
+          });
+        } }, marks.length ? "送出局部修圖" : "送出重繪"),
       ],
     });
   };

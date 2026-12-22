@@ -62,6 +62,12 @@ FALLBACK = {"shout": "dialogue", "narration": "dialogue", "sfx": "shout"}
 SYSTEM_FONTS = {"msjh.ttc", "msjhbd.ttc", "mingliu.ttc"}      # Windows 附的字型：自己看可以，發佈要換開源字型
 TC_FACE = re.compile(r"\bTC\b|Traditional|JhengHei|正黑|MingLiU|明", re.I)
 CONFIG_KEY = {"dialogue": "dialogue_font", "shout": "shout_font", "narration": "narration_font", "sfx": "sfx_font"}
+_KANA_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff]")
+JP_FONT_PATTERNS = [
+    "NotoSansCJKjp-Medium.otf", "NotoSansCJKjp-Regular.otf", "NotoSansJP-Medium.*", "NotoSansJP-Regular.*",
+    "SourceHanSansJP-Medium.*", "SourceHanSansJP-Regular.*", "meiryo.ttc", "YuGothM.ttc", "YuGothR.ttc",
+    "msgothic.ttc", "Hiragino Sans*",
+]
 
 
 def _split_spec(spec):
@@ -109,16 +115,29 @@ def find_font(role, dirs=None):
     return None
 
 
+def find_jp_font(dirs=None):
+    """在常見字型資料夾尋找支援日文漢字與假名的字型（偵測到假名時自動 fallback）。"""
+    for pattern in JP_FONT_PATTERNS:
+        for folder in dirs if dirs is not None else FONT_DIRS:
+            if not folder or not os.path.isdir(folder):
+                continue
+            for path in sorted(Path(folder).glob(pattern)):
+                if path.is_file():
+                    return str(path)
+    return None
+
+
 class Settings:
     """嵌字設定：字型、直排、字級。由 config.json 的 lettering 建立（from_config）。"""
 
-    def __init__(self, fonts, vertical=True, dialogue_pt=9.0, narration_pt=8.5, faux_bold=(), notes=()):
+    def __init__(self, fonts, vertical=True, dialogue_pt=9.0, narration_pt=8.5, faux_bold=(), notes=(), jp_font=None):
         self.fonts = dict(fonts)                 # role → (路徑, 索引)
         self.vertical = bool(vertical)
         self.dialogue_pt = float(dialogue_pt)
         self.narration_pt = float(narration_pt)
         self.faux_bold = set(faux_bold)          # 沒有粗體字型、用描邊加粗的 role
         self.notes = list(notes)                 # 給人看的提示（暫用系統字型等）
+        self.jp_font = jp_font                   # (路徑, 索引) 或 None：偵測到假名時自動 fallback
         self._cache = {}
 
     @classmethod
@@ -159,13 +178,28 @@ class Settings:
                     raise LetterError("config.json 的 lettering.%s 要是數字，目前是 %r" % (key, cfg[key]))
                 if not 4 <= value <= 30:
                     raise LetterError("config.json 的 lettering.%s 要在 4–30 之間，目前是 %g" % (key, value))
-        return cls(fonts, cfg.get("vertical", True), cfg.get("dialogue_pt", 9), cfg.get("narration_pt", 8.5), faux, notes)
+        jp_font = None
+        jp_spec = str(cfg.get("jp_font") or "").strip()
+        if jp_spec:
+            try:
+                jp_font = resolve_font(jp_spec)
+            except LetterError:
+                jp_font = None
+        if jp_font is None:
+            jp_found = find_jp_font(dirs)
+            if jp_found:
+                try:
+                    jp_font = resolve_font(jp_found)
+                except LetterError:
+                    jp_font = None
+        return cls(fonts, cfg.get("vertical", True), cfg.get("dialogue_pt", 9), cfg.get("narration_pt", 8.5), faux, notes, jp_font=jp_font)
 
-    def font(self, role, size):
+    def font(self, role, size, text=""):
         size = max(4, int(round(size)))
-        key = (role, size)
+        use_jp = bool(text and self.jp_font and _KANA_RE.search(text))
+        key = ("__jp__" if use_jp else role, size)
         if key not in self._cache:
-            path, index = self.fonts[role]
+            path, index = self.jp_font if use_jp else self.fonts[role]
             self._cache[key] = ImageFont.truetype(path, size, index=index)
         return self._cache[key]
 
@@ -1319,7 +1353,8 @@ def render_bubble(canvas, rect, b, settings, seed):
                 angle += step
 
     role = b.get("role", ROLE_OF_KIND[kind])
-    font = settings.font(role, c)
+    bubble_text = "".join(u[1] for line in b["lines"] for u in line)
+    font = settings.font(role, c, text=bubble_text)
     stroke = int(round(c * 0.035)) if role in settings.faux_bold else 0
     draw_text(ink, mask, b["lines"], cx, cy, c, font, b.get("vertical", True), stroke)
     _paste_layer(canvas, ink, mask, x0, y0, x1 - x0, y1 - y0)
@@ -1353,14 +1388,14 @@ def render_sfx(canvas, rect, s, settings):
     units = tokenize(text, vertical)
     lines = [[u for u in units if u[0] != "br"]]
     count = max(1.0, _span(lines[0]))
-    probe = settings.font("sfx", 100)
+    probe = settings.font("sfx", 100, text=text)
     if vertical:
         cell = min(bw * 0.85, bh * 0.85 / count)
     else:
         length = max(1.0, probe.getlength("".join(u[1] for u in lines[0])))
         cell = min(bh * 0.8, bw * 0.85 * 100 / length)
     cell = max(cell, 12.0)
-    font = settings.font("sfx", cell)
+    font = settings.font("sfx", cell, text=text)
     stroke = int(round(cell * 0.04)) if "sfx" in settings.faux_bold else 0
     side = int(math.hypot(bw, bh) + cell)
     ink, mask = Image.new("L", (side, side), 255), Image.new("L", (side, side), 0)

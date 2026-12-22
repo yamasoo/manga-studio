@@ -350,8 +350,9 @@
                 title: ingestTitleIn.value.trim(),
                 start: startIn.value.trim() || null,
                 end: endIn.value.trim() || null,
-                sub_lang: subLang,
-                sub_auto: subAuto,
+                sub_path: urlLocalSubIn.value.trim(),
+                sub_lang: urlLocalSubIn.value.trim() ? "" : subLang,
+                sub_auto: urlLocalSubIn.value.trim() ? false : subAuto,
                 max_height: Number(urlHeightSel.value) || 1080,
                 backend: backendSel.value,
                 ffmpeg_threshold: Number(ffmpegThIn.value) || 0.3,
@@ -501,6 +502,35 @@
       },
     }, "純抓字幕");
 
+    const urlLocalSubIn = h("input", { type: "text", placeholder: "選填：選取 Chrome 油猴腳本或本機抓好的 .srt / .vtt / .ass" });
+    const urlPickSubBtn = h("button", {
+      class: "btn btn-sm",
+      type: "button",
+      onclick: async () => {
+        const p = await CS.pickPath("file", "選擇外掛字幕檔", [
+          ["字幕檔", "*.srt;*.ass;*.ssa;*.vtt"],
+          ["所有檔案", "*.*"],
+        ]);
+        if (p) {
+          urlLocalSubIn.value = p;
+          subPathIn.value = p;
+          CS.toast("已選取本機外掛字幕，切鏡時會略過線上抓字幕");
+        }
+      },
+    }, "選字幕檔…");
+    const urlClearSubBtn = h("button", {
+      class: "btn btn-sm btn-ghost",
+      type: "button",
+      onclick: () => { urlLocalSubIn.value = ""; },
+    }, "清除");
+    const urlSubHelpToggle = h("details", { style: "margin:2px 0 4px" },
+      h("summary", { class: "cs-sub", style: "cursor:pointer;display:inline-flex;align-items:center;gap:4px" }, "[?] 如何使用 Chrome 油猴腳本抓字幕？"),
+      h("div", { class: "cs-sub", style: "margin-top:4px;padding:8px 10px;border:1px solid var(--line,#d5cfc3);border-radius:6px;line-height:1.6" },
+        "若 YouTube 出現 HTTP 429 限流抓不到字幕，可改在 Chrome 安裝 ",
+        h("code", { "data-i18n-skip": "" }, "tools/youtube_sub_dl.user.js"),
+        "（Tampermonkey 油猴腳本），開啟影片播放頁匯出 UTF-8 .srt 後，直接在上方「選字幕檔…」選取。填入後會跳過 yt-dlp 線上抓字幕，避免再次觸發 429；系統也會自動清理音效標籤與滾動重疊時間軸。",
+      ),
+    );
     const urlSourcePane = h(
       "div",
       { style: "display:none" },
@@ -518,6 +548,8 @@
         CS.field("下載畫質上限", urlHeightSel),
       ),
       CS.field("純抓字幕 Cookie（遇 429 限流時選配）", urlCookiesSel),
+      CS.field("直接選用本機外掛字幕（選填，優先於上方線上字幕）", h("div", { class: "cs-row" }, urlLocalSubIn, urlPickSubBtn, urlClearSubBtn)),
+      urlSubHelpToggle,
       urlSubResultEl,
     );
 
@@ -609,7 +641,7 @@
         selStatsEl.textContent = "0 / 0";
         return;
       }
-      const perPage = Math.max(1, Math.min(4, Number(panelsPerPageSel.value) || 4));
+      const perPage = Math.max(1, Math.min(6, Number(panelsPerPageSel.value) || 4));
       const estPages = Math.ceil(selectedSet.size / perPage);
       selStatsEl.textContent = selectedSet.size + " / " + scenes.length + " (~" + estPages + "p)";
     }
@@ -818,6 +850,8 @@
     const panelsPerPageSel = h(
       "select",
       { onchange: updateSelStats },
+      h("option", { value: "6" }, "每頁最多 6 格"),
+      h("option", { value: "5" }, "每頁最多 5 格"),
       h("option", { value: "4", selected: true }, "每頁最多 4 格"),
       h("option", { value: "3" }, "每頁最多 3 格"),
       h("option", { value: "2" }, "每頁最多 2 格"),

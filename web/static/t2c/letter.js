@@ -120,7 +120,7 @@
       h("div", { class: "row" },
         opts.embedded ? null : h("h1", { class: "lt-title" }, "嵌字"),
         opts.embedded ? null : h("label", { class: "row lt-inline" }, "章", chapterInput),
-        h("label", { class: "row lt-inline" }, "頁", pageSelect),
+        T2C.pageNav({ pages: st.pages, current: st.page, onChange: (p) => goto({ page: p }) }) || h("label", { class: "row lt-inline" }, "頁", pageSelect),
         h("label", { class: "check" },
           h("input", {
             type: "checkbox", checked: st.guides,

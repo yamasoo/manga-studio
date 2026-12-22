@@ -150,8 +150,9 @@ def _run_url_ingest_job(job, sid: str, url: str, opts: dict) -> dict:
 
     start_sec = opts.get("start_sec")
     end_sec = opts.get("end_sec")
-    sub_lang = str(opts.get("sub_lang") or "").strip()
-    sub_auto = bool(opts.get("sub_auto", False))
+    local_sub = str(opts.get("sub_path") or "").strip()
+    sub_lang = "" if local_sub else str(opts.get("sub_lang") or "").strip()
+    sub_auto = False if local_sub else bool(opts.get("sub_auto", False))
     max_height = int(opts.get("max_height") or 1080)
 
     cache_dir = _url_cache_dir(url, start_sec, end_sec, sub_lang, sub_auto, max_height)
@@ -167,11 +168,14 @@ def _run_url_ingest_job(job, sid: str, url: str, opts: dict) -> dict:
         progress=_on_progress,
         checkpoint=job.checkpoint,
     )
+    effective_sub = Path(local_sub) if local_sub else sub_path
+    if local_sub:
+        job.say("使用本機外掛字幕（略過線上字幕下載）：%s" % effective_sub.name)
     # 若使用 --download-sections，下載回來的影片從 0s 開始，字幕仍為原片時間軸 → 扣掉 start_sec 對齊
     next_opts = dict(opts)
     next_opts["start_sec"] = None
     next_opts["end_sec"] = None
-    if start_sec is not None and float(start_sec) > 0.0 and sub_path is not None:
+    if start_sec is not None and float(start_sec) > 0.0 and effective_sub is not None:
         next_opts["sub_time_offset_sec"] = -float(start_sec)
     else:
         next_opts["sub_time_offset_sec"] = 0.0
@@ -180,7 +184,7 @@ def _run_url_ingest_job(job, sid: str, url: str, opts: dict) -> dict:
         job,
         sid,
         str(video_path),
-        str(sub_path) if sub_path else "",
+        str(effective_sub) if effective_sub else "",
         next_opts,
     )
 
@@ -417,6 +421,10 @@ def start_ingest_url(body: Optional[dict] = Body(default=None)):
         if start_sec is not None and end_sec is not None and end_sec <= start_sec:
             raise ApiError(400, "結束時間必須大於起始時間", "bad_range")
 
+    sub_raw = str(data.get("sub_path") or "").strip()
+    if sub_raw and not Path(sub_raw).is_file():
+        raise ApiError(404, "找不到字幕檔：%s" % sub_raw, "not_found")
+
     title = str(data.get("title") or "").strip() or "線上動畫"
     sid = _new_session_id(title)
     opts = {
@@ -430,6 +438,7 @@ def start_ingest_url(body: Optional[dict] = Body(default=None)):
         "skip_styles": data.get("skip_styles") or [],
         "start_sec": start_sec,
         "end_sec": end_sec,
+        "sub_path": sub_raw,
         "sub_lang": str(data.get("sub_lang") or "").strip(),
         "sub_auto": bool(data.get("sub_auto", False)),
         "max_height": int(data.get("max_height") or 1080),
@@ -548,7 +557,7 @@ def export_session(sid: str, body: Optional[dict] = Body(default=None)):
         title = str(data.get("title") or "").strip() or manifest.get("title") or f"動畫轉漫 {sid}"
         style = str(data.get("style") or "jp_bw")
         reading = str(data.get("reading") or "rtl")
-        panels_per_page = max(1, min(4, int(data.get("panels_per_page") or 4)))
+        panels_per_page = max(1, min(6, int(data.get("panels_per_page") or 4)))
         layout_mode = str(data.get("layout_mode") or "wide")
         if layout_mode not in ("wide", "smart", "classic", "llm"):
             layout_mode = "wide"
@@ -593,6 +602,19 @@ def export_session(sid: str, body: Optional[dict] = Body(default=None)):
         )
         studio_project.ensure_layout(proj_dir)
         proj_summary = studio_project.project_summary(proj_dir)
+
+    if bool(data.get("auto_script", True)):
+        try:
+            from server.t2c_server import project_api as t2c_project_api
+            from modules.t2c import workspace as t2c_workspace
+
+            sb_data = t2c_workspace.read_storyboard(studio_project.open_project(proj_dir), chapter)
+            board = sb_data.get("storyboard") if isinstance(sb_data, dict) else None
+            if board and (board.get("pages") or []):
+                md_text = t2c_project_api.storyboard_to_script_md(chapter, board)
+                t2c_workspace.save_script(studio_project.open_project(proj_dir), chapter, md_text)
+        except Exception:
+            pass
 
     render_job = None
     if bool(data.get("auto_render_pages", True)):

@@ -106,10 +106,83 @@
     const issuesEl = h("div");
     const tablesEl = h("div", { class: "stack" });
     const editorEl = h("div", { class: "stack sb-editor" });
+    const availLangs = (() => {
+      const s = new Set();
+      if (st.board.lang) s.add(st.board.lang);
+      for (const pg of st.board.pages || []) {
+        for (const panel of pg.panels || []) {
+          for (const key of ["bubbles", "sfx"]) {
+            for (const item of panel[key] || []) {
+              if (item && item.i18n && typeof item.i18n === "object") {
+                for (const k of Object.keys(item.i18n)) if (k) s.add(k);
+              }
+            }
+          }
+        }
+      }
+      return Array.from(s).sort();
+    })();
+    const langLabel = (code) => ({ "zh-TW": "繁體中文", ja: "日文", en: "English" }[code] || code);
+    const langSwitchEl = availLangs.length > 1
+      ? h("select", {
+          "aria-label": "分鏡台詞語言",
+          title: "在已保留的原文與譯文間即時切換（不呼叫 LLM）",
+          onchange: async (e) => {
+            const target = e.target.value;
+            try {
+              const res = await T2C.post("/api/chapter/storyboard/switch-lang", { chapter: n, lang: target }, ctx);
+              FE.toast(`已切換分鏡台詞為 ${langLabel(res.lang)}`, "ok");
+              FE.route();
+            } catch (err) { FE.fail(err); }
+          },
+        }, availLangs.map((code) => h("option", { value: code, selected: code === st.board.lang }, langLabel(code))))
+      : null;
+    const translateBtn = h("button", {
+      class: "btn",
+      type: "button",
+      title: "批次翻譯分鏡台詞並保留原文於 i18n 欄位，可隨時切換語言",
+      onclick: () => {
+        const targetSel = h("select", {},
+          h("option", { value: "zh-TW", selected: true }, "繁體中文（zh-TW）"),
+          h("option", { value: "ja" }, "日文（ja）"),
+          h("option", { value: "en" }, "英文（en）"),
+        );
+        const sfxChk = h("input", { type: "checkbox" });
+        const forceChk = h("input", { type: "checkbox" });
+        FE.modal({
+          title: "翻譯分鏡台詞（保留原文可切換）",
+          body: h("div", { class: "stack t2c-tight" },
+            h("p", { class: "muted t2c-small" }, "會先把現有台詞備份到每個對話框的 i18n 欄位，翻譯後可直接用工具列下拉選單在原文與譯文間切換。"),
+            h("label", { class: "row t2c-tight" }, h("span", {}, "目標語言"), targetSel),
+            h("label", { class: "row t2c-tight t2c-small" }, sfxChk, "同時翻譯狀聲詞（sfx）"),
+            h("label", { class: "row t2c-tight t2c-small" }, forceChk, "強制覆蓋已翻譯的句子"),
+          ),
+          foot: (done) => [
+            h("button", { class: "btn", type: "button", onclick: () => done() }, "取消"),
+            h("button", {
+              class: "btn btn-primary",
+              type: "button",
+              onclick: async () => {
+                done();
+                T2C.run("/api/chapter/storyboard/translate", {
+                  chapter: n,
+                  target_lang: targetSel.value,
+                  include_sfx: sfxChk.checked,
+                  force: forceChk.checked,
+                });
+              },
+            }, "開始翻譯"),
+          ],
+        });
+      },
+    }, "翻譯台詞");
+
     body.replaceChildren(h("div", { class: "stack" },
       h("div", { class: "row" },
         h("span", { class: "muted grow" }, data.path),
         statusEl,
+        langSwitchEl,
+        translateBtn,
         h("button", { class: "btn", type: "button", onclick: () => discard() }, "放棄修改"),
         h("button", { class: "btn btn-primary", type: "button", onclick: () => save() }, "存檔"),
         h("a", { class: "btn btn-primary", href: FE.hash("chapter", n, { tab: "panels" }) }, "下一步：出圖 →")),
@@ -446,7 +519,7 @@
           if (!meta || !meta.image) return null;
           let fx = clamp(Number(meta.focus[0] || 0.5), 0, 1);
           let fy = clamp(Number(meta.focus[1] || 0.5), 0, 1);
-          let zoom = clamp(Number(meta.zoom || 1.0), 1.0, 2.5);
+          let zoom = clamp(Number(meta.zoom || 1.0), 0.5, 4.0);
           const cropUrl = () => `/api/chapter/crop.jpg?${new URLSearchParams({
             project: T2C.project(), chapter: n, panel: cid, image: meta.image,
             fx: fx.toFixed(3), fy: fy.toFixed(3), zoom: zoom.toFixed(2), w: 420,
@@ -460,7 +533,7 @@
           const readout = h("span", { class: "muted t2c-small" });
           const fxIn = h("input", { type: "range", min: "0", max: "1", step: "0.01", value: String(fx) });
           const fyIn = h("input", { type: "range", min: "0", max: "1", step: "0.01", value: String(fy) });
-          const zIn = h("input", { type: "range", min: "1", max: "2.5", step: "0.05", value: String(zoom) });
+          const zIn = h("input", { type: "range", min: "0.5", max: "4", step: "0.05", value: String(zoom) });
           let cropTimer = null;
           const refreshCrop = () => {
             readout.textContent = `X ${fx.toFixed(2)} / Y ${fy.toFixed(2)} / Zoom ${zoom.toFixed(2)}×`;
