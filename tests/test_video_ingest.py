@@ -482,3 +482,22 @@ def test_focus_face_detector_off_skips_faces(tmp_path):
 def test_focus_external_detector_error_falls_back_to_cascade(tmp_path):
     info = vi.analyze_frame_focus(_frame(tmp_path), detector=_FakeFaces([], fail=True))
     assert info["faces"] == []  # 純色圖：cascade 也找不到臉，但不會丟例外
+
+
+def test_split_long_scenes_caps_length_and_stays_contiguous():
+    out = vi.split_long_scenes([(0.0, 5.0), (5.0, 35.0)], max_scene_sec=10.0)
+    assert out[0] == (0.0, 5.0)
+    assert len(out) == 1 + 3
+    assert out[1][0] == 5.0 and out[-1][1] == 35.0
+    assert all(abs((e - s) - 10.0) < 1e-6 for s, e in out[1:])
+    assert all(out[i][1] == out[i + 1][0] for i in range(len(out) - 1))
+
+
+def test_split_long_scenes_disabled_when_zero():
+    assert vi.split_long_scenes([(0.0, 99.0)], 0.0) == [(0.0, 99.0)]
+
+
+def test_scene_density_warning():
+    assert vi.scene_density_warning(2, 1800.0)
+    assert not vi.scene_density_warning(60, 1800.0)
+    assert not vi.scene_density_warning(1, 60.0)

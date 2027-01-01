@@ -495,6 +495,38 @@ def merge_short_scenes(
     return [(s, e) for s, e in merged]
 
 
+def split_long_scenes(
+    scenes: list[tuple[float, float]],
+    max_scene_sec: float = 0.0,
+) -> list[tuple[float, float]]:
+    """保底：超過 max_scene_sec 的長鏡頭等分成幾段（每段不超過 max_scene_sec）。
+    真人／3D 影片常有偵測不到切點的長運鏡，否則整段只會留一張圖。max_scene_sec <= 0 代表不切。"""
+    if max_scene_sec is None or max_scene_sec <= 0:
+        return list(scenes)
+    out: list[tuple[float, float]] = []
+    for start, end in scenes:
+        dur = end - start
+        if dur <= max_scene_sec * 1.0001:
+            out.append((start, end))
+            continue
+        parts = int(math.ceil(dur / max_scene_sec - 1e-9))
+        step = dur / parts
+        for i in range(parts):
+            out.append((start + step * i, end if i == parts - 1 else start + step * (i + 1)))
+    return out
+
+
+def scene_density_warning(scene_count: int, duration_sec: float) -> str:
+    """鏡頭數相對片長異常少時回傳提示文字，否則回傳空字串。"""
+    if duration_sec >= 120.0 and scene_count > 0 and scene_count / (duration_sec / 60.0) < 1.0:
+        return (
+            "片長 %.0f 分鐘只切出 %d 個鏡頭，偵測門檻可能太高（真人／3D 影片常見）。"
+            "建議把「影片類型」改成真人或 3D、調低場景閾值，或設定「最長鏡頭秒數」強制切分。"
+            % (duration_sec / 60.0, scene_count)
+        )
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # 影片資訊、內封字幕軌、切鏡頭偵測與代表幀擷取
 # ---------------------------------------------------------------------------
@@ -708,6 +740,22 @@ def detect_scenes_ffmpeg(
 
 
 def detect_scenes(
+    video_path: Path,
+    backend: str = "auto",
+    threshold: float = 27.0,
+    ffmpeg_threshold: float = 0.30,
+    min_scene_sec: float = 0.6,
+    start_sec: float | None = None,
+    end_sec: float | None = None,
+    max_scene_sec: float = 0.0,
+) -> tuple[list[tuple[float, float]], str]:
+    scenes, used = _detect_scenes_raw(
+        video_path, backend, threshold, ffmpeg_threshold, min_scene_sec, start_sec, end_sec,
+    )
+    return split_long_scenes(scenes, max_scene_sec), used
+
+
+def _detect_scenes_raw(
     video_path: Path,
     backend: str = "auto",
     threshold: float = 27.0,
@@ -2391,6 +2439,7 @@ def run_ingest(
     start_sec: float | None = None,
     end_sec: float | None = None,
     sub_stream_index: int | None = None,
+    max_scene_sec: float = 0.0,
     analyze_focus: bool = True,
     face_detector: Any = None,
     face_detector_label: str = "cascade",
@@ -2453,6 +2502,7 @@ def run_ingest(
         min_scene_sec=min_scene_sec,
         start_sec=start_sec,
         end_sec=end_sec,
+        max_scene_sec=max_scene_sec,
     )
     if checkpoint:
         checkpoint()
@@ -2563,6 +2613,9 @@ def run_ingest(
         "subtitle": str(effective_sub) if effective_sub else "",
         "subtitle_source": sub_source,
         "backend": used_backend,
+        "max_scene_sec": max_scene_sec,
+        "scene_warning": scene_density_warning(
+            len(records), (raw_scenes[-1][1] - raw_scenes[0][0]) if raw_scenes else 0.0),
         "face_detector": (face_detector_label if analyze_focus else "off"),
         "scenes_with_faces": sum(1 for r in records if r.get("faces")),
         "range": {"start_sec": start_sec, "end_sec": end_sec},

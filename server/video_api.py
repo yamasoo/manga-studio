@@ -154,7 +154,7 @@ def _run_ingest_job(
         crop_left_pct=video_ingest._clamp_crop_pct(opts.get("crop_left_pct", 0.0)),
         crop_right_pct=video_ingest._clamp_crop_pct(opts.get("crop_right_pct", 0.0)),
         dup_threshold=max(0, int(opts.get("dup_threshold", 8))),
-
+        max_scene_sec=max(0.0, float(opts.get("max_scene_sec") or 0.0)),
         use_asr=bool(opts.get("use_asr", False)),
         asr_model=str(opts.get("asr_model") or "small"),
         asr_language=str(opts.get("asr_language") or "").strip() or None,
@@ -176,8 +176,11 @@ def _run_ingest_job(
             manifest.get("subtitle_count", 0),
         )
     )
+    if manifest.get("scene_warning"):
+        job.say("⚠ " + manifest["scene_warning"])
     return {
         "session_id": sid,
+        "scene_warning": manifest.get("scene_warning", ""),
         "title": manifest.get("title", ""),
         "scene_count": manifest.get("scene_count", 0),
         "recommended_count": manifest.get("recommended_count", 0),
@@ -349,6 +352,7 @@ def start_ingest(body: Optional[dict] = Body(default=None)):
         "backend": str(data.get("backend") or "auto"),
         "threshold": float(data.get("threshold") or 27.0),
         "ffmpeg_threshold": float(data.get("ffmpeg_threshold") or 0.30),
+        "max_scene_sec": max(0.0, float(data.get("max_scene_sec") or 0.0)),
         "min_scene_sec": float(data.get("min_scene_sec") or 0.6),
         "samples_per_scene": int(data.get("samples_per_scene") or 3),
         "max_width": int(data.get("max_width") if data.get("max_width") is not None else 1280),
@@ -391,6 +395,7 @@ async def start_ingest_upload(
     backend: str = Form(default="auto"),
     threshold: float = Form(default=27.0),
     ffmpeg_threshold: float = Form(default=0.30),
+    max_scene_sec: float = Form(default=0.0),
     min_scene_sec: float = Form(default=0.6),
     max_width: int = Form(default=1280),
     skip_styles: str = Form(default=""),
@@ -437,6 +442,7 @@ async def start_ingest_upload(
         "backend": backend or "auto",
         "threshold": float(threshold),
         "ffmpeg_threshold": float(ffmpeg_threshold),
+        "max_scene_sec": max(0.0, float(max_scene_sec)),
         "min_scene_sec": float(min_scene_sec),
         "samples_per_scene": 3,
         "max_width": int(max_width),
@@ -492,6 +498,7 @@ def start_ingest_url(body: Optional[dict] = Body(default=None)):
         "backend": str(data.get("backend") or "auto"),
         "threshold": float(data.get("threshold") or 27.0),
         "ffmpeg_threshold": float(data.get("ffmpeg_threshold") or 0.30),
+        "max_scene_sec": max(0.0, float(data.get("max_scene_sec") or 0.0)),
         "min_scene_sec": float(data.get("min_scene_sec") or 0.6),
         "samples_per_scene": int(data.get("samples_per_scene") or 3),
         "max_width": int(data.get("max_width") if data.get("max_width") is not None else 1280),
