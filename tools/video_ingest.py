@@ -899,11 +899,12 @@ def hamming_distance_hex(h1: str, h2: str) -> int:
 
 
 _FACE_CASCADE_CACHE: Any = False
+_FACE_CASCADE_KIND = ""
 
 
 def _load_face_cascade() -> Any:
     """載入輕量動漫／人臉偵測器（優先 models/lbpcascade_animeface.xml，其次 OpenCV 內建人臉模型）。"""
-    global _FACE_CASCADE_CACHE
+    global _FACE_CASCADE_CACHE, _FACE_CASCADE_KIND
     if _FACE_CASCADE_CACHE is not False:
         return _FACE_CASCADE_CACHE
     try:
@@ -926,13 +927,35 @@ def _load_face_cascade() -> Any:
             cas = cv2.CascadeClassifier(str(p))
             if not cas.empty():
                 _FACE_CASCADE_CACHE = cas
+                _FACE_CASCADE_KIND = "anime" if "animeface" in p.name else "opencv"
                 return cas
     _FACE_CASCADE_CACHE = None
     return None
 
 
-def analyze_frame_focus(img_path: Path, crop_hardsub: bool = False) -> dict[str, Any]:
-    """三級主體偵測，計算 16:9 畫面的裁切對焦點 focus [fx, fy]、zoom 與人臉區塊 faces。"""
+def _faces_from_detector(detector: Any, img_path: Path) -> list[list[float]]:
+    """外掛偵測器（例如 YOLO 動漫臉框）→ 比例框 [x0, y0, x1, y1] 清單。detector.detect(路徑) → [{"box", "score"}]。"""
+    out: list[list[float]] = []
+    for f in detector.detect(img_path) or []:
+        box = f.get("box") if isinstance(f, dict) else f
+        if box and len(box) == 4:
+            out.append([round(float(v), 4) for v in box])
+    return out
+
+
+def cascade_kind() -> str | None:
+    """目前 cascade 是哪一種："anime"（動漫專用）、"opencv"（內建真人臉）、None（不可用）。"""
+    cas = _load_face_cascade()
+    if cas is None:
+        return None
+    return "anime" if _FACE_CASCADE_KIND == "anime" else "opencv"
+
+
+def analyze_frame_focus(img_path: Path, crop_hardsub: bool = False, detector: Any = None) -> dict[str, Any]:
+    """三級主體偵測，計算 16:9 畫面的裁切對焦點 focus [fx, fy]、zoom 與人臉區塊 faces。
+
+    detector：None＝OpenCV cascade（舊行為）；False 或 "off"＝不做臉部偵測；
+    其他物件＝有 detect(路徑) 的外掛偵測器（YOLO），該張偵測失敗時退回 cascade。"""
     default_fx, default_fy = 0.5, (0.40 if crop_hardsub else 0.5)
     default_zoom = 1.16 if crop_hardsub else 1.0
     result: dict[str, Any] = {
@@ -955,7 +978,13 @@ def analyze_frame_focus(img_path: Path, crop_hardsub: bool = False) -> dict[str,
         bgr = cv2.imdecode(raw, cv2.IMREAD_COLOR)
         if bgr is not None and bgr.size > 0:
             h, w = bgr.shape[:2]
-            cas = _load_face_cascade()
+            use_cascade = detector is None
+            if detector is not None and detector is not False and detector != "off":
+                try:
+                    faces_norm = _faces_from_detector(detector, img_path)
+                except Exception:
+                    use_cascade = True
+            cas = _load_face_cascade() if use_cascade else None
             if cas is not None:
                 scale = min(1.0, 640.0 / max(1, w))
                 small = cv2.resize(bgr, (int(w * scale), int(h * scale))) if scale < 1.0 else bgr
@@ -2363,6 +2392,8 @@ def run_ingest(
     end_sec: float | None = None,
     sub_stream_index: int | None = None,
     analyze_focus: bool = True,
+    face_detector: Any = None,
+    face_detector_label: str = "cascade",
     crop_hardsub: bool = False,
     crop_top_pct: float = 0.0,
     crop_bottom_pct: float = 0.0,
@@ -2475,7 +2506,7 @@ def run_ingest(
             if crop_top_pct > 0.0 or crop_bottom_pct > 0.0 or crop_left_pct > 0.0 or crop_right_pct > 0.0:
                 _crop_frame_edges(frame_abs, crop_top_pct, crop_bottom_pct, crop_left_pct, crop_right_pct)
             dhash = compute_dhash(frame_abs)
-            focus_info = analyze_frame_focus(frame_abs, crop_hardsub=crop_hardsub) if analyze_focus else {}
+            focus_info = analyze_frame_focus(frame_abs, crop_hardsub=crop_hardsub, detector=face_detector) if analyze_focus else {}
         else:
             frame_rel, frame_ts, sharp, luma = "", s_start + (s_end - s_start) * 0.5, None, None
             dhash = ""
@@ -2532,6 +2563,8 @@ def run_ingest(
         "subtitle": str(effective_sub) if effective_sub else "",
         "subtitle_source": sub_source,
         "backend": used_backend,
+        "face_detector": (face_detector_label if analyze_focus else "off"),
+        "scenes_with_faces": sum(1 for r in records if r.get("faces")),
         "range": {"start_sec": start_sec, "end_sec": end_sec},
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "scene_count": len(records),

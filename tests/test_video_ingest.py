@@ -448,3 +448,37 @@ def test_extract_hardsub_ocr_crops_and_dedups(tmp_path: Path, monkeypatch):
 
 
 
+
+
+class _FakeFaces:
+    def __init__(self, boxes, fail=False):
+        self.boxes, self.fail = boxes, fail
+
+    def detect(self, path):
+        if self.fail:
+            raise RuntimeError("boom")
+        return [{"box": b, "score": 0.9} for b in self.boxes]
+
+
+def _frame(tmp_path):
+    from PIL import Image
+    p = tmp_path / "f.png"
+    Image.new("RGB", (320, 180), (120, 120, 120)).save(p)
+    return p
+
+
+def test_focus_uses_external_face_detector(tmp_path):
+    info = vi.analyze_frame_focus(_frame(tmp_path), detector=_FakeFaces([[0.1, 0.2, 0.3, 0.4]]))
+    assert info["focus_source"] == "face"
+    assert info["faces"] == [[0.1, 0.2, 0.3, 0.4]]
+    assert abs(info["focus"][0] - 0.2) < 1e-6
+
+
+def test_focus_face_detector_off_skips_faces(tmp_path):
+    info = vi.analyze_frame_focus(_frame(tmp_path), detector=False)
+    assert info["faces"] == [] and info["focus_source"] != "face"
+
+
+def test_focus_external_detector_error_falls_back_to_cascade(tmp_path):
+    info = vi.analyze_frame_focus(_frame(tmp_path), detector=_FakeFaces([], fail=True))
+    assert info["faces"] == []  # 純色圖：cascade 也找不到臉，但不會丟例外

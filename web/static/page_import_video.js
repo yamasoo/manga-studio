@@ -195,6 +195,17 @@
       h("option", { value: "ffmpeg" }, "ffmpeg 場景切換偵測"),
       h("option", { value: "scenedetect" }, "PySceneDetect（需先安裝）"),
     );
+    const faceSel = h(
+      "select",
+      {},
+      h("option", { value: "auto" }, caps.face_yolo ? "自動（YOLO 動漫臉框）" : "自動（YOLO 未就緒，用 OpenCV）"),
+      h("option", { value: "yolo" }, "YOLO 動漫臉框（較準，需 onnxruntime＋模型）"),
+      h("option", { value: "cascade" }, "OpenCV cascade（輕量，動漫臉較不準）"),
+      h("option", { value: "off" }, "不偵測臉（只用邊緣／中心對焦）"),
+    );
+    faceSel.title = caps.face_yolo
+      ? "YOLO 已就緒"
+      : "YOLO 不能用：" + (caps.face_yolo_hint || "未知原因") + "；目前 cascade：" + (caps.face_cascade || "無");
     const ffmpegThIn = h("input", { type: "number", value: "0.30", min: "0.05", max: "0.95", step: "0.05" });
     const minSceneIn = h("input", { type: "number", value: "0.6", min: "0.1", max: "10", step: "0.1" });
     const maxWidthIn = h("input", { type: "number", value: "1280", min: "0", max: "3840", step: "160" });
@@ -368,6 +379,7 @@
                 asr_model: asrModelSel.value,
                 asr_language: asrLangSel.value,
                 use_hardsub_ocr: hardsubOcrChk.checked,
+                face_detector: faceSel.value,
               },
             });
           } else if (localPath) {
@@ -394,6 +406,7 @@
                 asr_model: asrModelSel.value,
                 asr_language: asrLangSel.value,
                 use_hardsub_ocr: hardsubOcrChk.checked,
+                face_detector: faceSel.value,
               },
             });
           } else {
@@ -417,6 +430,7 @@
             fd.append("asr_model", asrModelSel.value);
             fd.append("asr_language", asrLangSel.value);
             fd.append("use_hardsub_ocr", hardsubOcrChk.checked ? "true" : "false");
+            fd.append("face_detector", faceSel.value);
             res = await FE.api("/api/video/ingest-upload", { method: "POST", body: fd });
           }
           CS.toast("已送出動畫切鏡任務，進度會顯示在右側任務面板");
@@ -607,6 +621,9 @@
         CS.field("關鍵幀最大寬度（0＝原尺寸）", maxWidthIn),
         CS.field("略過 ASS 樣式（逗號分隔）", skipStylesIn),
         CS.field("底部硬字幕避讓", h("label", { class: "cs-row", style: "padding-top:6px" }, hardsubChk, h("span", {}, "自動上移對焦並裁切底部字幕"))),
+      ),
+      h("div", { class: "cs-grid-3" },
+        CS.field("臉部偵測器（對焦與氣泡避臉）", faceSel),
       ),
       h("div", { style: "margin-top:8px;padding:8px 10px;border:1px solid var(--line, #d5cfc3);border-radius:8px" }, 
         h("div", { class: "cs-row", style: "flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px" },
