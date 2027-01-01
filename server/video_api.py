@@ -69,6 +69,52 @@ def _llm_config() -> dict:
         return common.cfg()
 
 
+FACE_MODES = ("auto", "yolo", "cascade", "off")
+
+
+def _face_mode(raw) -> str:
+    mode = str(raw or "auto").strip().lower()
+    return mode if mode in FACE_MODES else "auto"
+
+
+def _yolo_detector(cfg):
+    """載入 deepghs YOLO 動漫臉框偵測器。回 (detector, 原因)；不能用時 detector 為 None。"""
+    try:
+        from t2c_extra import face_detect
+    except ImportError:
+        return None, "找不到 t2c_extra.face_detect"
+    if not face_detect.available():
+        return None, face_detect.missing_hint()
+    opts = face_detect.settings_of(cfg, common.ROOT)
+    if not opts["model"].is_file():
+        return None, "找不到 YOLO 臉框模型：%s（到「設定 → 模型」下載）" % opts["model"]
+    try:
+        return face_detect.FaceDetector(opts["model"], opts["threshold"], opts["iou"]), ""
+    except face_detect.FaceDetectError as error:
+        return None, str(error)
+
+
+def resolve_face_detector(mode: str, cfg):
+    """依使用者選項決定偵測器 → (detector, 標籤, 給使用者看的說明)。
+
+    detector：None＝OpenCV cascade、False＝不偵測、物件＝YOLO。
+    auto：YOLO 可用就用 YOLO，否則 cascade；yolo：指定 YOLO，不能用時退回 cascade 並說明原因。"""
+    if mode == "off":
+        return False, "off", "已關閉（只用邊緣顯著性／中心對焦）"
+    cascade_kind = video_ingest.cascade_kind()
+    cascade_note = {"anime": "OpenCV 動漫 cascade（lbpcascade_animeface）",
+                    "opencv": "OpenCV 內建真人臉 cascade（動漫臉偵測率低，建議改用 YOLO）",
+                    None: "沒有可用的 cascade（沒裝 opencv 或缺模型），只用邊緣顯著性對焦"}[cascade_kind]
+    if mode == "cascade":
+        return None, "cascade", cascade_note
+    detector, why = _yolo_detector(cfg)
+    if detector is not None:
+        return detector, "yolo:%s" % detector.name, "YOLO 動漫臉框（%s）" % detector.name
+    if mode == "yolo":
+        return None, "cascade", "YOLO 不能用（%s），退回 %s" % (why, cascade_note)
+    return None, "cascade", "%s（YOLO 不能用：%s）" % (cascade_note, why)
+
+
 def _run_ingest_job(
     job,
     sid: str,
@@ -84,6 +130,9 @@ def _run_ingest_job(
         job.set(phase=phase, progress=(done, total), note=note)
 
     job.say("開始處理動畫：%s" % video_path.name)
+    mode = _face_mode(opts.get("face_detector"))
+    detector, face_label, face_note = resolve_face_detector(mode, _llm_config())
+    job.say("臉部偵測：%s" % face_note)
     manifest = video_ingest.run_ingest(
         video_path=video_path,
         out_dir=out_dir,
@@ -105,11 +154,14 @@ def _run_ingest_job(
         crop_left_pct=video_ingest._clamp_crop_pct(opts.get("crop_left_pct", 0.0)),
         crop_right_pct=video_ingest._clamp_crop_pct(opts.get("crop_right_pct", 0.0)),
         dup_threshold=max(0, int(opts.get("dup_threshold", 8))),
-
+        max_scene_sec=max(0.0, float(opts.get("max_scene_sec") or 0.0)),
         use_asr=bool(opts.get("use_asr", False)),
         asr_model=str(opts.get("asr_model") or "small"),
         asr_language=str(opts.get("asr_language") or "").strip() or None,
         use_hardsub_ocr=bool(opts.get("use_hardsub_ocr", False)),
+        analyze_focus=(mode != "off"),
+        face_detector=detector,
+        face_detector_label=face_label,
         vision_cfg=_llm_config() if opts.get("use_hardsub_ocr") else None,
         sub_time_offset_sec=float(opts.get("sub_time_offset_sec", 0.0)),
         progress=_on_progress,
@@ -124,8 +176,11 @@ def _run_ingest_job(
             manifest.get("subtitle_count", 0),
         )
     )
+    if manifest.get("scene_warning"):
+        job.say("⚠ " + manifest["scene_warning"])
     return {
         "session_id": sid,
+        "scene_warning": manifest.get("scene_warning", ""),
         "title": manifest.get("title", ""),
         "scene_count": manifest.get("scene_count", 0),
         "recommended_count": manifest.get("recommended_count", 0),
@@ -196,7 +251,12 @@ def _is_http_url(raw: str) -> bool:
 
 @router.get("/capabilities")
 def get_capabilities():
-    return {"capabilities": video_ingest.detect_capabilities()}
+    caps = video_ingest.detect_capabilities()
+    detector, why = _yolo_detector(_llm_config())
+    caps["face_yolo"] = detector is not None
+    caps["face_yolo_hint"] = why
+    caps["face_cascade"] = video_ingest.cascade_kind() or ""
+    return {"capabilities": caps}
 
 
 @router.post("/probe")
@@ -292,6 +352,7 @@ def start_ingest(body: Optional[dict] = Body(default=None)):
         "backend": str(data.get("backend") or "auto"),
         "threshold": float(data.get("threshold") or 27.0),
         "ffmpeg_threshold": float(data.get("ffmpeg_threshold") or 0.30),
+        "max_scene_sec": max(0.0, float(data.get("max_scene_sec") or 0.0)),
         "min_scene_sec": float(data.get("min_scene_sec") or 0.6),
         "samples_per_scene": int(data.get("samples_per_scene") or 3),
         "max_width": int(data.get("max_width") if data.get("max_width") is not None else 1280),
@@ -309,6 +370,7 @@ def start_ingest(body: Optional[dict] = Body(default=None)):
         "asr_model": str(data.get("asr_model") or "small"),
         "asr_language": str(data.get("asr_language") or "").strip(),
         "use_hardsub_ocr": bool(data.get("use_hardsub_ocr", False)),
+        "face_detector": _face_mode(data.get("face_detector")),
     }
 
     job = common.runner.start(
@@ -333,6 +395,7 @@ async def start_ingest_upload(
     backend: str = Form(default="auto"),
     threshold: float = Form(default=27.0),
     ffmpeg_threshold: float = Form(default=0.30),
+    max_scene_sec: float = Form(default=0.0),
     min_scene_sec: float = Form(default=0.6),
     max_width: int = Form(default=1280),
     skip_styles: str = Form(default=""),
@@ -345,6 +408,7 @@ async def start_ingest_upload(
     asr_model: str = Form(default="small"),
     asr_language: str = Form(default=""),
     use_hardsub_ocr: bool = Form(default=False),
+    face_detector: str = Form(default="auto"),
 ):
     vname = Path(video.filename or "upload.mp4").name
     eff_title = title.strip() or Path(vname).stem
@@ -378,6 +442,7 @@ async def start_ingest_upload(
         "backend": backend or "auto",
         "threshold": float(threshold),
         "ffmpeg_threshold": float(ffmpeg_threshold),
+        "max_scene_sec": max(0.0, float(max_scene_sec)),
         "min_scene_sec": float(min_scene_sec),
         "samples_per_scene": 3,
         "max_width": int(max_width),
@@ -395,6 +460,7 @@ async def start_ingest_upload(
         "asr_model": asr_model or "small",
         "asr_language": asr_language.strip(),
         "use_hardsub_ocr": bool(use_hardsub_ocr),
+        "face_detector": _face_mode(face_detector),
     }
     job = common.runner.start(
         _run_ingest_job,
@@ -432,6 +498,7 @@ def start_ingest_url(body: Optional[dict] = Body(default=None)):
         "backend": str(data.get("backend") or "auto"),
         "threshold": float(data.get("threshold") or 27.0),
         "ffmpeg_threshold": float(data.get("ffmpeg_threshold") or 0.30),
+        "max_scene_sec": max(0.0, float(data.get("max_scene_sec") or 0.0)),
         "min_scene_sec": float(data.get("min_scene_sec") or 0.6),
         "samples_per_scene": int(data.get("samples_per_scene") or 3),
         "max_width": int(data.get("max_width") if data.get("max_width") is not None else 1280),
@@ -452,6 +519,7 @@ def start_ingest_url(body: Optional[dict] = Body(default=None)):
         "asr_model": str(data.get("asr_model") or "small"),
         "asr_language": str(data.get("asr_language") or "").strip(),
         "use_hardsub_ocr": bool(data.get("use_hardsub_ocr", False)),
+        "face_detector": _face_mode(data.get("face_detector")),
     }
     job = common.runner.start(
         _run_url_ingest_job,

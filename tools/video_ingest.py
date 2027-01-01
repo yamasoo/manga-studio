@@ -495,6 +495,38 @@ def merge_short_scenes(
     return [(s, e) for s, e in merged]
 
 
+def split_long_scenes(
+    scenes: list[tuple[float, float]],
+    max_scene_sec: float = 0.0,
+) -> list[tuple[float, float]]:
+    """保底：超過 max_scene_sec 的長鏡頭等分成幾段（每段不超過 max_scene_sec）。
+    真人／3D 影片常有偵測不到切點的長運鏡，否則整段只會留一張圖。max_scene_sec <= 0 代表不切。"""
+    if max_scene_sec is None or max_scene_sec <= 0:
+        return list(scenes)
+    out: list[tuple[float, float]] = []
+    for start, end in scenes:
+        dur = end - start
+        if dur <= max_scene_sec * 1.0001:
+            out.append((start, end))
+            continue
+        parts = int(math.ceil(dur / max_scene_sec - 1e-9))
+        step = dur / parts
+        for i in range(parts):
+            out.append((start + step * i, end if i == parts - 1 else start + step * (i + 1)))
+    return out
+
+
+def scene_density_warning(scene_count: int, duration_sec: float) -> str:
+    """鏡頭數相對片長異常少時回傳提示文字，否則回傳空字串。"""
+    if duration_sec >= 120.0 and scene_count > 0 and scene_count / (duration_sec / 60.0) < 1.0:
+        return (
+            "片長 %.0f 分鐘只切出 %d 個鏡頭，偵測門檻可能太高（真人／3D 影片常見）。"
+            "建議把「影片類型」改成真人或 3D、調低場景閾值，或設定「最長鏡頭秒數」強制切分。"
+            % (duration_sec / 60.0, scene_count)
+        )
+    return ""
+
+
 # ---------------------------------------------------------------------------
 # 影片資訊、內封字幕軌、切鏡頭偵測與代表幀擷取
 # ---------------------------------------------------------------------------
@@ -715,6 +747,22 @@ def detect_scenes(
     min_scene_sec: float = 0.6,
     start_sec: float | None = None,
     end_sec: float | None = None,
+    max_scene_sec: float = 0.0,
+) -> tuple[list[tuple[float, float]], str]:
+    scenes, used = _detect_scenes_raw(
+        video_path, backend, threshold, ffmpeg_threshold, min_scene_sec, start_sec, end_sec,
+    )
+    return split_long_scenes(scenes, max_scene_sec), used
+
+
+def _detect_scenes_raw(
+    video_path: Path,
+    backend: str = "auto",
+    threshold: float = 27.0,
+    ffmpeg_threshold: float = 0.30,
+    min_scene_sec: float = 0.6,
+    start_sec: float | None = None,
+    end_sec: float | None = None,
 ) -> tuple[list[tuple[float, float]], str]:
     if backend in ("auto", "scenedetect"):
         try:
@@ -899,11 +947,12 @@ def hamming_distance_hex(h1: str, h2: str) -> int:
 
 
 _FACE_CASCADE_CACHE: Any = False
+_FACE_CASCADE_KIND = ""
 
 
 def _load_face_cascade() -> Any:
     """載入輕量動漫／人臉偵測器（優先 models/lbpcascade_animeface.xml，其次 OpenCV 內建人臉模型）。"""
-    global _FACE_CASCADE_CACHE
+    global _FACE_CASCADE_CACHE, _FACE_CASCADE_KIND
     if _FACE_CASCADE_CACHE is not False:
         return _FACE_CASCADE_CACHE
     try:
@@ -926,13 +975,35 @@ def _load_face_cascade() -> Any:
             cas = cv2.CascadeClassifier(str(p))
             if not cas.empty():
                 _FACE_CASCADE_CACHE = cas
+                _FACE_CASCADE_KIND = "anime" if "animeface" in p.name else "opencv"
                 return cas
     _FACE_CASCADE_CACHE = None
     return None
 
 
-def analyze_frame_focus(img_path: Path, crop_hardsub: bool = False) -> dict[str, Any]:
-    """三級主體偵測，計算 16:9 畫面的裁切對焦點 focus [fx, fy]、zoom 與人臉區塊 faces。"""
+def _faces_from_detector(detector: Any, img_path: Path) -> list[list[float]]:
+    """外掛偵測器（例如 YOLO 動漫臉框）→ 比例框 [x0, y0, x1, y1] 清單。detector.detect(路徑) → [{"box", "score"}]。"""
+    out: list[list[float]] = []
+    for f in detector.detect(img_path) or []:
+        box = f.get("box") if isinstance(f, dict) else f
+        if box and len(box) == 4:
+            out.append([round(float(v), 4) for v in box])
+    return out
+
+
+def cascade_kind() -> str | None:
+    """目前 cascade 是哪一種："anime"（動漫專用）、"opencv"（內建真人臉）、None（不可用）。"""
+    cas = _load_face_cascade()
+    if cas is None:
+        return None
+    return "anime" if _FACE_CASCADE_KIND == "anime" else "opencv"
+
+
+def analyze_frame_focus(img_path: Path, crop_hardsub: bool = False, detector: Any = None) -> dict[str, Any]:
+    """三級主體偵測，計算 16:9 畫面的裁切對焦點 focus [fx, fy]、zoom 與人臉區塊 faces。
+
+    detector：None＝OpenCV cascade（舊行為）；False 或 "off"＝不做臉部偵測；
+    其他物件＝有 detect(路徑) 的外掛偵測器（YOLO），該張偵測失敗時退回 cascade。"""
     default_fx, default_fy = 0.5, (0.40 if crop_hardsub else 0.5)
     default_zoom = 1.16 if crop_hardsub else 1.0
     result: dict[str, Any] = {
@@ -955,7 +1026,13 @@ def analyze_frame_focus(img_path: Path, crop_hardsub: bool = False) -> dict[str,
         bgr = cv2.imdecode(raw, cv2.IMREAD_COLOR)
         if bgr is not None and bgr.size > 0:
             h, w = bgr.shape[:2]
-            cas = _load_face_cascade()
+            use_cascade = detector is None
+            if detector is not None and detector is not False and detector != "off":
+                try:
+                    faces_norm = _faces_from_detector(detector, img_path)
+                except Exception:
+                    use_cascade = True
+            cas = _load_face_cascade() if use_cascade else None
             if cas is not None:
                 scale = min(1.0, 640.0 / max(1, w))
                 small = cv2.resize(bgr, (int(w * scale), int(h * scale))) if scale < 1.0 else bgr
@@ -2425,7 +2502,10 @@ def run_ingest(
     start_sec: float | None = None,
     end_sec: float | None = None,
     sub_stream_index: int | None = None,
+    max_scene_sec: float = 0.0,
     analyze_focus: bool = True,
+    face_detector: Any = None,
+    face_detector_label: str = "cascade",
     crop_hardsub: bool = False,
     crop_top_pct: float = 0.0,
     crop_bottom_pct: float = 0.0,
@@ -2485,6 +2565,7 @@ def run_ingest(
         min_scene_sec=min_scene_sec,
         start_sec=start_sec,
         end_sec=end_sec,
+        max_scene_sec=max_scene_sec,
     )
     if checkpoint:
         checkpoint()
@@ -2586,7 +2667,7 @@ def run_ingest(
             if has_edge_crop:
                 _crop_frame_edges(frame_abs, crop_top_pct, crop_bottom_pct, crop_left_pct, crop_right_pct)
             rec["dhash"] = compute_dhash(frame_abs)
-            focus_info = analyze_frame_focus(frame_abs, crop_hardsub=crop_hardsub) if analyze_focus else {}
+            focus_info = analyze_frame_focus(frame_abs, crop_hardsub=crop_hardsub, detector=face_detector) if analyze_focus else {}
             rec["focus"] = focus_info.get("focus")
             rec["zoom"] = float(focus_info.get("zoom", 1.0))
             rec["faces"] = focus_info.get("faces")
@@ -2609,6 +2690,11 @@ def run_ingest(
         "subtitle": str(effective_sub) if effective_sub else "",
         "subtitle_source": sub_source,
         "backend": used_backend,
+        "max_scene_sec": max_scene_sec,
+        "scene_warning": scene_density_warning(
+            len(records), (raw_scenes[-1][1] - raw_scenes[0][0]) if raw_scenes else 0.0),
+        "face_detector": (face_detector_label if analyze_focus else "off"),
+        "scenes_with_faces": sum(1 for r in records if r.get("faces")),
         "range": {"start_sec": start_sec, "end_sec": end_sec},
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "scene_count": len(records),

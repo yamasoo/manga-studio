@@ -195,7 +195,39 @@
       h("option", { value: "ffmpeg" }, "ffmpeg 場景切換偵測"),
       h("option", { value: "scenedetect" }, "PySceneDetect（需先安裝）"),
     );
+    const faceSel = h(
+      "select",
+      {},
+      h("option", { value: "auto" }, caps.face_yolo ? "自動（YOLO 動漫臉框）" : "自動（YOLO 未就緒，用 OpenCV）"),
+      h("option", { value: "yolo" }, "YOLO 動漫臉框（較準，需 onnxruntime＋模型）"),
+      h("option", { value: "cascade" }, "OpenCV cascade（輕量，動漫臉較不準）"),
+      h("option", { value: "off" }, "不偵測臉（只用邊緣／中心對焦）"),
+    );
+    faceSel.title = caps.face_yolo
+      ? "YOLO 已就緒"
+      : "YOLO 不能用：" + (caps.face_yolo_hint || "未知原因") + "；目前 cascade：" + (caps.face_cascade || "無");
     const ffmpegThIn = h("input", { type: "number", value: "0.30", min: "0.05", max: "0.95", step: "0.05" });
+    const sceneThIn = h("input", { type: "number", value: "27", min: "5", max: "60", step: "1" });
+    const maxSceneIn = h("input", { type: "number", value: "0", min: "0", max: "120", step: "1" });
+    // 影片類型預設：只是填好下面三個欄位，仍可手動微調
+    const KIND_PRESETS = {
+      anime: { ffmpeg: 0.30, threshold: 27, maxScene: 0 },
+      live: { ffmpeg: 0.15, threshold: 15, maxScene: 8 },
+      cg3d: { ffmpeg: 0.18, threshold: 18, maxScene: 10 },
+    };
+    const kindSel = h(
+      "select",
+      { onchange: () => {
+        const pr = KIND_PRESETS[kindSel.value];
+        if (!pr) return;
+        ffmpegThIn.value = String(pr.ffmpeg);
+        sceneThIn.value = String(pr.threshold);
+        maxSceneIn.value = String(pr.maxScene);
+      } },
+      h("option", { value: "anime" }, "2D 動畫（硬切多，預設）"),
+      h("option", { value: "live" }, "真人影片（連續運鏡，門檻較低＋長鏡頭強制切分）"),
+      h("option", { value: "cg3d" }, "3D 動畫／CG（同上，略寬鬆）"),
+    );
     const minSceneIn = h("input", { type: "number", value: "0.6", min: "0.1", max: "10", step: "0.1" });
     const maxWidthIn = h("input", { type: "number", value: "1280", min: "0", max: "3840", step: "160" });
     const skipStylesIn = h("input", { type: "text", value: "OP,ED", placeholder: "例如：OP,ED,Sign" });
@@ -356,6 +388,8 @@
                 max_height: Number(urlHeightSel.value) || 1080,
                 backend: backendSel.value,
                 ffmpeg_threshold: Number(ffmpegThIn.value) || 0.3,
+                threshold: Number(sceneThIn.value) || 27,
+                max_scene_sec: Number(maxSceneIn.value) || 0,
                 min_scene_sec: Number(minSceneIn.value) || 0.6,
                 max_width: Number(maxWidthIn.value) || 0,
                 skip_styles: skipStylesIn.value.trim(),
@@ -368,6 +402,7 @@
                 asr_model: asrModelSel.value,
                 asr_language: asrLangSel.value,
                 use_hardsub_ocr: hardsubOcrChk.checked,
+                face_detector: faceSel.value,
               },
             });
           } else if (localPath) {
@@ -382,6 +417,8 @@
                 end: endIn.value.trim() || null,
                 backend: backendSel.value,
                 ffmpeg_threshold: Number(ffmpegThIn.value) || 0.3,
+                threshold: Number(sceneThIn.value) || 27,
+                max_scene_sec: Number(maxSceneIn.value) || 0,
                 min_scene_sec: Number(minSceneIn.value) || 0.6,
                 max_width: Number(maxWidthIn.value) || 0,
                 skip_styles: skipStylesIn.value.trim(),
@@ -394,6 +431,7 @@
                 asr_model: asrModelSel.value,
                 asr_language: asrLangSel.value,
                 use_hardsub_ocr: hardsubOcrChk.checked,
+                face_detector: faceSel.value,
               },
             });
           } else {
@@ -405,6 +443,8 @@
             fd.append("end", endIn.value.trim());
             fd.append("backend", backendSel.value);
             fd.append("ffmpeg_threshold", String(Number(ffmpegThIn.value) || 0.3));
+            fd.append("threshold", String(Number(sceneThIn.value) || 27));
+            fd.append("max_scene_sec", String(Number(maxSceneIn.value) || 0));
             fd.append("min_scene_sec", String(Number(minSceneIn.value) || 0.6));
             fd.append("max_width", String(Number(maxWidthIn.value) || 0));
             fd.append("skip_styles", skipStylesIn.value.trim());
@@ -417,11 +457,13 @@
             fd.append("asr_model", asrModelSel.value);
             fd.append("asr_language", asrLangSel.value);
             fd.append("use_hardsub_ocr", hardsubOcrChk.checked ? "true" : "false");
+            fd.append("face_detector", faceSel.value);
             res = await FE.api("/api/video/ingest-upload", { method: "POST", body: fd });
           }
           CS.toast("已送出動畫切鏡任務，進度會顯示在右側任務面板");
           const result = await waitJob(res.job);
           CS.toast("切鏡完成，已載入鏡頭抽選器");
+          if (result.scene_warning) CS.toast("⚠ " + result.scene_warning, "error");
           await refreshSessions(result.session_id || res.session_id);
         } catch (err) {
           CS.toast("動畫切鏡失敗：" + (err.message || err), "error");
@@ -609,6 +651,11 @@
         CS.field("工作階段／章節名稱", ingestTitleIn),
       ),
       h("div", { class: "cs-grid-3" },
+        CS.field("影片類型（套用切鏡預設）", kindSel),
+        CS.field("PySceneDetect 閾值（越小越敏感）", sceneThIn),
+        CS.field("最長鏡頭秒數（0＝不限；超過就強制切分）", maxSceneIn),
+      ),
+      h("div", { class: "cs-grid-3" },
         CS.field("切鏡偵測後端", backendSel),
         CS.field("ffmpeg 場景閾值（越小越敏感）", ffmpegThIn),
         CS.field("最短鏡頭秒數", minSceneIn),
@@ -617,6 +664,9 @@
         CS.field("關鍵幀最大寬度（0＝原尺寸）", maxWidthIn),
         CS.field("略過 ASS 樣式（逗號分隔）", skipStylesIn),
         CS.field("底部硬字幕避讓", h("label", { class: "cs-row", style: "padding-top:6px" }, hardsubChk, h("span", {}, "自動上移對焦並裁切底部字幕"))),
+      ),
+      h("div", { class: "cs-grid-3" },
+        CS.field("臉部偵測器（對焦與氣泡避臉）", faceSel),
       ),
       h("div", { style: "margin-top:8px;padding:8px 10px;border:1px solid var(--line, #d5cfc3);border-radius:8px" }, 
         h("div", { class: "cs-row", style: "flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px" },
