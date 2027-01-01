@@ -206,3 +206,20 @@ def test_video_export_m3_two_shot_and_refine_bubbles(tmp_path: Path, monkeypatch
     assert sb["pages"][0]["panels"][1]["bubbles"][0]["kind"] == "shout"
 
 
+
+
+def test_face_mode_and_resolve_detector(monkeypatch):
+    assert video_api._face_mode("YOLO") == "yolo"
+    assert video_api._face_mode("bogus") == "auto"
+    assert video_api._face_mode(None) == "auto"
+    det, label, _ = video_api.resolve_face_detector("off", {})
+    assert det is False and label == "off"
+    monkeypatch.setattr(video_api, "_yolo_detector", lambda cfg: (None, "沒模型"))
+    det, label, note = video_api.resolve_face_detector("yolo", {})
+    assert det is None and label == "cascade" and "沒模型" in note
+    fake = type("D", (), {"name": "anime_face"})()
+    monkeypatch.setattr(video_api, "_yolo_detector", lambda cfg: (fake, ""))
+    det, label, _ = video_api.resolve_face_detector("auto", {})
+    assert det is fake and label == "yolo:anime_face"
+    det, label, _ = video_api.resolve_face_detector("cascade", {})
+    assert det is None and label == "cascade"
