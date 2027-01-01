@@ -448,3 +448,56 @@ def test_extract_hardsub_ocr_crops_and_dedups(tmp_path: Path, monkeypatch):
 
 
 
+
+
+class _FakeFaces:
+    def __init__(self, boxes, fail=False):
+        self.boxes, self.fail = boxes, fail
+
+    def detect(self, path):
+        if self.fail:
+            raise RuntimeError("boom")
+        return [{"box": b, "score": 0.9} for b in self.boxes]
+
+
+def _frame(tmp_path):
+    from PIL import Image
+    p = tmp_path / "f.png"
+    Image.new("RGB", (320, 180), (120, 120, 120)).save(p)
+    return p
+
+
+def test_focus_uses_external_face_detector(tmp_path):
+    info = vi.analyze_frame_focus(_frame(tmp_path), detector=_FakeFaces([[0.1, 0.2, 0.3, 0.4]]))
+    assert info["focus_source"] == "face"
+    assert info["faces"] == [[0.1, 0.2, 0.3, 0.4]]
+    assert abs(info["focus"][0] - 0.2) < 1e-6
+
+
+def test_focus_face_detector_off_skips_faces(tmp_path):
+    info = vi.analyze_frame_focus(_frame(tmp_path), detector=False)
+    assert info["faces"] == [] and info["focus_source"] != "face"
+
+
+def test_focus_external_detector_error_falls_back_to_cascade(tmp_path):
+    info = vi.analyze_frame_focus(_frame(tmp_path), detector=_FakeFaces([], fail=True))
+    assert info["faces"] == []  # 純色圖：cascade 也找不到臉，但不會丟例外
+
+
+def test_split_long_scenes_caps_length_and_stays_contiguous():
+    out = vi.split_long_scenes([(0.0, 5.0), (5.0, 35.0)], max_scene_sec=10.0)
+    assert out[0] == (0.0, 5.0)
+    assert len(out) == 1 + 3
+    assert out[1][0] == 5.0 and out[-1][1] == 35.0
+    assert all(abs((e - s) - 10.0) < 1e-6 for s, e in out[1:])
+    assert all(out[i][1] == out[i + 1][0] for i in range(len(out) - 1))
+
+
+def test_split_long_scenes_disabled_when_zero():
+    assert vi.split_long_scenes([(0.0, 99.0)], 0.0) == [(0.0, 99.0)]
+
+
+def test_scene_density_warning():
+    assert vi.scene_density_warning(2, 1800.0)
+    assert not vi.scene_density_warning(60, 1800.0)
+    assert not vi.scene_density_warning(1, 60.0)
