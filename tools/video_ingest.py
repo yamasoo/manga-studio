@@ -1488,11 +1488,15 @@ def extract_hardsub_ocr(
     bottom_ratio: float = 0.20,
     progress: ProgressCallback | None = None,
     checkpoint: CheckpointCallback | None = None,
+    skip_blank: bool = False,
+    dedup_strips: bool = False,
 ) -> list[SubtitleCue]:
-    """掃描每個鏡頭畫面底部區域，透過 t2c/vision.py（Qwen3-VL / Gemini）辨識硬字幕。"""
+    """掃描每個鏡頭畫面底部區域，透過 t2c/vision.py（Qwen3-VL / Gemini）辨識硬字幕。
+    可透過 skip_blank / dedup_strips 跳過純色畫面與重複底部條帶，並對雲端 API 使用小批量併發（3 執行緒）加速。"""
     import base64
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     import io
-    from PIL import Image
+    from PIL import Image, ImageStat
 
     if not cfg:
         raise RuntimeError("未提供設定，無法執行硬字幕 Vision OCR。")
@@ -1503,12 +1507,29 @@ def extract_hardsub_ocr(
     if prov is None:
         raise RuntimeError(reason or "尚未設定看圖模型（stage_providers.qa），無法執行硬字幕 OCR。")
 
-    cues: list[SubtitleCue] = []
-    prev_text = ""
     total = len(records)
-    next_idx = 1
+    # 雲端 API 用 3 執行緒小併發；本機（localhost / 127.0.0.1）或無 base_url 維持單線避免塞爆本機模型或干擾 mock 測試
+    base_url = str(prov.get("base_url") or "").lower()
+    is_local = any(h in base_url for h in ("127.0.0.1", "localhost", "0.0.0.0", "::1"))
+    workers = 1 if (is_local or not base_url) else 3
 
-    for i, rec in enumerate(records, 1):
+    def _strip_sig(gray_img: Image.Image) -> list[int]:
+        tiny = gray_img.resize((32, 8), Image.Resampling.BILINEAR)
+        return list(tiny.getdata())
+
+    def _sig_close(a: list[int] | None, b: list[int]) -> bool:
+        if not a or len(a) != len(b):
+            return False
+        diff = sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+        return diff < 2.5
+
+    # 依參數決定是否先快速預篩純色／極低對比畫面與連續幾乎相同的底部條帶
+    jobs: list[tuple[int, str]] = []  # (record index, b64 jpeg)
+    reuse_of: dict[int, int] = {}     # record index -> previous record index
+    prev_sig: list[int] | None = None
+    prev_job_idx: int | None = None
+
+    for idx, rec in enumerate(records):
         if checkpoint:
             checkpoint()
         frame_rel = rec.get("frame") or ""
@@ -1517,19 +1538,35 @@ def extract_hardsub_ocr(
         frame_path = ingest_dir / frame_rel
         if not frame_path.is_file():
             continue
-
         with Image.open(frame_path) as im:
             rgb = im.convert("RGB")
             w, h = rgb.size
             y0 = max(0, int(round(h * (1.0 - max(0.08, min(0.4, bottom_ratio))))))
             strip = rgb.crop((0, y0, w, h))
+            sig: list[int] | None = None
+            if skip_blank or dedup_strips:
+                gray = strip.convert("L")
+                # 純色或極暗淡出畫面不可能有清晰硬字幕，直接略過
+                if skip_blank and ImageStat.Stat(gray).stddev[0] < 6.0:
+                    prev_sig = None
+                    prev_job_idx = None
+                    continue
+                if dedup_strips:
+                    sig = _strip_sig(gray)
+                    if prev_job_idx is not None and _sig_close(prev_sig, sig):
+                        reuse_of[idx] = prev_job_idx
+                        continue
             if strip.width > 960:
                 nh = max(16, int(round(strip.height * (960.0 / strip.width))))
                 strip = strip.resize((960, nh), Image.Resampling.LANCZOS)
             buf = io.BytesIO()
             strip.save(buf, format="JPEG", quality=88)
             b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+            jobs.append((idx, b64))
+            prev_sig = sig
+            prev_job_idx = idx if dedup_strips else None
 
+    def _call_one(b64: str) -> str:
         messages = [
             {
                 "role": "system",
@@ -1545,10 +1582,39 @@ def extract_hardsub_ocr(
         ]
         try:
             data, _reply = t2c_llm.chat_json(prov, messages)
-            txt = str((data or {}).get("text") or "").strip() if isinstance(data, dict) else ""
+            return str((data or {}).get("text") or "").strip() if isinstance(data, dict) else ""
         except Exception:
-            txt = ""
+            return ""
 
+    results: dict[int, str] = {}
+    done_jobs = 0
+    total_jobs = len(jobs)
+    if workers > 1 and total_jobs > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = {pool.submit(_call_one, b64): idx for idx, b64 in jobs}
+            for fut in as_completed(futs):
+                if checkpoint:
+                    checkpoint()
+                idx = futs[fut]
+                results[idx] = fut.result()
+                done_jobs += 1
+                if progress:
+                    progress("hardsub_ocr", done_jobs, total_jobs, f"硬字幕 OCR 辨識 {done_jobs}/{total_jobs}")
+    else:
+        for idx, b64 in jobs:
+            if checkpoint:
+                checkpoint()
+            results[idx] = _call_one(b64)
+            done_jobs += 1
+            if progress:
+                progress("hardsub_ocr", done_jobs, total_jobs, f"硬字幕 OCR 辨識 {done_jobs}/{total_jobs}")
+
+    cues: list[SubtitleCue] = []
+    prev_text = ""
+    next_idx = 1
+    for idx, rec in enumerate(records):
+        src_idx = reuse_of.get(idx, idx)
+        txt = results.get(src_idx, "")
         if txt and txt != prev_text:
             cues.append(
                 SubtitleCue(
@@ -1562,9 +1628,6 @@ def extract_hardsub_ocr(
             prev_text = txt
         elif not txt:
             prev_text = ""
-
-        if progress:
-            progress("hardsub_ocr", i, total, f"硬字幕 OCR 辨識 {i}/{total}")
 
     return cues
 
@@ -2552,16 +2615,8 @@ def run_ingest(
             checkpoint()
         if not manifest_only:
             frame_rel, frame_ts, sharp, luma = extracted[idx - 1]
-            frame_abs = out_dir / frame_rel
-            if crop_top_pct > 0.0 or crop_bottom_pct > 0.0 or crop_left_pct > 0.0 or crop_right_pct > 0.0:
-                _crop_frame_edges(frame_abs, crop_top_pct, crop_bottom_pct, crop_left_pct, crop_right_pct)
-            dhash = compute_dhash(frame_abs)
-            focus_info = analyze_frame_focus(frame_abs, crop_hardsub=crop_hardsub, detector=face_detector) if analyze_focus else {}
         else:
             frame_rel, frame_ts, sharp, luma = "", s_start + (s_end - s_start) * 0.5, None, None
-            dhash = ""
-            focus_info = {}
-
         rec = SceneRecord(
             index=idx,
             start_sec=s_start,
@@ -2571,18 +2626,17 @@ def run_ingest(
             sharpness=sharp,
             luma=luma,
             subtitles=aligned[idx - 1],
-            dhash=dhash,
-            focus=focus_info.get("focus"),
-            zoom=float(focus_info.get("zoom", 1.0)),
-            faces=focus_info.get("faces"),
-            wide_required=bool(focus_info.get("wide_required", False)),
-            focus_source=str(focus_info.get("focus_source", "center")),
+            dhash="",
+            focus=None,
+            zoom=1.0,
+            faces=None,
+            wide_required=False,
+            focus_source="center",
         )
         records.append(rec.to_dict())
-        if progress and not manifest_only and analyze_focus and (idx % 10 == 0 or idx == total):
-            progress("analyze_frames", idx, total, f"分析主體對焦與去重 {idx}/{total}")
 
-    # 若無外掛／內封／ASR 字幕且啟用底部硬字幕 Vision OCR，於抽幀後辨識並自動裁除底部硬字幕
+    # 先用「未裁切原圖」執行底部硬字幕 Vision OCR，避免四邊安全裁切先把字幕切掉
+    did_hardsub_ocr = False
     if effective_sub is None and use_hardsub_ocr and not manifest_only and records:
         ocr_cues = extract_hardsub_ocr(
             records,
@@ -2590,8 +2644,11 @@ def run_ingest(
             cfg=vision_cfg,
             progress=progress,
             checkpoint=checkpoint,
+            skip_blank=True,
+            dedup_strips=True,
         )
         if ocr_cues:
+            did_hardsub_ocr = True
             effective_sub = write_srt(ocr_cues, out_dir / "hardsub_ocr.srt")
             sub_source = "hardsub_ocr"
             cues = ocr_cues
@@ -2599,10 +2656,30 @@ def run_ingest(
             for rec, subs in zip(records, aligned_ocr):
                 rec["subtitles"] = subs
                 rec["text"] = "\n".join(s["text"] for s in subs if s.get("text"))
-                # 自動避讓底部硬字幕
-                rec["zoom"] = round(max(float(rec.get("zoom") or 1.0), 1.16), 3)
+
+    # OCR 完成後再執行四邊安全裁切、去重 dhash 與主體對焦分析
+    if not manifest_only:
+        has_edge_crop = crop_top_pct > 0.0 or crop_bottom_pct > 0.0 or crop_left_pct > 0.0 or crop_right_pct > 0.0
+        for idx, rec in enumerate(records, 1):
+            if checkpoint:
+                checkpoint()
+            frame_abs = out_dir / rec["frame"]
+            if has_edge_crop:
+                _crop_frame_edges(frame_abs, crop_top_pct, crop_bottom_pct, crop_left_pct, crop_right_pct)
+            rec["dhash"] = compute_dhash(frame_abs)
+            focus_info = analyze_frame_focus(frame_abs, crop_hardsub=crop_hardsub, detector=face_detector) if analyze_focus else {}
+            rec["focus"] = focus_info.get("focus")
+            rec["zoom"] = float(focus_info.get("zoom", 1.0))
+            rec["faces"] = focus_info.get("faces")
+            rec["wide_required"] = bool(focus_info.get("wide_required", False))
+            rec["focus_source"] = str(focus_info.get("focus_source", "center"))
+            # 若靠硬字幕 OCR 抓到字幕且未手動裁切底部，額外上移對焦並放大避開字幕
+            if did_hardsub_ocr and crop_bottom_pct <= 0.0:
+                rec["zoom"] = round(max(float(rec["zoom"]), 1.16), 3)
                 fx, fy = rec.get("focus") or [0.5, 0.5]
                 rec["focus"] = [fx, round(min(float(fy), 0.42), 4)]
+            if progress and analyze_focus and (idx % 10 == 0 or idx == total):
+                progress("analyze_frames", idx, total, f"分析主體對焦與去重 {idx}/{total}")
 
     score_and_prefilter_scenes(records, ingest_dir=out_dir, dup_threshold=dup_threshold)
 

@@ -367,7 +367,9 @@
       shape.setAttribute("class", ["lt-bubble", selected && "lt-sel", b.order_issue && "lt-order"].filter(Boolean).join(" "));
       shape.setAttribute("vector-effect", "non-scaling-stroke");
       const tip = `${KIND_LABEL[b.kind] || b.kind}：${b.text}${b.order_issue ? `\n⚠ 會比第 ${b.order_issue} 個先讀到（右翻：右邊、上面的先讀）` : ""}`;
-      const body = svg("g", {}, shape, svg("title", {}, tip));
+      const corner = handle(cx + b.rx, cy + b.ry, u, "lt-handle-bubble");
+      corner.append(svg("title", {}, "拖曳縮放對話框（調整字級比例）"));
+      const body = svg("g", {}, shape, corner, svg("title", {}, tip));
       const group = svg("g", {}, body);
       const sel = { type: "bubble", pid: panel.id, index: b.index };
       draggable(shape, {
@@ -376,6 +378,40 @@
         drop: (dx, dy) => {
           const fn = b.break_frame ? toRatioFree : toRatio;
           bubbleOver(panel.id, b.index).center = fn(panel, cx + dx, cy + dy);
+          changed();
+        },
+      });
+      const baseScale = b.scale || 1;
+      const rx0 = Math.max(b.rx, 1);
+      const ry0 = Math.max(b.ry, 1);
+      const calcScale = (pt) => {
+        const fx = (pt.x - cx) / rx0;
+        const fy = (pt.y - cy) / ry0;
+        const factor = Math.max(0.2, (fx + fy) / 2);
+        return Math.min(2, Math.max(0.5, baseScale * factor));
+      };
+      draggable(corner, {
+        sel, mark: shape,
+        preview: (_dx, _dy, pt) => {
+          const next = calcScale(pt);
+          const ratio = next / baseScale;
+          const nrx = b.rx * ratio;
+          const nry = b.ry * ratio;
+          if (b.kind === "narration") {
+            shape.setAttribute("x", cx - nrx);
+            shape.setAttribute("y", cy - nry);
+            shape.setAttribute("width", 2 * nrx);
+            shape.setAttribute("height", 2 * nry);
+          } else {
+            shape.setAttribute("rx", nrx);
+            shape.setAttribute("ry", nry);
+          }
+          corner.setAttribute("transform", `translate(${nrx - b.rx} ${nry - b.ry})`);
+        },
+        drop: (_dx, _dy, pt) => {
+          const next = Math.round(calcScale(pt) * 20) / 20;
+          const over = bubbleOver(panel.id, b.index);
+          if (Math.abs(next - 1) < 0.001) delete over.scale; else over.scale = next;
           changed();
         },
       });
@@ -467,6 +503,15 @@
         h("p", { class: "card-title" }, `${KIND_LABEL[b.kind] || b.kind}（${panel.id} 第 ${b.index + 1} 個）`),
         h("p", { class: "lt-quote" }, b.text),
         b.speaker ? h("p", { class: "muted" }, `說話的人：${b.speaker}${b.offscreen ? "（畫面外）" : ""}`) : null,
+        h("div", { class: "field" },
+          h("label", {}, "外框種類"),
+          h("select", {
+            value: b.kind || "speech",
+            onchange: (event) => set((o) => {
+              const v = event.target.value;
+              if (KIND_LABEL[v]) o.kind = v; else delete o.kind;
+            }),
+          }, Object.entries(KIND_LABEL).map(([k, label]) => h("option", { value: k }, label)))),
         h("div", { class: "field" },
           h("label", {}, "字級 ", scaleLabel),
           h("input", {

@@ -24,3 +24,9 @@ comfyui/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local temp & backups
+config.json.bak*
+Claude outputs/
+_to_delete/
+build/

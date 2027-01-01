@@ -88,8 +88,8 @@ def check_pick(panel_id, entry):
     out = {"image": image, "focus": [fx, fy], "zoom": zoom}
     fit_bg = entry.get("fit_bg")
     if fit_bg not in (None, "", "white"):
-        if fit_bg not in ("white", "blur", "black"):
-            raise ComposeError("%s：fit_bg 要是 white、blur 或 black，目前是 %r" % (where, fit_bg))
+        if fit_bg not in ("white", "blur", "blur_dark", "edge_grad", "tone", "focus_lines", "black"):
+            raise ComposeError("%s：fit_bg 不認得，目前是 %r" % (where, fit_bg))
         out["fit_bg"] = fit_bg
     explore = entry.get("explore")
     if explore not in (None, []):
@@ -179,14 +179,78 @@ def crop_cover(img, size, focus=(0.5, 0.5), zoom=1.0, fit_bg="white"):
     nw = max(1, int(round(src_w * scale)))
     nh = max(1, int(round(src_h * scale)))
     resized = img.resize((nw, nh), Image.LANCZOS)
-    if fit_bg == "blur":
-        from PIL import ImageFilter, ImageEnhance
+    if fit_bg in ("blur", "blur_dark"):
+        from PIL import ImageFilter, ImageEnhance, ImageDraw
 
         cover_box = crop_box(img.size, (w, h), focus, 1.0)
         canvas = img.resize((w, h), Image.LANCZOS, box=cover_box)
         radius = max(8, int(round(min(w, h) * 0.04)))
         canvas = canvas.filter(ImageFilter.GaussianBlur(radius=radius))
-        canvas = ImageEnhance.Brightness(canvas).enhance(0.92 if img.mode in ("L", "1") else 0.85)
+        if fit_bg == "blur_dark":
+            canvas = ImageEnhance.Brightness(canvas).enhance(0.62 if img.mode in ("L", "1") else 0.58)
+            vignette = Image.new("L", (w, h), 0)
+            vd = ImageDraw.Draw(vignette)
+            pad_x, pad_y = int(w * 0.08), int(h * 0.08)
+            vd.ellipse((pad_x, pad_y, w - pad_x, h - pad_y), fill=150)
+            vignette = vignette.filter(ImageFilter.GaussianBlur(radius=max(16, min(w, h) // 4)))
+            dark = Image.new(canvas.mode, (w, h), 0 if canvas.mode in ("L", "1") else (0, 0, 0))
+            inv_mask = Image.eval(vignette, lambda v: max(0, min(140, 210 - v)))
+            canvas = Image.composite(dark, canvas, inv_mask)
+        else:
+            canvas = ImageEnhance.Brightness(canvas).enhance(0.92 if img.mode in ("L", "1") else 0.85)
+    elif fit_bg == "edge_grad":
+        # 取原圖上下緣平均色做垂直平滑漸層，相容灰階與彩色
+        is_gray = img.mode in ("L", "1")
+        work = img.convert("L" if is_gray else "RGB")
+        band = max(1, min(8, work.height // 12))
+        top_px = work.crop((0, 0, work.width, band)).resize((1, 1), Image.BOX).getpixel((0, 0))
+        bot_px = work.crop((0, work.height - band, work.width, work.height)).resize((1, 1), Image.BOX).getpixel((0, 0))
+        grad = Image.new("L" if is_gray else "RGB", (1, h))
+        for y in range(h):
+            t = y / max(1, h - 1)
+            if is_gray:
+                grad.putpixel((0, y), int(round(top_px * (1 - t) + bot_px * t)))
+            else:
+                grad.putpixel((0, y), tuple(int(round(a * (1 - t) + b * t)) for a, b in zip(top_px, bot_px)))
+        canvas = grad.resize((w, h), Image.NEAREST).convert(img.mode)
+    elif fit_bg == "tone":
+        # 淡灰白底 + 規則網點半色調（screentone），營造黑白漫畫質感
+        from PIL import ImageDraw
+
+        is_gray = img.mode in ("L", "1")
+        base = 248 if is_gray else (248, 248, 248, 255) if img.mode == "RGBA" else (248, 248, 248)
+        dot_color = 200 if is_gray else (200, 200, 200, 255) if img.mode == "RGBA" else (200, 200, 200)
+        canvas = Image.new(img.mode, (w, h), base)
+        td = ImageDraw.Draw(canvas)
+        step = max(6, int(round(min(w, h) * 0.018)))
+        r = max(1, int(round(step * 0.24)))
+        for row, y in enumerate(range(0, h + step, step)):
+            ox = (step // 2) if (row % 2) else 0
+            for x in range(-step, w + step, step):
+                px = x + ox
+                td.ellipse((px - r, y - r, px + r, y + r), fill=dot_color)
+    elif fit_bg == "focus_lines":
+        # 白底 + 輻射集中線，指向 focus 中心
+        import math
+        from PIL import ImageDraw
+
+        is_gray = img.mode in ("L", "1")
+        base = 255 if is_gray else (255, 255, 255, 255) if img.mode == "RGBA" else (255, 255, 255)
+        ink = 32 if is_gray else (32, 32, 32, 255) if img.mode == "RGBA" else (32, 32, 32)
+        canvas = Image.new(img.mode, (w, h), base)
+        fd = ImageDraw.Draw(canvas)
+        fcx = w * float(focus[0])
+        fcy = h * float(focus[1])
+        outer = math.hypot(w, h) * 1.1
+        inner = min(w, h) * 0.26
+        count = 64
+        for i in range(count):
+            ang = (2.0 * math.pi * i) / count
+            spread = (2.0 * math.pi / count) * (0.16 if (i % 3 == 0) else 0.08)
+            p_in = (fcx + math.cos(ang) * inner, fcy + math.sin(ang) * inner)
+            p_o1 = (fcx + math.cos(ang - spread) * outer, fcy + math.sin(ang - spread) * outer)
+            p_o2 = (fcx + math.cos(ang + spread) * outer, fcy + math.sin(ang + spread) * outer)
+            fd.polygon((p_in, p_o1, p_o2), fill=ink)
     elif fit_bg == "black":
         bg = 0 if img.mode in ("L", "1") else (0, 0, 0, 255) if img.mode == "RGBA" else (0, 0, 0)
         canvas = Image.new(img.mode, (w, h), bg)

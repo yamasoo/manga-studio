@@ -263,8 +263,8 @@ def _bubble_override(item, label):
     if item is None:
         return {}
     if not isinstance(item, dict):
-        raise LetterError("%s 要是 {center, tail, scale, rows, break_frame} 的形式" % label)
-    allowed = {"text", "center", "tail", "scale", "rows", "break_frame"}
+        raise LetterError("%s 要是 {center, tail, scale, rows, kind, break_frame} 的形式" % label)
+    allowed = {"text", "center", "tail", "scale", "rows", "kind", "break_frame"}
     out = {}
     bf = item.get("break_frame")
     if bf is not None:
@@ -279,6 +279,11 @@ def _bubble_override(item, label):
             raise LetterError("%s：不認得的欄位「%s」（可用：%s）" % (label, key, "、".join(sorted(allowed))))
         if key == "text":
             out["text"] = str(value)
+        elif key == "kind":
+            kind = str(value or "")
+            if kind not in KINDS:
+                raise LetterError("%s 的 kind 不認得：「%s」（可用：%s）" % (label, kind, "、".join(sorted(KINDS))))
+            out["kind"] = kind
         elif key == "center":
             out["center"] = pt_fn(value, label + " 的 center")
         elif key == "tail":
@@ -980,11 +985,11 @@ def plan_page(project, chapter, page, pages_data, picks, letters, settings):
                  info["id"])
         placed = []
         for index, bubble in enumerate(bubbles):
-            kind = bubble.get("kind", "speech")
+            over = tweak["bubbles"][index] if index < len(tweak["bubbles"]) else {}
+            kind = over.get("kind") or bubble.get("kind", "speech")
             if kind not in KINDS:
                 raise LetterError("%s：對話框種類「%s」不認得" % (where, kind))
             text = str(bubble.get("text") or "")
-            over = tweak["bubbles"][index] if index < len(tweak["bubbles"]) else {}
             break_frame = bool(over.get("break_frame", bubble.get("break_frame", False)))
             if "text" in over and over["text"] != text:
                 note("letter_text_changed", "%s 第 %d 個對話框：台詞改過了（微調時是「%s」），微調可能不適用"

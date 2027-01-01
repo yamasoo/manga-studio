@@ -1,0 +1,169 @@
+{
+  "1": {
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "MOSS-Image SFT 底模"
+    },
+    "inputs": {
+      "unet_name": "moss_image_sft_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "12": {
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "MOSS-Image Edit LoRA"
+    },
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "lora_name": "MOSS\\moss_image_edit_lora_rank_64_bf16.safetensors",
+      "strength_model": 1.0
+    }
+  },
+  "2": {
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "文字編碼器（Qwen3.5 9B）"
+    },
+    "inputs": {
+      "clip_name": "qwen3.5_9b_w4a8_gptq.safetensors",
+      "type": "moss_image",
+      "device": "default"
+    }
+  },
+  "3": {
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "VAE"
+    },
+    "inputs": {
+      "vae_name": "flux2-vae_small.safetensors"
+    }
+  },
+  "4": {
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "待編輯圖片"
+    },
+    "inputs": {
+      "image": "{{image}}"
+    }
+  },
+  "5": {
+    "class_type": "TextEncodeMOSSImageEdit",
+    "_meta": {
+      "title": "正向編輯指令（Moss-Image-Edit）"
+    },
+    "inputs": {
+      "clip": [
+        "2",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ],
+      "image": [
+        "4",
+        0
+      ],
+      "edit_format": "Moss-Image-Edit",
+      "prompt": "{{prompt}}"
+    }
+  },
+  "6": {
+    "class_type": "TextEncodeMOSSImageEdit",
+    "_meta": {
+      "title": "負向條件（Moss-Image-Edit）"
+    },
+    "inputs": {
+      "clip": [
+        "2",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ],
+      "image": [
+        "4",
+        0
+      ],
+      "edit_format": "Moss-Image-Edit",
+      "prompt": "{{negative:worst quality, bad anatomy, watermark, jpeg artifact, blurry, extra fingers, text, speech bubble, letters}}"
+    }
+  },
+  "7": {
+    "class_type": "EmptyFlux2LatentImage",
+    "_meta": {
+      "title": "輸出尺寸"
+    },
+    "inputs": {
+      "width": "{{width:1024}}",
+      "height": "{{height:1024}}",
+      "batch_size": 1
+    }
+  },
+  "8": {
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "取樣（官方建議 30 steps / CFG 4 / euler / normal）"
+    },
+    "inputs": {
+      "model": [
+        "12",
+        0
+      ],
+      "positive": [
+        "5",
+        0
+      ],
+      "negative": [
+        "6",
+        0
+      ],
+      "latent_image": [
+        "7",
+        0
+      ],
+      "seed": "{{seed}}",
+      "steps": "{{steps:30}}",
+      "cfg": "{{cfg:4}}",
+      "sampler_name": "euler",
+      "scheduler": "normal",
+      "denoise": 1
+    }
+  },
+  "9": {
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAEDecode"
+    },
+    "inputs": {
+      "samples": [
+        "8",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    }
+  },
+  "10": {
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "存檔"
+    },
+    "inputs": {
+      "images": [
+        "9",
+        0
+      ],
+      "filename_prefix": "text2comics/edit"
+    }
+  }
+}

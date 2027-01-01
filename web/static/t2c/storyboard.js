@@ -569,7 +569,15 @@
           const fxIn = h("input", { type: "range", min: "0", max: "1", step: "0.01", value: String(fx) });
           const fyIn = h("input", { type: "range", min: "0", max: "1", step: "0.01", value: String(fy) });
           const zIn = h("input", { type: "range", min: "0.5", max: "4", step: "0.05", value: String(zoom) });
-          const fitBgSel = select(fitBg, [["white", "純白"], ["blur", "模糊延伸"], ["black", "純黑"]], (v) => {
+          const fitBgSel = select(fitBg, [
+            ["white", "純白"],
+            ["blur", "模糊延伸"],
+            ["blur_dark", "模糊延伸（暗角）"],
+            ["edge_grad", "邊緣漸層"],
+            ["tone", "網點半色調"],
+            ["focus_lines", "集中線"],
+            ["black", "純黑"],
+          ], (v) => {
             fitBg = v;
             refreshCrop();
           });
